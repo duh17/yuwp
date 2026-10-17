@@ -96,7 +96,7 @@ Base-only knobs (ignored on Flash): `--nfe` default 32, `--cfg` 2.0, `--sway` -1
 
 `--task tts` enables sentence-preserving auto-chunk. Edits reject `--auto-chunk`. Default inter-chunk silence is 200 ms (`--chunk-pause-ms`).
 
-If converted weights are missing:
+If converted weights are missing, first download the source checkpoint (`hf download tencent/AuK-Flash --local-dir "$HOME/Library/Application Support/Yuwp/models/AuK-Flash"`; the local copy was removed after conversion), then:
 
 ```bash
 "$YUWP_TTS" convert-auk \
