@@ -44,6 +44,14 @@ public final class SileroVAD: @unchecked Sendable {
         public var speechDurationSec: Double
         public var processedFrameCount: Int
         public var speechFrameCount: Int
+        /// One entry per processed 36 ms frame, in order. `nil` marks a frame
+        /// whose inference failed; it is not scored silence.
+        public var frameProbabilities: [Float?]
+
+        public static let empty = StreamActivity(
+            hasSpeech: false, speechDurationSec: 0, processedFrameCount: 0,
+            speechFrameCount: 0, frameProbabilities: []
+        )
     }
 
     public init(modelURL: URL) throws {
@@ -116,16 +124,20 @@ public final class SileroVAD: @unchecked Sendable {
         var current = state
         current.leftover = leftover
         var speechFrames = 0
+        var probabilities: [Float?] = []
+        probabilities.reserveCapacity(frames.count)
         for frame in frames {
             do {
                 let (probability, next) = try process(frame, state: current)
                 current = next
+                probabilities.append(probability)
                 if probability >= 0.5 {
                     speechFrames += 1
                 }
             } catch {
                 // Keep the previous LSTM state. Do not treat a failed frame as
                 // scored silence.
+                probabilities.append(nil)
             }
         }
         current.leftover = leftover
@@ -133,7 +145,8 @@ public final class SileroVAD: @unchecked Sendable {
             hasSpeech: speechFrames > 0,
             speechDurationSec: Self.streamSpeechDurationSec(speechFrameCount: speechFrames),
             processedFrameCount: frames.count,
-            speechFrameCount: speechFrames
+            speechFrameCount: speechFrames,
+            frameProbabilities: probabilities
         )
         return (activity, current)
     }

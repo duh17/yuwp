@@ -76,6 +76,14 @@ curl -sf http://127.0.0.1:7936/v1/info | jq .
 - Empty strings, whitespace-only strings, and strings containing control characters are rejected.
 - Clients cannot set `system_prompt`; Yuwp writes a short vocabulary header itself.
 
+Voice clients can ask the server to detect the end of speech with `stream_config.endpointing_ms` (integer, 0–5000), like Grok's streaming `endpointing`. Create then returns `endpointing_applied: true` when live Silero VAD is loaded. Each feed response on that stream adds:
+
+- `speech_active`: Silero hears speech now (starts at 0.5, ends below 0.35).
+- `trailing_silence_ms`: silence since speech last ended; 0 while speaking, absent before the first speech.
+- `speech_final`: true on exactly one feed response per utterance, once trailing silence reaches `endpointing_ms`. VAD scores the same chunks the ASR transcribes, so `text` in that response already covers the speech.
+
+Streams without `endpointing_ms` keep the old response shape.
+
 Plain batch transcription uses VAD for short files and energy boundaries for files longer than 120 seconds. Subtitles use VAD boundaries at any length when available, then cut audio to at most 30 seconds **before** ASR. Each clip is transcribed and aligned with its own text. If VAD cannot load, subtitles use capped energy cuts. Supplying `text` with an HTTP subtitle request instead distributes that supplied text across clips approximately; it does not run ASR or guarantee word-level placement. Pass `language` for mixed-script text or all-Kanji Japanese, where the script alone does not identify the language.
 
 `--batch-chunking automatic|vad|energy` affects batch jobs, not live streaming. Explicit `vad` falls back to energy if batch VAD cannot load. The legacy `--disable-vad` flag also turns off streaming VAD. `GET /v1/info` reports the requested batch mode, the plain-transcription resolution, and whether batch VAD is available. Subtitle JSON with `debug=true` shows the actual subtitle chunk boundaries.

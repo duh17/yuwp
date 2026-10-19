@@ -639,7 +639,7 @@ private final class FakeManager: ASRServing, @unchecked Sendable {
     var lastCreatedLanguage: String?
     var lastCreatedContextualStrings: [String] = []
 
-    func create(language: String?, contextualStrings: [String]) -> String {
+    func create(language: String?, contextualStrings: [String], endpointingMs: Int?) -> String {
         lastCreatedLanguage = language
         lastCreatedContextualStrings = contextualStrings
         return createdSessionID

@@ -116,7 +116,7 @@ private let vadLock = NSLock()
 
 private func analyzeSpeechActivity(_ audio: [Float], vad: SileroVAD?) -> SpeechActivityHint? {
     var state = SileroVAD.StreamState()
-    return analyzeSpeechActivity(audio, vad: vad, state: &state)
+    return analyzeSpeechActivity(audio, vad: vad, state: &state).map(SpeechActivityHint.init)
 }
 
 private func analyzeSpeechActivity(
@@ -124,18 +124,21 @@ private func analyzeSpeechActivity(
     vad: SileroVAD?,
     state: inout SileroVAD.StreamState,
     padFinalFrame: Bool = false
-) -> SpeechActivityHint? {
+) -> SileroVAD.StreamActivity? {
     guard let vad else { return nil }
-    guard !audio.isEmpty else { return SpeechActivityHint(hasSpeech: false, speechDurationSec: 0) }
+    guard !audio.isEmpty else { return .empty }
 
     vadLock.lock()
     defer { vadLock.unlock() }
     let (activity, next) = vad.processStream(audio, state: state, padFinalFrame: padFinalFrame)
     state = next
-    return SpeechActivityHint(
-        hasSpeech: activity.hasSpeech,
-        speechDurationSec: activity.speechDurationSec
-    )
+    return activity
+}
+
+private extension SpeechActivityHint {
+    init(_ activity: SileroVAD.StreamActivity) {
+        self.init(hasSpeech: activity.hasSpeech, speechDurationSec: activity.speechDurationSec)
+    }
 }
 
 private final class ManagedStreamingSession: @unchecked Sendable {
@@ -146,6 +149,8 @@ private final class ManagedStreamingSession: @unchecked Sendable {
     var lastActivity: Date
     var recordingData: Data?
     var vadStream = SileroVAD.StreamState()
+    /// Present only when the client asked for endpointing and live VAD is loaded.
+    var endpoint: SpeechEndpointTracker?
     let recordingStartedAt: Date
     let language: String?
     let contextualStrings: [String]
@@ -155,9 +160,11 @@ private final class ManagedStreamingSession: @unchecked Sendable {
         startedAt: Date,
         language: String?,
         contextualStrings: [String],
+        endpoint: SpeechEndpointTracker?,
         recordsAudio: Bool
     ) {
         self.session = session
+        self.endpoint = endpoint
         self.lastActivity = startedAt
         self.recordingData = recordsAudio ? Data() : nil
         self.recordingStartedAt = startedAt
@@ -223,7 +230,7 @@ final class StreamingSessionManager: @unchecked Sendable {
         }
     }
 
-    func create(language: String? = nil, contextualStrings: [String] = []) -> String {
+    func create(language: String? = nil, contextualStrings: [String] = [], endpointingMs: Int? = nil) -> String {
         let sid = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12).lowercased())
         let session = StreamingSession(
             transcriber: transcriber,
@@ -238,12 +245,17 @@ final class StreamingSessionManager: @unchecked Sendable {
             startedAt: startedAt,
             language: language,
             contextualStrings: contextualStrings,
+            endpoint: vad == nil ? nil : endpointingMs.map(SpeechEndpointTracker.init),
             recordsAudio: recordingConfiguration.enabled
         )
         stateLock.lock()
         sessions[sid] = managedSession
         stateLock.unlock()
-        log("Session created: \(sid)")
+        if let endpointingMs = managedSession.endpoint?.endpointingMs {
+            log("Session created: \(sid) endpointing_ms=\(endpointingMs)")
+        } else {
+            log("Session created: \(sid)")
+        }
         return sid
     }
 
@@ -262,6 +274,7 @@ final class StreamingSessionManager: @unchecked Sendable {
 
             let session = managedSession.session
             var batchCorrected = false
+            var speechFinal = false
             inferenceLock.lock()
             defer { inferenceLock.unlock() }
 
@@ -271,9 +284,13 @@ final class StreamingSessionManager: @unchecked Sendable {
                     : chunkSamples
                 guard let chunk = managedSession.pendingAudio.takePrefix(currentChunkSamples) else { break }
 
-                let speechHint = analyzeSpeechActivity(
+                let activity = analyzeSpeechActivity(
                     chunk, vad: vad, state: &managedSession.vadStream
                 )
+                if let activity, managedSession.endpoint?.ingest(activity.frameProbabilities) == true {
+                    speechFinal = true
+                }
+                let speechHint = activity.map(SpeechActivityHint.init)
                 let result = session.processChunk(chunk, speechHint: speechHint)
                 managedSession.preview.canonicalChunkProcessed(text: result.text)
                 if result.batchCorrected { batchCorrected = true }
@@ -300,13 +317,21 @@ final class StreamingSessionManager: @unchecked Sendable {
             }
 
             attemptPreview(managedSession, sid: sid)
-            return transcriptPayload(
+            var response = transcriptPayload(
                 session: session,
                 kind: batchCorrected ? "segment_commit" : "partial",
                 isFinal: false,
                 batchCorrected: batchCorrected,
                 preview: managedSession.preview
             )
+            if let endpoint = managedSession.endpoint {
+                response["speech_active"] = endpoint.speechActive
+                response["speech_final"] = speechFinal
+                if let silence = endpoint.trailingSilenceMs {
+                    response["trailing_silence_ms"] = silence
+                }
+            }
+            return response
         }
     }
 
@@ -366,7 +391,7 @@ final class StreamingSessionManager: @unchecked Sendable {
                 ? nil
                 : analyzeSpeechActivity(
                     pending, vad: vad, state: &managedSession.vadStream, padFinalFrame: true
-                )
+                ).map(SpeechActivityHint.init)
             let finished = session.finishOnStop(pendingAudio: pending, speechHint: speechHint)
             let text = finished.text
             let response = transcriptPayload(

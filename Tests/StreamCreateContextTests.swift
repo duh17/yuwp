@@ -137,6 +137,30 @@ struct StreamCreateContextTests {
         #expect(manager.lastCreatedContextualStrings == [])
     }
 
+    @Test func endpointingIsForwardedAndAppliedOnlyWithLiveVAD() throws {
+        let withVAD = ContextFakeManager()
+        let applied = routeCreate(
+            withVAD,
+            body: ["stream_config": ["endpointing_ms": 700, "contextual_strings": ["Yuwp"]]],
+            vad: try SileroVAD()
+        )
+        let appliedJSON = try responseJSON(applied)
+        #expect(applied.status == 200)
+        #expect(appliedJSON["endpointing_applied"] as? Bool == true)
+        #expect(appliedJSON["context_applied"] as? Bool == true)
+        #expect(withVAD.lastCreatedEndpointingMs == 700)
+
+        let withoutVAD = ContextFakeManager()
+        let unapplied = routeCreate(withoutVAD, body: ["stream_config": ["endpointing_ms": 0]])
+        #expect(unapplied.status == 200)
+        #expect(try responseJSON(unapplied)["endpointing_applied"] as? Bool == false)
+
+        let omitted = ContextFakeManager()
+        let off = routeCreate(omitted, body: ["stream_config": ["contextual_strings": ["Yuwp"]]], vad: try SileroVAD())
+        #expect(try responseJSON(off)["endpointing_applied"] as? Bool == false)
+        #expect(omitted.lastCreatedEndpointingMs == nil)
+    }
+
     @Test(arguments: invalidCreateBodies)
     func rejectsMalformedSuppliedContext(_ fixture: InvalidCreateBody) throws {
         let manager = ContextFakeManager()
@@ -346,6 +370,31 @@ private let invalidCreateBodies: [InvalidCreateBody] = {
             param: "stream_config.contextual_strings"
         ),
         InvalidCreateBody(
+            name: "endpointing above range",
+            body: jsonData(["stream_config": ["endpointing_ms": 5001]]),
+            param: "stream_config.endpointing_ms"
+        ),
+        InvalidCreateBody(
+            name: "negative endpointing",
+            body: jsonData(["stream_config": ["endpointing_ms": -1]]),
+            param: "stream_config.endpointing_ms"
+        ),
+        InvalidCreateBody(
+            name: "fractional endpointing",
+            body: Data("{\"stream_config\":{\"endpointing_ms\":700.5}}".utf8),
+            param: "stream_config.endpointing_ms"
+        ),
+        InvalidCreateBody(
+            name: "string endpointing",
+            body: jsonData(["stream_config": ["endpointing_ms": "700"]]),
+            param: "stream_config.endpointing_ms"
+        ),
+        InvalidCreateBody(
+            name: "null endpointing",
+            body: Data("{\"stream_config\":{\"endpointing_ms\":null}}".utf8),
+            param: "stream_config.endpointing_ms"
+        ),
+        InvalidCreateBody(
             name: "aggregate too long",
             body: jsonData(["stream_config": ["contextual_strings": tooLongAggregate]]),
             param: "stream_config.contextual_strings"
@@ -353,7 +402,11 @@ private let invalidCreateBodies: [InvalidCreateBody] = {
     ]
 }()
 
-private func routeCreate(_ manager: ContextFakeManager, body: [String: Any]) -> HTTPResponse {
+private func routeCreate(
+    _ manager: ContextFakeManager,
+    body: [String: Any],
+    vad: SileroVAD? = nil
+) -> HTTPResponse {
     routeRequest(
         HTTPRequest(
             method: "POST",
@@ -361,15 +414,15 @@ private func routeCreate(_ manager: ContextFakeManager, body: [String: Any]) -> 
             headers: ["content-type": "application/json"],
             body: jsonData(body)
         ),
-        context: makeContext(manager)
+        context: makeContext(manager, vad: vad)
     )
 }
 
-private func makeContext(_ manager: ContextFakeManager) -> ASRRouteContext {
+private func makeContext(_ manager: ContextFakeManager, vad: SileroVAD? = nil) -> ASRRouteContext {
     ASRRouteContext(
         manager: manager,
         aligner: nil,
-        vad: nil,
+        vad: vad,
         streamingModelName: "stream",
         batchModelName: nil,
         batchRetranscribeEnabled: true,
@@ -390,11 +443,13 @@ private final class ContextFakeManager: ASRServing, @unchecked Sendable {
     var createCallCount = 0
     var lastCreatedLanguage: String?
     var lastCreatedContextualStrings: [String] = []
+    var lastCreatedEndpointingMs: Int?
 
-    func create(language: String?, contextualStrings: [String]) -> String {
+    func create(language: String?, contextualStrings: [String], endpointingMs: Int?) -> String {
         createCallCount += 1
         lastCreatedLanguage = language
         lastCreatedContextualStrings = contextualStrings
+        lastCreatedEndpointingMs = endpointingMs
         return createdSessionID
     }
 

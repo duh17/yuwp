@@ -421,6 +421,79 @@ struct ASRServerTests {
         }
     }
 
+    // MARK: - Endpointing
+
+    /// Live Voice feeds ~200 ms chunks with `endpointing_ms`. Each utterance
+    /// gets exactly one `speech_final` after its speech, never while speaking,
+    /// and that response's text already covers the utterance. JFK pauses for
+    /// over a second mid-sentence, so each fixture pass may end several times.
+    @Test func endpointingMarksEachUtteranceEndOnce() async throws {
+        let (infoData, _) = try await http("GET", infoURL)
+        try #require(json(infoData)?["vad"] as? Bool == true, "server must run with live VAD")
+
+        let speech = try loadFixturePCM("jfk.wav")
+        let pause = Data(repeating: 0, count: 32_000 * 2) // 2 s
+        var pcm = speech
+        pcm.append(pause)
+        pcm.append(speech)
+        pcm.append(pause)
+
+        let body = try JSONSerialization.data(withJSONObject: ["stream_config": ["endpointing_ms": 700]])
+        let (createData, createStatus) = try await http(
+            "POST", baseURL, body: body, headers: ["content-type": "application/json"]
+        )
+        #expect(createStatus == 200)
+        let created = try #require(json(createData))
+        #expect(created["endpointing_applied"] as? Bool == true)
+        let sid = try #require(created["session_id"] as? String)
+
+        let feedBytes = 6_400 // 200 ms
+        let firstPauseEnd = speech.count + pause.count
+        var finals: [(offset: Int, text: String, active: Bool)] = []
+        var sawSpeechActive = false
+        var speechSinceFinal = false
+        var offset = 0
+        while offset < pcm.count {
+            let end = min(offset + feedBytes, pcm.count)
+            let (data, status) = try await http("POST", "\(baseURL)/\(sid)", body: Data(pcm[offset..<end]))
+            offset = end
+            #expect(status == 200)
+            let payload = try #require(json(data))
+            let active = try #require(payload["speech_active"] as? Bool)
+            sawSpeechActive = sawSpeechActive || active
+            speechSinceFinal = speechSinceFinal || active
+            if try #require(payload["speech_final"] as? Bool) {
+                #expect(speechSinceFinal, "speech_final repeated without new speech")
+                speechSinceFinal = false
+                finals.append((end, payload["text"] as? String ?? "", active))
+                #expect((payload["trailing_silence_ms"] as? Int ?? 0) >= 700)
+            }
+        }
+        _ = try await http("DELETE", "\(baseURL)/\(sid)")
+
+        #expect(sawSpeechActive)
+        #expect(finals.allSatisfy { !$0.active })
+        // The 2 s pause after the first pass ends it, with its full text already present.
+        let firstPassEnd = finals.first { $0.offset > speech.count && $0.offset <= firstPauseEnd }
+        #expect(
+            firstPassEnd?.text.lowercased().hasSuffix("what you can do for your country.") == true,
+            Comment(rawValue: "speech_final offsets: \(finals.map(\.offset)); first pass end: \(String(describing: firstPassEnd))")
+        )
+        #expect(finals.last.map { $0.offset > firstPauseEnd + speech.count } == true)
+    }
+
+    @Test func streamsWithoutEndpointingOmitSpeechState() async throws {
+        let (createData, _) = try await http("POST", baseURL)
+        let created = try #require(json(createData))
+        #expect(created["endpointing_applied"] as? Bool == false)
+        let sid = try #require(created["session_id"] as? String)
+        let (data, _) = try await http("POST", "\(baseURL)/\(sid)", body: Data(repeating: 0, count: 6_400))
+        let payload = try #require(json(data))
+        #expect(payload["speech_active"] == nil)
+        #expect(payload["speech_final"] == nil)
+        _ = try await http("DELETE", "\(baseURL)/\(sid)")
+    }
+
     /// Once committed, the prefix appears in every subsequent partial unchanged.
     @Test func committedPrefixIsImmutable() async throws {
         let jfk = try loadFixturePCM("jfk.wav")

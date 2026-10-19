@@ -23,13 +23,17 @@ public enum StreamCreateBodyError: Error, Equatable, Sendable {
     case tooManyPhrases
     case phraseTooLong
     case aggregateTooLong
+    case invalidEndpointing
 }
 
 public struct StreamCreateBody: Equatable, Sendable {
     public let contextualStrings: [String]
+    /// Requested server endpointing silence; nil leaves endpointing off.
+    public let endpointingMs: Int?
 
-    public init(contextualStrings: [String]) {
+    public init(contextualStrings: [String], endpointingMs: Int? = nil) {
         self.contextualStrings = contextualStrings
+        self.endpointingMs = endpointingMs
     }
 
     public var contextApplied: Bool { !contextualStrings.isEmpty }
@@ -58,10 +62,17 @@ public func parseStreamCreateBody(_ data: Data) -> Result<StreamCreateBody, Stre
         return classifyStreamCreateDecodeError(data)
     }
 
-    guard let phrases = dto.phrases else {
-        return .success(StreamCreateBody(contextualStrings: []))
+    if let endpointingMs = dto.endpointingMs,
+       !(0 ... SpeechEndpointTracker.maxEndpointingMs).contains(endpointingMs)
+    {
+        return .failure(.invalidEndpointing)
     }
-    return validateContextualPhrases(phrases)
+    guard let phrases = dto.phrases else {
+        return .success(StreamCreateBody(contextualStrings: [], endpointingMs: dto.endpointingMs))
+    }
+    return validateContextualPhrases(phrases).map {
+        StreamCreateBody(contextualStrings: $0, endpointingMs: dto.endpointingMs)
+    }
 }
 
 private func classifyStreamCreateDecodeError(_ data: Data) -> Result<StreamCreateBody, StreamCreateBodyError> {
@@ -74,7 +85,7 @@ private func classifyStreamCreateDecodeError(_ data: Data) -> Result<StreamCreat
     return .failure(.bodyNotObject)
 }
 
-private func validateContextualPhrases(_ phrasesAny: [String]) -> Result<StreamCreateBody, StreamCreateBodyError> {
+private func validateContextualPhrases(_ phrasesAny: [String]) -> Result<[String], StreamCreateBodyError> {
     if phrasesAny.count > StreamContextualStringLimits.maxPhraseCount {
         return .failure(.tooManyPhrases)
     }
@@ -100,11 +111,12 @@ private func validateContextualPhrases(_ phrasesAny: [String]) -> Result<StreamC
         }
         phrases.append(phrase)
     }
-    return .success(StreamCreateBody(contextualStrings: phrases))
+    return .success(phrases)
 }
 
 private struct StreamCreateRequestDTO: Decodable {
     var phrases: [String]?
+    var endpointingMs: Int?
 
     enum CodingKeys: String, CodingKey {
         case streamConfig = "stream_config"
@@ -120,6 +132,7 @@ private struct StreamCreateRequestDTO: Decodable {
 
         guard container.contains(.streamConfig) else {
             phrases = nil
+            endpointingMs = nil
             return
         }
         if try container.decodeNil(forKey: .streamConfig) {
@@ -134,14 +147,17 @@ private struct StreamCreateRequestDTO: Decodable {
             throw StreamCreateBodyError.streamConfigNotObject
         }
         phrases = config.phrases
+        endpointingMs = config.endpointingMs
     }
 }
 
 private struct StreamConfigDTO: Decodable {
     var phrases: [String]?
+    var endpointingMs: Int?
 
     enum CodingKeys: String, CodingKey {
         case contextualStrings = "contextual_strings"
+        case endpointingMs = "endpointing_ms"
     }
 
     init(from decoder: Decoder) throws {
@@ -150,6 +166,17 @@ private struct StreamConfigDTO: Decodable {
             container = try decoder.container(keyedBy: CodingKeys.self)
         } catch {
             throw StreamCreateBodyError.streamConfigNotObject
+        }
+
+        if container.contains(.endpointingMs) {
+            // Whole milliseconds only: JSONDecoder rejects 700.5 and "700" for Int.
+            do {
+                endpointingMs = try container.decode(Int.self, forKey: .endpointingMs)
+            } catch {
+                throw StreamCreateBodyError.invalidEndpointing
+            }
+        } else {
+            endpointingMs = nil
         }
 
         guard container.contains(.contextualStrings) else {

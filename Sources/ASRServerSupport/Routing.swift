@@ -8,7 +8,9 @@ let internalDiagnosticsEnabled = false
 #endif
 
 public protocol ASRServing: BatchTranscriptionServing, AnyObject, Sendable {
-    func create(language: String?, contextualStrings: [String]) -> String
+    /// `endpointingMs` asks for live speech state and `speech_final`; the
+    /// manager ignores it when no live VAD is loaded.
+    func create(language: String?, contextualStrings: [String], endpointingMs: Int?) -> String
     func feed(_ sid: String, pcmData: Data) -> [String: Any]?
     func stop(_ sid: String) -> [String: Any]?
     func transcribeAudio(audio: [Float], language: String?, temperature: Float) throws -> TranscriptionResult
@@ -156,11 +158,13 @@ private func handleStreamRoute(_ req: HTTPRequest, path: String, context: ASRRou
         case .success(let createBody):
             let sid = context.manager.create(
                 language: requestedLanguage,
-                contextualStrings: createBody.contextualStrings
+                contextualStrings: createBody.contextualStrings,
+                endpointingMs: createBody.endpointingMs
             )
             return jsonResponse(status: 200, [
                 "session_id": sid,
                 "context_applied": createBody.contextApplied,
+                "endpointing_applied": createBody.endpointingMs != nil && context.vad != nil,
             ])
         case .failure(let error):
             return streamCreateBodyErrorResponse(error)
@@ -394,6 +398,11 @@ private func streamCreateBodyErrorResponse(_ error: StreamCreateBodyError) -> HT
         return invalidRequestResponse(
             "contextual_strings total size must be at most \(StreamContextualStringLimits.maxAggregateUTF8ByteCount) UTF-8 bytes.",
             param: "stream_config.contextual_strings"
+        )
+    case .invalidEndpointing:
+        return invalidRequestResponse(
+            "stream_config.endpointing_ms must be an integer from 0 to \(SpeechEndpointTracker.maxEndpointingMs).",
+            param: "stream_config.endpointing_ms"
         )
     }
 }
