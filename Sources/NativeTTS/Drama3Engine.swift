@@ -107,6 +107,41 @@ final class Drama3Model: Module {
     }
 }
 
+/// The sampler only ever reads the end-of-speech row and the semantic rows of `lm_head`, so a quantized
+/// head is gathered down to those rows once instead of multiplying the whole 252k-row vocabulary every
+/// frame. Output rows are bit-identical to `lmHead(hidden)[0..., candidateIDs]`: the quantized matmul
+/// computes each output row independently, and the gathered row count is padded to a multiple of 8, like
+/// the full head's, so MLX picks the same kernel.
+struct Drama3CandidateHead {
+    let weight: MLXArray
+    let scales: MLXArray
+    let biases: MLXArray
+    let groupSize: Int
+    let bits: Int
+    let rowCount: Int
+
+    init?(lmHead: Linear, candidateIDs: MLXArray) {
+        // A full head whose row count is not a multiple of 8 runs a different kernel, so its bits differ.
+        guard let head = lmHead as? QuantizedLinear, head.bias == nil, head.mode == .affine,
+              let headBiases = head.biases, head.weight.dim(0) % 8 == 0
+        else { return nil }
+        var ids = candidateIDs.asArray(Int32.self)
+        rowCount = ids.count
+        ids += [Int32](repeating: ids[0], count: (8 - ids.count % 8) % 8)
+        let rows = MLXArray(ids)
+        weight = take(head.weight, rows, axis: 0)
+        scales = take(head.scales, rows, axis: 0)
+        biases = take(headBiases, rows, axis: 0)
+        groupSize = head.groupSize
+        bits = head.bits
+        eval(weight, scales, biases)
+    }
+
+    func callAsFunction(_ hidden: MLXArray) -> MLXArray {
+        quantizedMM(hidden, weight, scales: scales, biases: biases, transpose: true, groupSize: groupSize, bits: bits)[0..., ..<rowCount]
+    }
+}
+
 /// Swift/MLX runtime for Fish Audio Drama 3 (converted with `Drama3Convert`).
 public final class Drama3Engine: @unchecked Sendable {
     public let config: Drama3Config
@@ -117,6 +152,7 @@ public final class Drama3Engine: @unchecked Sendable {
     let codec: FishCodec
     let tokenizer: any Tokenizer
     let candidateIDs: MLXArray
+    let candidateHead: Drama3CandidateHead?
     private let lock = NSLock()
 
     static let rasWindowFrames = 16
@@ -132,6 +168,7 @@ public final class Drama3Engine: @unchecked Sendable {
         self.tokenizer = tokenizer
         let ids = [config.eosTokenID] + Array(config.semanticBeginID ... config.semanticEndID)
         candidateIDs = MLXArray(ids.map(Int32.init))
+        candidateHead = Drama3CandidateHead(lmHead: model.lmHead, candidateIDs: candidateIDs)
     }
 
     public static func load(directory: URL) async throws -> Drama3Engine {
@@ -423,7 +460,7 @@ public final class Drama3Engine: @unchecked Sendable {
         let codebookLimit = config.tower.codebookSize - 1
 
         func step(hidden: MLXArray, inputFrame: MLXArray, window: MLXArray) -> PendingFrame {
-            let candidateLogits = model.lmHead(hidden)[0..., candidateIDs]
+            let candidateLogits = candidateHead?(hidden) ?? model.lmHead(hidden)[0..., candidateIDs]
             let first = candidateIDs[Self.sample(candidateLogits, temperature: sampling.temperature, topK: sampling.topK, topP: sampling.topP)]
             let rasDraw = candidateIDs[Self.sample(candidateLogits, temperature: Self.rasTemperature, topK: Self.rasTopK, topP: Self.rasTopP)]
             let isRepeat = (window[.newAxis] .== first[0..., .newAxis]).any(axis: -1)

@@ -1,5 +1,7 @@
 import Foundation
 @preconcurrency import MLX
+import MLXNN
+import MLXRandom
 import Testing
 @testable import NativeTTS
 
@@ -114,6 +116,26 @@ struct Drama3Tests {
         #expect(batched.shape == streamed.shape)
         let diff = abs(batched - streamed).max().item(Float.self)
         #expect(diff < 2e-3)
+    }
+
+    @Test func candidateHeadMatchesTheFullHeadBitForBit() {
+        let dim = 512
+        let head = QuantizedLinear(dim, 304, bias: false, groupSize: 64, bits: 8)
+        // 33 candidates (not a multiple of 8) among 304 rows exercises the padding; like the real vocabulary the row count is a multiple of 8, which is what keeps the full head on the same kernel.
+        let candidates = MLXArray([Int32(7)] + (100 ..< 132).map(Int32.init))
+        let candidateHead = Drama3CandidateHead(lmHead: head, candidateIDs: candidates)
+        #expect(candidateHead != nil)
+        MLXRandom.seed(3)
+        for scale in [1, 4, 16] as [Float] {
+            let hidden = (MLXRandom.normal([1, dim]) * scale).asType(.bfloat16)
+            let expected = head(hidden)[0..., candidates]
+            guard let actual = candidateHead?(hidden) else { continue }
+            #expect(actual.shape == expected.shape)
+            #expect(arrayEqual(actual, expected).item(Bool.self))
+        }
+        #expect(Drama3CandidateHead(lmHead: Linear(dim, 304, bias: false), candidateIDs: candidates) == nil)
+        // Not applicable: an unquantized head, and a head whose row count is not a multiple of 8.
+        #expect(Drama3CandidateHead(lmHead: QuantizedLinear(dim, 300, bias: false, groupSize: 64, bits: 8), candidateIDs: candidates) == nil)
     }
 
     private static var codecPath: String {
