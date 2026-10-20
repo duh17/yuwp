@@ -47,7 +47,17 @@ func runDrama3Convert(_ args: [String]) throws {
     )
 }
 
+/// A Drama 3 frame is a few thousand small GPU dispatches. MLX's per-device default on Ultra chips is 50 ops
+/// (50 MB) per Metal command buffer, so a frame spans ~70 buffers and the host stalls on MLX's 10-buffer
+/// in-flight cap. Larger buffers keep the GPU fed; results are bit-identical. Values already set in the
+/// environment win. MLX reads these once, so call before the first MLX operation.
+func configureDrama3Metal() {
+    setenv("MLX_MAX_OPS_PER_BUFFER", "200", 0)
+    setenv("MLX_MAX_MB_PER_BUFFER", "400", 0)
+}
+
 func runDrama3Generate(options: TTSTestOptions) async throws {
+    configureDrama3Metal()
     guard let modelPath = options.modelPath else {
         throw Drama3Error.invalidInput("--model <drama3-mlx-dir> is required")
     }
@@ -149,6 +159,7 @@ func runDrama3Generate(options: TTSTestOptions) async throws {
 /// server writes) that carry reference audio and its transcript; voice i of a request speaks
 /// `<|speaker:i|>`. Long scripts are generated chunk by chunk with the same references.
 func runDrama3Serve(options: TTSTestOptions) async throws {
+    configureDrama3Metal()
     guard let modelPath = options.modelPath else {
         throw Drama3Error.invalidInput("serve requires --model <drama3-mlx-dir>")
     }
