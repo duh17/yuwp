@@ -109,9 +109,11 @@ final class Drama3Model: Module {
 
 /// The sampler only ever reads the end-of-speech row and the semantic rows of `lm_head`, so a quantized
 /// head is gathered down to those rows once instead of multiplying the whole 252k-row vocabulary every
-/// frame. Output rows are bit-identical to `lmHead(hidden)[0..., candidateIDs]`: the quantized matmul
-/// computes each output row independently, and the gathered row count is padded to a multiple of 8, like
-/// the full head's, so MLX picks the same kernel.
+/// frame. For a single-row input (every decode step) the output is bit-identical to
+/// `lmHead(hidden)[0..., candidateIDs]`: both run MLX's single-row quantized matvec kernel, which computes
+/// each output row independently, and the gathered row count is padded to a multiple of 8, like the full
+/// head's, so the kernel variant matches. Multi-row inputs take MLX's matmul kernel, whose tiling depends
+/// on the row count, so the call returns nil and the caller uses the full head.
 struct Drama3CandidateHead {
     let weight: MLXArray
     let scales: MLXArray
@@ -137,8 +139,9 @@ struct Drama3CandidateHead {
         eval(weight, scales, biases)
     }
 
-    func callAsFunction(_ hidden: MLXArray) -> MLXArray {
-        quantizedMM(hidden, weight, scales: scales, biases: biases, transpose: true, groupSize: groupSize, bits: bits)[0..., ..<rowCount]
+    func callAsFunction(_ hidden: MLXArray) -> MLXArray? {
+        guard hidden.dim(0) == 1 else { return nil }
+        return quantizedMM(hidden, weight, scales: scales, biases: biases, transpose: true, groupSize: groupSize, bits: bits)[0..., ..<rowCount]
     }
 }
 

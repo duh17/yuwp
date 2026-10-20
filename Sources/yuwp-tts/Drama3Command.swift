@@ -427,6 +427,7 @@ final class Drama3HTTPState: @unchecked Sendable {
                 promptRows += result.promptRowCount
                 if !result.finishedWithEndOfSpeech { hitMaxFrames = true }
             }
+            let peakMemory = MLX.Memory.peakMemory
             await gate.leave()
             emit([
                 "event": "done",
@@ -436,7 +437,7 @@ final class Drama3HTTPState: @unchecked Sendable {
                 "chunks": chunkCount,
                 "frames": frames,
                 "prompt_rows": promptRows,
-                "peak_memory_bytes": MLX.Memory.peakMemory,
+                "peak_memory_bytes": peakMemory,
                 "script_chunks": job.chunks.count,
                 "hit_max_frames": hitMaxFrames,
             ])

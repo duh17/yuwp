@@ -133,9 +133,10 @@ struct Drama3Tests {
             #expect(actual.shape == expected.shape)
             #expect(arrayEqual(actual, expected).item(Bool.self))
         }
+        // Not applicable: an unquantized head, a head whose row count is not a multiple of 8, and multi-row input.
         #expect(Drama3CandidateHead(lmHead: Linear(dim, 304, bias: false), candidateIDs: candidates) == nil)
-        // Not applicable: an unquantized head, and a head whose row count is not a multiple of 8.
         #expect(Drama3CandidateHead(lmHead: QuantizedLinear(dim, 300, bias: false, groupSize: 64, bits: 8), candidateIDs: candidates) == nil)
+        #expect(candidateHead?(MLXArray.zeros([2, dim], dtype: .bfloat16)) == nil)
     }
 
     private static var codecPath: String {

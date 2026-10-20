@@ -113,7 +113,7 @@ func parseOptions(_ args: [String]) -> TTSTestOptions {
               --chunk-pause-ms <n>         Silence between TTS chunks, default 200
               --thinker <dir>              Qwen2.5-Omni tokenizer/config or converted auk-flash-mlx dir
               --bits 8|4                   Load/quantize AuK DiT+Thinker to 8 or 4 bits (default: fp32)
-              --seed <n>                   AuK latent noise seed
+              --seed <n>                   AuK latent noise seed; Drama 3 sampling seed (serve reseeds every chunk)
               --max-tokens <n>             Maximum codec tokens to generate
               --temperature <float>        Sampling temperature; 0 uses greedy decoding
               --top-p <float>              Top-p sampling threshold
