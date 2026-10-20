@@ -162,6 +162,7 @@ func runDrama3Serve(options: TTSTestOptions) async throws {
     if let topP = options.topP { sampling.topP = topP }
     if let topK = options.topK { sampling.topK = topK }
     if let maxTokens = options.maxTokens { sampling.maxFrames = maxTokens }
+    sampling.seed = options.seed
     let state = Drama3HTTPState(
         engine: engine,
         modelName: URL(fileURLWithPath: modelPath).lastPathComponent,
@@ -387,7 +388,9 @@ final class Drama3HTTPState: @unchecked Sendable {
             var chunkCount = 0
             var totalSamples = 0
             var frames = 0
+            var promptRows = 0
             var hitMaxFrames = false
+            MLX.Memory.peakMemory = 0
             let sampleRate = Double(engine.sampleRate)
             for text in job.chunks {
                 let result = try engine.synthesize(
@@ -410,6 +413,7 @@ final class Drama3HTTPState: @unchecked Sendable {
                     }
                 )
                 frames += result.frameCount
+                promptRows += result.promptRowCount
                 if !result.finishedWithEndOfSpeech { hitMaxFrames = true }
             }
             await gate.leave()
@@ -420,6 +424,8 @@ final class Drama3HTTPState: @unchecked Sendable {
                 "wall_seconds": Date().timeIntervalSince(start),
                 "chunks": chunkCount,
                 "frames": frames,
+                "prompt_rows": promptRows,
+                "peak_memory_bytes": MLX.Memory.peakMemory,
                 "script_chunks": job.chunks.count,
                 "hit_max_frames": hitMaxFrames,
             ])
