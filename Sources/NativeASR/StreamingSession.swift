@@ -1290,6 +1290,10 @@ public final class StreamingSession: @unchecked Sendable {
         var curLogits = logits
 
         for _ in 0 ..< maxTokens {
+            // The step built below is speculative: when `y` ends the loop it is
+            // never submitted, and its lazy K/V would otherwise be evaluated by
+            // the next chunk's prefill. Roll it back on exit.
+            let preStep = cache.map { $0.snapshot() }
             // Prepare the next graph while the current sample finishes.
             let tokId = y.asType(.int32).expandedDimensions(axis: 0).expandedDimensions(axis: 0)
             let tokEmbed = transcriber.model.model.embedTokens(tokId)
@@ -1300,11 +1304,17 @@ public final class StreamingSession: @unchecked Sendable {
                 logits: curLogits, recent: Array(tokens.suffix(repWindow)), penalty: repPenalty
             )
             let token = y.item(Int.self)
-            if eos.contains(token) { break }
-            tokens.append(token)
-            if stopOnPipe, transcriber.tokenizer.decode(tokens).contains("|") { break }
-            if tokens.count >= maxTokens
-                || (tokens.count >= 4 && Set(tokens.suffix(4)).count == 1) { break }
+            var finished = eos.contains(token)
+            if !finished {
+                tokens.append(token)
+                finished = (stopOnPipe && transcriber.tokenizer.decode(tokens).contains("|"))
+                    || tokens.count >= maxTokens
+                    || (tokens.count >= 4 && Set(tokens.suffix(4)).count == 1)
+            }
+            if finished {
+                for (layer, snapshot) in zip(cache, preStep) { layer.restore(snapshot) }
+                break
+            }
 
             // Do not submit a speculative forward that cannot be consumed.
             asyncEval(nextY)

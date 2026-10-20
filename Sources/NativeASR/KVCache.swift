@@ -58,6 +58,25 @@ public final class KVCache: @unchecked Sendable {
         }
     }
 
+    /// Captured cache contents. Arrays are immutable, so this is two references.
+    public struct Snapshot {
+        fileprivate let keys: MLXArray?
+        fileprivate let values: MLXArray?
+        fileprivate let offset: Int
+    }
+
+    public func snapshot() -> Snapshot {
+        Snapshot(keys: storedKeys, values: storedValues, offset: offset)
+    }
+
+    /// Return to a snapshot. Drops the graph of any lazy `update` made since,
+    /// so a speculative step that is never consumed is never evaluated.
+    public func restore(_ snapshot: Snapshot) {
+        storedKeys = snapshot.keys
+        storedValues = snapshot.values
+        offset = snapshot.offset
+    }
+
     /// Remove the last `n` token positions from the cache.
     public func trim(n: Int) {
         guard n > 0, let k = storedKeys, let v = storedValues else { return }
