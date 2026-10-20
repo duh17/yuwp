@@ -99,6 +99,12 @@ public final class YuE2Engine: @unchecked Sendable {
         return model
     }
 
+    /// Load the bf16 conditioning path and the NAR weights `synthesize` needs.
+    public func loadAcousticModels() throws {
+        _ = try conditioningModel()
+        _ = try acousticModel()
+    }
+
     public func vaeDecoder() throws -> YuE2VAEDecoder {
         if let vae { return vae }
         let model = try YuE2VAEDecoder(directory: vaeDirectory)

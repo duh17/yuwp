@@ -86,6 +86,8 @@ func makeEngine(_ options: Options) throws -> YuE2Engine {
 func render(_ engine: YuE2Engine, prefix: [Int], codes: [Int], noise: MLXArray, steps: Int, coreFrames: Int, out: URL) throws -> [String: Any] {
     var start = Date()
     var lastReport = Date.distantPast
+    try engine.loadAcousticModels()
+    let narLoadSeconds = Date().timeIntervalSince(start)
     let latents = try engine.synthesize(prefix: prefix, codes: codes, noise: noise, steps: steps) { done, total in
         if Date().timeIntervalSince(lastReport) > 5 || done == total {
             lastReport = Date()
@@ -95,12 +97,15 @@ func render(_ engine: YuE2Engine, prefix: [Int], codes: [Int], noise: MLXArray, 
     let narSeconds = Date().timeIntervalSince(start)
     try MLX.save(array: latents, url: out.appendingPathComponent("latent.npy"))
     start = Date()
-    let audio = try engine.vaeDecoder().decode(latents, coreFrames: coreFrames)
+    let decoder = try engine.vaeDecoder()
+    let vaeLoadSeconds = Date().timeIntervalSince(start)
+    let audio = try decoder.decode(latents, coreFrames: coreFrames)
     let vaeSeconds = Date().timeIntervalSince(start)
     try YuE2Audio.writeWav(audio, sampleRate: YuE2Protocol.sampleRate, to: out.appendingPathComponent("audio.wav"))
     let audioSeconds = Double(audio.dim(0)) / Double(YuE2Protocol.sampleRate)
     log(String(format: "rendered %.1fs of audio: NAR %.1fs (%d steps), VAE %.1fs", audioSeconds, narSeconds, steps, vaeSeconds))
-    return ["nar_seconds": narSeconds, "vae_seconds": vaeSeconds, "audio_seconds": audioSeconds, "ode_steps": steps]
+    return ["nar_seconds": narSeconds, "nar_load_seconds": narLoadSeconds, "vae_seconds": vaeSeconds, "vae_load_seconds": vaeLoadSeconds,
+            "peak_memory_bytes": Memory.peakMemory, "audio_seconds": audioSeconds, "ode_steps": steps]
 }
 
 func runGenerate(_ options: Options) throws {
@@ -152,6 +157,7 @@ func runGenerate(_ options: Options) throws {
     log(String(format: "semantic: %d tokens in %.1fs (%.1f tok/s, prefill %.2fs)%@", t.outputTokens, t.seconds, t.tokensPerSecond, t.prefillSeconds, semantic.truncated ? " — truncated" : ""))
     try save(semantic.codes, out.appendingPathComponent("semantic.npy"))
     result["semantic_timing"] = timingJSON(t)
+    result["semantic_peak_memory_bytes"] = Memory.peakMemory
     result["semantic_truncated"] = semantic.truncated
     engine.releaseDecoder()
 
@@ -188,7 +194,7 @@ func runDecode(_ options: Options) throws {
     let start = Date()
     let audio = try engine.vaeDecoder().decode(latents, coreFrames: try options.int("vae-core-frames", default: 256))
     try YuE2Audio.writeWav(audio, sampleRate: YuE2Protocol.sampleRate, to: try options.requireURL("out"))
-    log(String(format: "decoded %.1fs of audio in %.1fs", Double(audio.dim(0)) / Double(YuE2Protocol.sampleRate), Date().timeIntervalSince(start)))
+    log(String(format: "decoded %.1fs of audio in %.3fs", Double(audio.dim(0)) / Double(YuE2Protocol.sampleRate), Date().timeIntervalSince(start)))
 }
 
 let arguments = CommandLine.arguments.dropFirst()
