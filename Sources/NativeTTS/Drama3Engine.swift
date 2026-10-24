@@ -352,13 +352,15 @@ public final class Drama3Engine: @unchecked Sendable {
         )
     }
 
+    /// `shouldStop` is polled after every frame; returning true throws `CancellationError`.
     public func synthesize(
         text: String,
         encodedReferences: [Drama3EncodedReference],
         sampling: Drama3Sampling = Drama3Sampling(),
         stream: Drama3StreamOptions? = nil,
         onFrame: ((Int) -> Void)? = nil,
-        onAudio: (([Float]) -> Void)? = nil
+        onAudio: (([Float]) -> Void)? = nil,
+        shouldStop: (() -> Bool)? = nil
     ) throws -> Drama3Result {
         let referenceCodes = encodedReferences.map { (transcript: $0.transcript, codes: $0.codes) }
         lock.lock()
@@ -389,13 +391,18 @@ public final class Drama3Engine: @unchecked Sendable {
             onAudio?(chunk)
         }
 
-        let (frames, sawEnd) = generateFrames(rows: rows, sampling: sampling) { frame, count in
-            onFrame?(count)
-            guard stream != nil else { return }
-            pendingAudio.append(frame)
-            let due = samples.isEmpty ? firstChunkFrames : intervalFrames
-            if pendingAudio.count >= due { flushAudio() }
-        }
+        let (frames, sawEnd) = try generateFrames(
+            rows: rows,
+            sampling: sampling,
+            onFrame: { frame, count in
+                onFrame?(count)
+                guard stream != nil else { return }
+                pendingAudio.append(frame)
+                let due = samples.isEmpty ? firstChunkFrames : intervalFrames
+                if pendingAudio.count >= due { flushAudio() }
+            },
+            shouldStop: shouldStop
+        )
         if stream != nil {
             flushAudio()
         }
@@ -430,8 +437,9 @@ public final class Drama3Engine: @unchecked Sendable {
     func generateFrames(
         rows: MLXArray,
         sampling: Drama3Sampling,
-        onFrame: ((MLXArray, Int) -> Void)? = nil
-    ) -> ([MLXArray], Bool) {
+        onFrame: ((MLXArray, Int) -> Void)? = nil,
+        shouldStop: (() -> Bool)? = nil
+    ) throws -> ([MLXArray], Bool) {
         let backbone = model.backbone
         let tower = model.tower
         let backboneCache = Drama3BackboneCache(config: config.backbone)
@@ -498,6 +506,8 @@ public final class Drama3Engine: @unchecked Sendable {
             }
             frames.append(current.frame)
             onFrame?(current.frame, frames.count)
+            // Polled once per frame; the queued next step is abandoned, never read.
+            if shouldStop?() == true { throw CancellationError() }
         }
         return (frames, false)
     }

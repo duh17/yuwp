@@ -135,7 +135,7 @@ let package = Package(
         ),
         .testTarget(
             name: "YuwpTests",
-            dependencies: ["Yuwp", "NativeASR", "NativeTTS", "NativeMusic", "ASRServerSupport", "ASRIPC"],
+            dependencies: ["Yuwp", "NativeASR", "NativeTTS", "NativeMusic", "ASRServerSupport", "ASRIPC", "YuwpHTTPServerSupport"],
             path: "Tests",
             exclude: ["fixtures"]
         ),

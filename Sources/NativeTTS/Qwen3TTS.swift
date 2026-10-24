@@ -22,9 +22,18 @@ public final class Qwen3TTSModel: Module, SpeechGenerationModel, @unchecked Send
 
     private let inputPreparationCacheLock = NSLock()
     private var cachedReferenceAudioContext: ReferenceAudioContext?
+    /// Held while a streaming producer runs its generation body, so producers never overlap and a
+    /// consumer that abandons a stream can wait for the cancelled producer to leave the GPU.
+    private let streamRunLock = NSLock()
 
     public var sampleRate: Int { config.sampleRate }
     public var isCustomVoiceModel: Bool { config.ttsModelType == "custom_voice" }
+
+    /// Blocks until no streaming producer is generating. Dropping a stream cancels its producer,
+    /// which stops at its next token step, so the wait is at most one step.
+    public func waitUntilStreamIdle() {
+        streamRunLock.withLock {}
+    }
 
     public var defaultGenerationParameters: GenerateParameters {
         GenerateParameters(
@@ -413,6 +422,8 @@ public final class Qwen3TTSModel: Module, SpeechGenerationModel, @unchecked Send
         }
 
         for step in 0 ..< effectiveMaxTokens {
+            // A dropped stream cancels its producer task: stop generating for nobody.
+            try Task.checkCancellation()
             // Forward pass through talker
             let (logits, hidden) = talker(inputEmbeds, cache: cache)
 
@@ -647,21 +658,26 @@ public final class Qwen3TTSModel: Module, SpeechGenerationModel, @unchecked Send
         ) throws -> Void
     ) -> AsyncThrowingStream<AudioGeneration, Error> {
         let (stream, continuation) = AsyncThrowingStream<AudioGeneration, Error>.makeStream()
-        Task { @Sendable [weak self] in
+        let producer = Task { @Sendable [weak self] in
             guard let self else { return }
             do {
                 try requireGenerationComponents()
-                try body(
-                    self,
-                    { tokenId in continuation.yield(.token(tokenId)) },
-                    { info in continuation.yield(.info(info)) },
-                    { chunk in continuation.yield(.audio(chunk)) }
-                )
+                try streamRunLock.withLock {
+                    try Task.checkCancellation()
+                    try body(
+                        self,
+                        { tokenId in continuation.yield(.token(tokenId)) },
+                        { info in continuation.yield(.info(info)) },
+                        { chunk in continuation.yield(.audio(chunk)) }
+                    )
+                }
                 continuation.finish()
             } catch {
                 continuation.finish(throwing: error)
             }
         }
+        // Breaking out of `for try await` terminates the stream; stop the producer with it.
+        continuation.onTermination = { _ in producer.cancel() }
         return stream
     }
 

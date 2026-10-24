@@ -18,38 +18,66 @@ public struct HTTPRequest: Sendable {
     }
 }
 
+/// Writes a chunked response body. A failed send or a client that has hung up marks the writer
+/// closed; generation loops poll `isClosed` so an abandoned request stops instead of holding
+/// the GPU for nobody.
 public final class HTTPStreamWriter: @unchecked Sendable {
-    private let writeChunk: @Sendable (Data) -> Void
+    private let writeChunk: @Sendable (Data) -> Bool
     private let writeFinalChunk: @Sendable () -> Void
+    private let peerClosed: @Sendable () -> Bool
     private let lock = NSLock()
     private var finished = false
+    private var failed: Bool
 
+    /// - Parameters:
+    ///   - writeChunk: sends one chunk; returns false when the send failed.
+    ///   - writeFinalChunk: sends the terminating zero-length chunk.
+    ///   - peerClosed: true once the client has hung up, even before a send notices.
+    ///   - closed: the writer starts closed (the response head could not be sent).
     public init(
-        writeChunk: @escaping @Sendable (Data) -> Void,
-        writeFinalChunk: @escaping @Sendable () -> Void
+        writeChunk: @escaping @Sendable (Data) -> Bool,
+        writeFinalChunk: @escaping @Sendable () -> Void,
+        peerClosed: @escaping @Sendable () -> Bool = { false },
+        closed: Bool = false
     ) {
         self.writeChunk = writeChunk
         self.writeFinalChunk = writeFinalChunk
+        self.peerClosed = peerClosed
+        self.failed = closed
     }
 
-    public func write(_ data: Data) {
-        guard !data.isEmpty else { return }
+    /// True after a failed send, after `finish()`, or once the client has hung up.
+    public var isClosed: Bool {
         lock.lock()
         defer { lock.unlock() }
-        guard !finished else { return }
-        writeChunk(data)
+        if failed || finished { return true }
+        if peerClosed() { failed = true }
+        return failed
     }
 
-    public func write(_ string: String) {
+    /// Sends one chunk. Returns false when the stream is closed or the send failed.
+    @discardableResult
+    public func write(_ data: Data) -> Bool {
+        guard !data.isEmpty else { return !isClosed }
+        lock.lock()
+        defer { lock.unlock() }
+        guard !finished, !failed else { return false }
+        if !writeChunk(data) { failed = true }
+        return !failed
+    }
+
+    @discardableResult
+    public func write(_ string: String) -> Bool {
         write(Data(string.utf8))
     }
 
+    /// Ends the body with the terminating chunk, unless the connection already failed.
     public func finish() {
         lock.lock()
         defer { lock.unlock() }
         guard !finished else { return }
         finished = true
-        writeFinalChunk()
+        if !failed { writeFinalChunk() }
     }
 }
 

@@ -462,6 +462,8 @@ private func writeAuKSpeechStream(
             variant: engine.variant.rawValue,
             plan: plan,
             generate: { chunk in
+                // The client hung up: stop before spending another chunk on it.
+                if writer.isClosed { throw CancellationError() }
                 let (samples, _) = try engine.generate(
                     instruction: chunk.instruction,
                     referenceAudioURL: refPath.map { URL(fileURLWithPath: $0) },

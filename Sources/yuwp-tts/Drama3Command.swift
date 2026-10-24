@@ -404,6 +404,7 @@ final class Drama3HTTPState: @unchecked Sendable {
             MLX.Memory.peakMemory = 0
             let sampleRate = Double(engine.sampleRate)
             for text in job.chunks {
+                if writer.isClosed { throw CancellationError() }
                 let result = try engine.synthesize(
                     text: text,
                     encodedReferences: job.references,
@@ -421,7 +422,9 @@ final class Drama3HTTPState: @unchecked Sendable {
                             "elapsed_seconds": Date().timeIntervalSince(start),
                             "audio": pcm16Base64(samples: samples),
                         ])
-                    }
+                    },
+                    // The client hung up: stop at the next frame and release the gate.
+                    shouldStop: { writer.isClosed }
                 )
                 frames += result.frameCount
                 promptRows += result.promptRowCount

@@ -261,37 +261,53 @@ public func writeHTTPResponse(fd: Int32, response: HTTPResponse) {
         header += "Content-Length: \(response.body.count)\r\n"
     }
     header += "Connection: close\r\n\r\n"
-    _ = header.withCString { send(fd, $0, strlen($0), 0) }
+    let headSent = sendAll(fd: fd, Data(header.utf8))
 
     if let stream = response.stream {
         let writer = HTTPStreamWriter(
             writeChunk: { chunk in writeChunkedData(fd: fd, chunk) },
-            writeFinalChunk: { _ = "0\r\n\r\n".withCString { send(fd, $0, strlen($0), 0) } }
+            writeFinalChunk: { sendAll(fd: fd, Data("0\r\n\r\n".utf8)) },
+            peerClosed: { peerHasClosed(fd: fd) },
+            closed: !headSent
         )
         stream(writer)
         writer.finish()
         return
     }
 
-    sendAll(fd: fd, response.body)
+    if headSent { sendAll(fd: fd, response.body) }
 }
 
-private func sendAll(fd: Int32, _ data: Data) {
+/// The request has been read in full and the client sends nothing more, so a socket that reads
+/// EOF (FIN) or an error (RST) means the client hung up.
+private func peerHasClosed(fd: Int32) -> Bool {
+    var byte: UInt8 = 0
+    let n = recv(fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT)
+    if n > 0 { return false }
+    if n == 0 { return true }
+    return errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR
+}
+
+@discardableResult
+private func sendAll(fd: Int32, _ data: Data) -> Bool {
     data.withUnsafeBytes { raw in
-        guard let base = raw.baseAddress else { return }
+        guard let base = raw.baseAddress else { return true }
         var sentBytes = 0
         while sentBytes < data.count {
             let n = send(fd, base.advanced(by: sentBytes), data.count - sentBytes, 0)
-            if n <= 0 { break }
+            if n < 0, errno == EINTR { continue }
+            if n <= 0 { return false }
             sentBytes += n
         }
+        return true
     }
 }
 
-private func writeChunkedData(fd: Int32, _ data: Data) {
-    guard !data.isEmpty else { return }
-    let prefix = String(data.count, radix: 16) + "\r\n"
-    _ = prefix.withCString { send(fd, $0, strlen($0), 0) }
-    sendAll(fd: fd, data)
-    _ = "\r\n".withCString { send(fd, $0, strlen($0), 0) }
+private func writeChunkedData(fd: Int32, _ data: Data) -> Bool {
+    guard !data.isEmpty else { return true }
+    var framed = Data(String(data.count, radix: 16).utf8)
+    framed.append(contentsOf: [0x0D, 0x0A])
+    framed.append(data)
+    framed.append(contentsOf: [0x0D, 0x0A])
+    return sendAll(fd: fd, framed)
 }

@@ -736,7 +736,10 @@ final class TTSHTTPState: @unchecked Sendable {
             let generationParameters = generationParameters(for: speechRequest, voice: voiceContext.record)
             let textChunks = synthesisTextChunks(for: speechRequest.input ?? "", request: speechRequest)
 
-            for textChunk in textChunks {
+            // The client may hang up while queued or mid-stream. Leaving the event loop drops the
+            // stream, which cancels its producer at the next token step.
+            textLoop: for textChunk in textChunks {
+                if writer.isClosed { break }
                 let stream = if let conditioning = voiceContext.conditioning {
                     model.generateStream(
                         text: textChunk,
@@ -758,6 +761,7 @@ final class TTSHTTPState: @unchecked Sendable {
                 }
 
                 for try await event in stream {
+                    if writer.isClosed { break textLoop }
                     switch event {
                     case .token:
                         tokenCount += 1
@@ -783,6 +787,8 @@ final class TTSHTTPState: @unchecked Sendable {
                     }
                 }
             }
+            // The next request must not share MLX with a cancelled producer still finishing its step.
+            model.waitUntilStreamIdle()
 
             writeJSONLine([
                 "event": "done",
@@ -796,6 +802,7 @@ final class TTSHTTPState: @unchecked Sendable {
             ], to: writer)
             await synthesisGate.leave()
         } catch {
+            model.waitUntilStreamIdle()
             await synthesisGate.leave()
             writeJSONLine(["event": "error", "error": error.localizedDescription], to: writer)
         }
