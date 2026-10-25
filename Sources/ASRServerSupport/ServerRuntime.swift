@@ -155,14 +155,16 @@ private final class ManagedStreamingSession: @unchecked Sendable {
     let recordingStartedAt: Date
     let language: String?
     let contextualStrings: [String]
-    let systemContext: String?
+    /// False for realtime items: their deltas are append-only, and a preview
+    /// replaced by the canonical decode would break the prefix.
+    let previewsFirstPartial: Bool
 
     init(
         session: StreamingSession,
         startedAt: Date,
         language: String?,
         contextualStrings: [String],
-        systemContext: String?,
+        previewsFirstPartial: Bool,
         endpoint: SpeechEndpointTracker?,
         recordsAudio: Bool
     ) {
@@ -173,7 +175,7 @@ private final class ManagedStreamingSession: @unchecked Sendable {
         self.recordingStartedAt = startedAt
         self.language = language
         self.contextualStrings = contextualStrings
-        self.systemContext = systemContext
+        self.previewsFirstPartial = previewsFirstPartial
     }
 }
 
@@ -239,20 +241,29 @@ final class StreamingSessionManager: @unchecked Sendable {
             language: language,
             contextualStrings: contextualStrings,
             systemContext: nil,
-            endpointingMs: endpointingMs
+            endpointingMs: endpointingMs,
+            previewsFirstPartial: true
         )
     }
 
-    /// Realtime item session: `systemContext` is the R2T2 system message verbatim.
+    /// Realtime item session: `systemContext` is the R2T2 system message verbatim,
+    /// and no first-partial preview runs.
     func createRealtimeItem(language: String?, systemContext: String?) -> String {
-        makeSession(language: language, contextualStrings: [], systemContext: systemContext, endpointingMs: nil)
+        makeSession(
+            language: language,
+            contextualStrings: [],
+            systemContext: systemContext,
+            endpointingMs: nil,
+            previewsFirstPartial: false
+        )
     }
 
     private func makeSession(
         language: String?,
         contextualStrings: [String],
         systemContext: String?,
-        endpointingMs: Int?
+        endpointingMs: Int?,
+        previewsFirstPartial: Bool
     ) -> String {
         let sid = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12).lowercased())
         let session = StreamingSession(
@@ -269,7 +280,7 @@ final class StreamingSessionManager: @unchecked Sendable {
             startedAt: startedAt,
             language: language,
             contextualStrings: contextualStrings,
-            systemContext: systemContext,
+            previewsFirstPartial: previewsFirstPartial,
             endpoint: vad == nil ? nil : endpointingMs.map(SpeechEndpointTracker.init),
             recordsAudio: recordingConfiguration.enabled
         )
@@ -367,6 +378,7 @@ final class StreamingSessionManager: @unchecked Sendable {
 
     private func attemptPreview(_ managedSession: ManagedStreamingSession, sid: String) {
         guard !streamConfig.isStablePrefix,
+              managedSession.previewsFirstPartial,
               let vad,
               managedSession.preview.reserveInspection(
                   pendingSamples: managedSession.pendingAudio.count,
@@ -385,8 +397,7 @@ final class StreamingSessionManager: @unchecked Sendable {
                 batchRetranscribe: batchRetranscribeEnabled
             ),
             language: managedSession.language,
-            vocabularyHints: managedSession.contextualStrings,
-            systemContext: managedSession.systemContext
+            vocabularyHints: managedSession.contextualStrings
         )
         let result = previewSession.processChunk(audio, speechHint: speechHint)
         managedSession.preview.accept(text: result.text)
@@ -758,9 +769,12 @@ func writeResponse(fd: Int32, response: HTTPResponse) {
     case 422: "Unprocessable Content"
     case 426: "Upgrade Required"
     case 501: "Not Implemented"
+    case 503: "Service Unavailable"
     default: "Error"
     }
-    let header = "HTTP/1.1 \(response.status) \(statusText)\r\nContent-Type: \(response.contentType)\r\nContent-Length: \(response.body.count)\r\nConnection: close\r\n\r\n"
+    var header = "HTTP/1.1 \(response.status) \(statusText)\r\nContent-Type: \(response.contentType)\r\nContent-Length: \(response.body.count)\r\nConnection: close\r\n"
+    for (name, value) in response.headers { header += "\(name): \(value)\r\n" }
+    header += "\r\n"
     var responseData = Data(header.utf8)
     responseData.append(response.body)
     sendAllBytes(fd: fd, responseData)
@@ -1019,6 +1033,10 @@ func startServer(
             case .reject(let rejection):
                 response = rejection
             case .upgrade(let accept, let subprotocol):
+                guard realtime.reserveConnection() else {
+                    response = RealtimeTranscriptionServer.capacityResponse
+                    break
+                }
                 // A realtime socket lives for minutes; give it its own thread
                 // rather than parking a GCD worker. `serve` closes the fd.
                 let initialBytes = request.body

@@ -236,14 +236,88 @@ struct RealtimeAudioTests {
     }
 }
 
+// MARK: - Stable delta text
+
+@Suite("Realtime stable text")
+struct RealtimeStableTextTests {
+    @Test func holdsBackTheLastWordAndAnythingTwoPartialsDisagreeOn() {
+        // First partial: nothing agreed yet.
+        #expect(RealtimeStableText.prefix(previous: "", current: "Hello there") == "")
+        // A rewritten last word stays out.
+        #expect(
+            RealtimeStableText.prefix(previous: "I want to check where my life", current: "I want to check where my live")
+                == "I want to check where my"
+        )
+        // Even a stable last word waits for the next one: a pause period can still go.
+        #expect(RealtimeStableText.prefix(previous: "Hello world.", current: "Hello world.") == "Hello")
+        #expect(RealtimeStableText.prefix(previous: "Okay, can", current: "Okay, can you") == "Okay, can")
+    }
+
+    @Test func singleWordStartsInTheWrongScriptNeverStream() {
+        #expect(RealtimeStableText.prefix(previous: "\u{C774}\u{C81C}", current: "\u{C774}\u{C81C}") == "")
+        #expect(RealtimeStableText.prefix(previous: "\u{0E2D}\u{0E22}\u{0E32}\u{0E01}", current: "\u{0E2D}\u{0E22}\u{0E32}\u{0E01}\u{0E17}") == "")
+    }
+
+    @Test func chineseStreamsPerCharacterWithTheLastHeldBack() {
+        #expect(RealtimeStableText.prefix(previous: "\u{4F60}\u{597D}\u{4E16}\u{754C}", current: "\u{4F60}\u{597D}\u{4E16}\u{754C}")
+            == "\u{4F60}\u{597D}\u{4E16}")
+        #expect(RealtimeStableText.prefix(previous: "\u{4F60}\u{597D}", current: "\u{4F60}\u{597D}\u{4E16}")
+            == "\u{4F60}\u{597D}")
+    }
+}
+
+// MARK: - Endpoint
+
+@Suite("Realtime endpoint")
+struct RealtimeEndpointTests {
+    private let upgrade: [String: String] = [
+        "upgrade": "websocket",
+        "connection": "Upgrade",
+        "sec-websocket-version": "13",
+        "sec-websocket-key": "AAAAAAAAAAAAAAAAAAAAAA==",
+    ]
+
+    private func classify(_ path: String, headers: [String: String]) -> RealtimeEndpoint.Classification {
+        RealtimeEndpoint.classify(HTTPRequest(method: "GET", path: path, headers: headers, body: Data()))
+    }
+
+    private func rejection(_ classification: RealtimeEndpoint.Classification) -> HTTPResponse? {
+        if case .reject(let response) = classification { return response }
+        return nil
+    }
+
+    @Test func malformedQueryIsRejectedWithoutTrapping() {
+        #expect(rejection(classify("/v1/realtime?intent=%zz", headers: upgrade))?.status == 400)
+        #expect(rejection(classify("/v1/realtime?intent=conversation", headers: upgrade))?.status == 400)
+        guard case .upgrade = classify("/v1/realtime?model=a|b&intent=transcription", headers: upgrade) else {
+            Issue.record("a valid upgrade with an odd but decodable query must upgrade")
+            return
+        }
+    }
+
+    @Test func upgradeRequiredNamesTheProtocolAndVersion() {
+        let plain = rejection(classify("/v1/realtime", headers: [:]))
+        #expect(plain?.status == 426)
+        #expect(plain?.headers.contains { $0.name == "Upgrade" && $0.value == "websocket" } == true)
+
+        var oldVersion = upgrade
+        oldVersion["sec-websocket-version"] = "8"
+        let version = rejection(classify("/v1/realtime", headers: oldVersion))
+        #expect(version?.status == 426)
+        #expect(version?.headers.contains { $0.name == "Sec-WebSocket-Version" && $0.value == "13" } == true)
+    }
+}
+
 // MARK: - Session events
 
 @Suite("Realtime transcription session")
 struct RealtimeTranscriptionSessionTests {
-    @Test func serverVADCutsAnItemAndStreamsAppendOnlyDeltas() {
+    @Test func serverVADCutsAnItemAndStreamsOnlyStableDeltas() {
+        // Live R2T2 shapes: a half word, a pause period the next word drops, and a
+        // last word rewritten ("life" -> "live"). One partial per feed.
         let backend = FakeRealtimeBackend(
-            partials: ["Hello", "Hello wor", "Hello world", "Hello world", "Hullo"],
-            finalText: "Hello world."
+            partials: ["Hello", "Hello wor", "Hello world.", "Hello world and life", "Hello world and live"],
+            finalText: "Hello world and live."
         )
         let (session, log) = makeSession(backend: backend)
         session.handle(text: sessionUpdate(
@@ -269,11 +343,12 @@ struct RealtimeTranscriptionSessionTests {
         #expect((180 ... 300).contains(startMs))
         #expect(log.first("input_audio_buffer.committed")?["item_id"] as? String == itemID)
 
-        // Deltas only ever extend; a revised partial ("Hullo") is not sent, the final tail is.
+        // Nothing that later changes is ever sent, so the streamed text never
+        // freezes on a revision and adds up to the final transcript.
         let deltas = log.every("conversation.item.input_audio_transcription.delta").compactMap { $0["delta"] as? String }
-        #expect(deltas.joined() == "Hello world.")
+        #expect(deltas == ["Hello", " world", " and", " live."])
         let completed = log.first("conversation.item.input_audio_transcription.completed")
-        #expect(completed?["transcript"] as? String == "Hello world.")
+        #expect(completed?["transcript"] as? String == "Hello world and live.")
         #expect(completed?["item_id"] as? String == itemID)
 
         #expect(backend.created.count == 1)

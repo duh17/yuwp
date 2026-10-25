@@ -48,6 +48,8 @@ private final class RealtimeItemJob: @unchecked Sendable {
     let systemContext: String?
     var sessionID: String?
     var emitted = ""
+    /// The previous feed's partial text, for `RealtimeStableText`.
+    var lastPartial = ""
     var sampleCount = 0
     var failed = false
     private let lock = NSLock()
@@ -410,7 +412,15 @@ final class RealtimeTranscriptionSession: @unchecked Sendable {
             job.failed = true
             return
         }
-        if let text = payload["text"] as? String { emitDelta(job, text: text) }
+        // Clear or close may have landed during the decode.
+        guard !job.cancelled, !isClosed else {
+            abandon(job)
+            return
+        }
+        guard let text = payload["text"] as? String else { return }
+        let stable = RealtimeStableText.prefix(previous: job.lastPartial, current: text)
+        job.lastPartial = text
+        emitDelta(job, text: stable)
     }
 
     private func finishItem(_ job: RealtimeItemJob) {
@@ -451,7 +461,9 @@ final class RealtimeTranscriptionSession: @unchecked Sendable {
         job.failed = true
     }
 
-    /// Append-only: only text that extends what was already sent goes out.
+    /// Append-only: only text that extends what was already sent goes out. Live
+    /// text reaches here through `RealtimeStableText`, so it rarely diverges;
+    /// `completed` carries the final decode either way.
     private func emitDelta(_ job: RealtimeItemJob, text: String) {
         guard text.utf8.count > job.emitted.utf8.count, text.utf8.starts(with: job.emitted.utf8) else { return }
         let delta = String(decoding: text.utf8.dropFirst(job.emitted.utf8.count), as: UTF8.self)
@@ -498,5 +510,45 @@ final class RealtimeTranscriptionSession: @unchecked Sendable {
 
     private static func randomID() -> String {
         String(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased().prefix(24))
+    }
+}
+
+/// The part of a streaming partial that is safe to send as an append-only delta.
+///
+/// Live text revises its tail: R2T2 releases the newest word early and can rewrite
+/// it ("life" → "live"), a pause can add a sentence period that the next word
+/// removes, and a short start can come out in the wrong script before the model
+/// settles. Deltas cannot be retracted, so only text that two consecutive partials
+/// agree on, cut where a word ends and more text follows, goes out: the last word
+/// of the current partial is always held back.
+enum RealtimeStableText {
+    static func prefix(previous: String, current: String) -> String {
+        let previous = Array(previous)
+        let current = Array(current)
+        var end = 0
+        while end < previous.count, end < current.count, previous[end] == current[end] { end += 1 }
+        while end > 0, !endsWord(current, at: end) { end -= 1 }
+        return String(current[..<end])
+    }
+
+    /// Whether `text[..<index]` ends a word that more text follows.
+    private static func endsWord(_ text: [Character], at index: Int) -> Bool {
+        guard index < text.count else { return false }
+        if text[index].isWhitespace { return true }
+        // Chinese and Japanese are written without spaces: each character stands alone.
+        return isUnspacedScript(text[index - 1]) && isUnspacedScript(text[index])
+    }
+
+    private static func isUnspacedScript(_ character: Character) -> Bool {
+        guard let scalar = character.unicodeScalars.first?.value else { return false }
+        switch scalar {
+        case 0x3000 ... 0x30FF, // CJK punctuation, Hiragana, Katakana
+             0x3400 ... 0x4DBF, 0x4E00 ... 0x9FFF, 0xF900 ... 0xFAFF, // CJK ideographs
+             0xFF00 ... 0xFFEF, // fullwidth forms
+             0x20000 ... 0x2FA1F:
+            return true
+        default:
+            return false
+        }
     }
 }

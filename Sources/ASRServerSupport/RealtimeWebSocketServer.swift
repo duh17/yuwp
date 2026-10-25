@@ -34,7 +34,10 @@ enum RealtimeEndpoint {
         guard request.method == "GET" else {
             return .reject(errorResponse(status: 405, "method not allowed; /v1/realtime is a WebSocket endpoint"))
         }
-        if let intent = queryValue("intent", in: rawPath), intent != "transcription" {
+        guard let query = requestQueryParameters(rawPath) else {
+            return .reject(errorResponse(status: 400, "Malformed query string."))
+        }
+        if let intent = query["intent"], intent != "transcription" {
             return .reject(errorResponse(
                 status: 400,
                 "Unsupported intent '\(intent)'. This server only serves transcription sessions (?intent=transcription)."
@@ -46,25 +49,27 @@ enum RealtimeEndpoint {
         case .upgrade(let accept, let subprotocol):
             return .upgrade(accept: accept, subprotocol: subprotocol)
         case .notUpgrade:
+            // RFC 9110 section 15.5.22: a 426 names the protocol to upgrade to.
             return .reject(errorResponse(
-                status: 426, "/v1/realtime requires a WebSocket upgrade (Upgrade: websocket)."
+                status: 426, "/v1/realtime requires a WebSocket upgrade (Upgrade: websocket).",
+                headers: [("Upgrade", "websocket"), ("Sec-WebSocket-Version", "13")]
             ))
         case .unsupportedVersion:
-            return .reject(errorResponse(status: 426, "Unsupported Sec-WebSocket-Version; use 13."))
+            // RFC 6455 section 4.4: list the versions this server speaks.
+            return .reject(errorResponse(
+                status: 426, "Unsupported Sec-WebSocket-Version; use 13.",
+                headers: [("Sec-WebSocket-Version", "13")]
+            ))
         case .badRequest(let message):
             return .reject(errorResponse(status: 400, message))
         }
     }
 
-    private static func errorResponse(status: Int, _ message: String) -> HTTPResponse {
-        jsonResponse(status: status, ["error": ["message": message, "type": "invalid_request_error"]])
-    }
-
-    private static func queryValue(_ name: String, in rawPath: String) -> String? {
-        guard let start = rawPath.firstIndex(of: "?") else { return nil }
-        var components = URLComponents()
-        components.percentEncodedQuery = String(rawPath[rawPath.index(after: start)...])
-        return components.queryItems?.first { $0.name == name }?.value
+    static func errorResponse(
+        status: Int, _ message: String, headers: [(name: String, value: String)] = []
+    ) -> HTTPResponse {
+        let json = jsonResponse(status: status, ["error": ["message": message, "type": "invalid_request_error"]])
+        return HTTPResponse(status: status, contentType: json.contentType, body: json.body, headers: headers)
     }
 }
 
@@ -95,10 +100,15 @@ final class RealtimeConnectionRegistry: @unchecked Sendable {
 
 /// One upgraded socket: serialized writes and the blocking read loop. Owns `fd`
 /// and closes it in `closeSocket`, so no other thread can touch a reused fd.
+///
+/// `writeLock` serializes frames and may be held through a blocking send (up to
+/// `sendTimeoutSeconds`); `fdLock` is only ever held briefly, so shutdown never
+/// waits behind a stuck writer. Lock order: `writeLock`, then `fdLock`.
 final class WebSocketConnection: @unchecked Sendable {
     private let fd: Int32
-    private let lock = NSLock()
+    private let writeLock = NSLock()
     private var writable = true
+    private let fdLock = NSLock()
     private var isOpen = true
 
     init(fd: Int32) {
@@ -115,37 +125,49 @@ final class WebSocketConnection: @unchecked Sendable {
         write(data)
     }
 
-    /// Server exit: send 1001 and wake the reader, which then closes the socket.
+    /// Server exit: best-effort 1001 without blocking, then wake the reader (and any
+    /// writer stuck in `send`); the reader's thread closes the socket.
     func shutdownForServerExit() {
-        lock.lock()
-        defer { lock.unlock() }
-        guard isOpen else { return }
-        sendCloseLocked(code: 1001, reason: "server shutting down")
-        Darwin.shutdown(fd, SHUT_RDWR)
+        // A writer mid-frame holds `writeLock`; skip the close frame rather than wait.
+        if writeLock.try() {
+            sendCloseLocked(code: 1001, reason: "server shutting down", flags: MSG_DONTWAIT)
+            writeLock.unlock()
+        }
+        shutdownSocket(SHUT_RDWR)
     }
 
     func closeSocket() {
-        lock.lock()
-        defer { lock.unlock() }
+        writeLock.lock()
         writable = false
-        guard isOpen else { return }
-        isOpen = false
-        Darwin.close(fd)
+        fdLock.lock()
+        if isOpen {
+            isOpen = false
+            Darwin.close(fd)
+        }
+        fdLock.unlock()
+        writeLock.unlock()
+    }
+
+    private func shutdownSocket(_ how: Int32) {
+        fdLock.lock()
+        if isOpen { Darwin.shutdown(fd, how) }
+        fdLock.unlock()
     }
 
     private func write(_ data: Data) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
+        writeLock.lock()
+        defer { writeLock.unlock() }
         return writeLocked(data)
     }
 
-    private func writeLocked(_ data: Data) -> Bool {
+    /// Holding `writeLock` keeps `fd` open: `closeSocket` needs that lock first.
+    private func writeLocked(_ data: Data, flags: Int32 = 0) -> Bool {
         guard writable else { return false }
         let ok = data.withUnsafeBytes { buffer -> Bool in
             guard let base = buffer.baseAddress else { return true }
             var offset = 0
             while offset < buffer.count {
-                let count = Darwin.send(fd, base + offset, buffer.count - offset, 0)
+                let count = Darwin.send(fd, base + offset, buffer.count - offset, flags)
                 if count < 0, errno == EINTR { continue }
                 if count <= 0 { return false }
                 offset += count
@@ -155,16 +177,19 @@ final class WebSocketConnection: @unchecked Sendable {
         if !ok {
             // A peer that stopped reading for `sendTimeoutSeconds` is gone; wake the reader.
             writable = false
-            Darwin.shutdown(fd, SHUT_RDWR)
+            shutdownSocket(SHUT_RDWR)
         }
         return ok
     }
 
     /// Sends one close frame; no data frame follows it (RFC 6455 §5.5.1).
-    private func sendCloseLocked(code: UInt16, reason: String) {
-        _ = writeLocked(WebSocketFrameCodec.encode(
-            opcode: .close, payload: WebSocketFrameCodec.closePayload(code: code, reason: reason)
-        ))
+    private func sendCloseLocked(code: UInt16, reason: String, flags: Int32 = 0) {
+        _ = writeLocked(
+            WebSocketFrameCodec.encode(
+                opcode: .close, payload: WebSocketFrameCodec.closePayload(code: code, reason: reason)
+            ),
+            flags: flags
+        )
         writable = false
     }
 
@@ -172,10 +197,10 @@ final class WebSocketConnection: @unchecked Sendable {
     /// closes (or a short linger), so unread client data never turns into a reset
     /// that discards our close frame.
     private func finish(code: UInt16, reason: String = "") {
-        lock.lock()
+        writeLock.lock()
         sendCloseLocked(code: code, reason: reason)
-        Darwin.shutdown(fd, SHUT_WR)
-        lock.unlock()
+        writeLock.unlock()
+        shutdownSocket(SHUT_WR)
 
         var timeout = timeval(tv_sec: RealtimeEndpoint.closeLingerSeconds, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
@@ -239,13 +264,34 @@ final class WebSocketConnection: @unchecked Sendable {
 
 /// Serves upgraded `/v1/realtime` sockets for the HTTP server.
 final class RealtimeTranscriptionServer: @unchecked Sendable {
+    /// Open sockets beyond this get a 503 before the upgrade; each one holds a
+    /// thread, and all of them share one serialized model.
+    static let maxConnections = 8
+
     private let backend: any RealtimeASRServing
     private let vad: SileroVAD?
     private let registry = RealtimeConnectionRegistry()
+    private let slotLock = NSLock()
+    private var activeConnections = 0
 
     init(backend: any RealtimeASRServing, vad: SileroVAD?) {
         self.backend = backend
         self.vad = vad
+    }
+
+    /// Claims a socket slot for `serve`, which releases it. False at the cap.
+    func reserveConnection() -> Bool {
+        slotLock.lock()
+        defer { slotLock.unlock() }
+        guard activeConnections < Self.maxConnections else { return false }
+        activeConnections += 1
+        return true
+    }
+
+    static var capacityResponse: HTTPResponse {
+        RealtimeEndpoint.errorResponse(
+            status: 503, "Too many realtime sessions (max \(maxConnections)); try again later."
+        )
     }
 
     /// Wakes every open realtime socket so shutdown can finish.
@@ -254,10 +300,16 @@ final class RealtimeTranscriptionServer: @unchecked Sendable {
     }
 
     /// Completes the 101 handshake and runs the session until the socket ends.
-    /// Blocks, and closes `fd` before returning.
+    /// Call only after `reserveConnection()` succeeded. Blocks, closes `fd`, and
+    /// releases the slot before returning.
     func serve(fd: Int32, accept: String, subprotocol: String?, initialBytes: Data) {
         let connection = WebSocketConnection(fd: fd)
-        defer { connection.closeSocket() }
+        defer {
+            connection.closeSocket()
+            slotLock.lock()
+            activeConnections -= 1
+            slotLock.unlock()
+        }
         let response = WebSocketHandshake.switchingProtocolsResponse(accept: accept, subprotocol: subprotocol)
         guard connection.sendRaw(response) else { return }
 
