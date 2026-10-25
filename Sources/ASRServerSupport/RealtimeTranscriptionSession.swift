@@ -10,9 +10,16 @@ import NativeASR
 // reader and items complete in commit order.
 
 /// The slice of `StreamingSessionManager` a realtime item needs.
+struct RealtimeFeedResult {
+    /// The item's live text after this feed.
+    var text: String
+    /// Chunks decoded by this feed; 0 when the audio is still short of a chunk.
+    var decodedChunks: Int
+}
+
 protocol RealtimeASRServing: AnyObject, Sendable {
     func createRealtimeItem(language: String?, systemContext: String?) -> String
-    func feed(_ sid: String, pcmData: Data) -> [String: Any]?
+    func feedRealtimeItem(_ sid: String, pcmData: Data) -> RealtimeFeedResult?
     func stop(_ sid: String) -> [String: Any]?
     @discardableResult func discard(_ sid: String) -> Bool
 }
@@ -48,7 +55,7 @@ private final class RealtimeItemJob: @unchecked Sendable {
     let systemContext: String?
     var sessionID: String?
     var emitted = ""
-    /// The previous feed's partial text, for `RealtimeStableText`.
+    /// The previous decode's partial text, for `RealtimeStableText`.
     var lastPartial = ""
     var sampleCount = 0
     var failed = false
@@ -408,7 +415,7 @@ final class RealtimeTranscriptionSession: @unchecked Sendable {
         let sid = job.sessionID ?? backend.createRealtimeItem(language: job.language, systemContext: job.systemContext)
         job.sessionID = sid
         job.sampleCount += samples.count
-        guard let payload = backend.feed(sid, pcmData: Self.pcm16(samples)) else {
+        guard let fed = backend.feedRealtimeItem(sid, pcmData: Self.pcm16(samples)) else {
             job.failed = true
             return
         }
@@ -417,9 +424,10 @@ final class RealtimeTranscriptionSession: @unchecked Sendable {
             abandon(job)
             return
         }
-        guard let text = payload["text"] as? String else { return }
-        let stable = RealtimeStableText.prefix(previous: job.lastPartial, current: text)
-        job.lastPartial = text
+        // Agreement needs two decodes; a feed short of a chunk repeats the last text.
+        guard fed.decodedChunks > 0 else { return }
+        let stable = RealtimeStableText.prefix(previous: job.lastPartial, current: fed.text)
+        job.lastPartial = fed.text
         emitDelta(job, text: stable)
     }
 
@@ -518,7 +526,7 @@ final class RealtimeTranscriptionSession: @unchecked Sendable {
 /// Live text revises its tail: R2T2 releases the newest word early and can rewrite
 /// it ("life" → "live"), a pause can add a sentence period that the next word
 /// removes, and a short start can come out in the wrong script before the model
-/// settles. Deltas cannot be retracted, so only text that two consecutive partials
+/// settles. Deltas cannot be retracted, so only text that two consecutive decodes
 /// agree on, cut where a word ends and more text follows, goes out: the last word
 /// of the current partial is always held back.
 enum RealtimeStableText {

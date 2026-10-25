@@ -4,10 +4,13 @@ import Testing
 
 // MARK: - Doubles
 
-/// Scripted ASR backend: `feed` returns the next partial, `stop` the final text.
+/// Scripted ASR backend: each feed decodes the next partial, or for `nil` decodes
+/// nothing and repeats the last text (audio still short of a chunk); `stop`
+/// returns the final text.
 private final class FakeRealtimeBackend: RealtimeASRServing, @unchecked Sendable {
     private let lock = NSLock()
-    private var partials: [String]
+    private var partials: [String?]
+    private var lastText = ""
     private let finalText: String
     private(set) var created: [(language: String?, systemContext: String?)] = []
     private(set) var fedSamples: [String: Int] = [:]
@@ -15,7 +18,7 @@ private final class FakeRealtimeBackend: RealtimeASRServing, @unchecked Sendable
     private(set) var discarded: [String] = []
     private var live: Set<String> = []
 
-    init(partials: [String] = [], finalText: String = "") {
+    init(partials: [String?] = [], finalText: String = "") {
         self.partials = partials
         self.finalText = finalText
     }
@@ -28,11 +31,15 @@ private final class FakeRealtimeBackend: RealtimeASRServing, @unchecked Sendable
         return sid
     }
 
-    func feed(_ sid: String, pcmData: Data) -> [String: Any]? {
+    func feedRealtimeItem(_ sid: String, pcmData: Data) -> RealtimeFeedResult? {
         lock.lock(); defer { lock.unlock() }
         guard live.contains(sid) else { return nil }
         fedSamples[sid, default: 0] += pcmData.count / 2
-        return ["text": partials.isEmpty ? "" : partials.removeFirst()]
+        guard !partials.isEmpty, let decoded = partials.removeFirst() else {
+            return RealtimeFeedResult(text: lastText, decodedChunks: 0)
+        }
+        lastText = decoded
+        return RealtimeFeedResult(text: decoded, decodedChunks: 1)
     }
 
     func stop(_ sid: String) -> [String: Any]? {
@@ -313,11 +320,12 @@ struct RealtimeEndpointTests {
 @Suite("Realtime transcription session")
 struct RealtimeTranscriptionSessionTests {
     @Test func serverVADCutsAnItemAndStreamsOnlyStableDeltas() {
-        // Live R2T2 shapes: a half word, a pause period the next word drops, and a
-        // last word rewritten ("life" -> "live"). One partial per feed.
+        // Live shapes, one entry per feed: a feed that decodes nothing repeats the
+        // last text (nil), rollback rewrites an earlier word ("chuck" -> "check"),
+        // and a pause period sits on the last word.
         let backend = FakeRealtimeBackend(
-            partials: ["Hello", "Hello wor", "Hello world.", "Hello world and life", "Hello world and live"],
-            finalText: "Hello world and live."
+            partials: ["I", "I want to chuck where", nil, "I want to check where my", "I want to check where my live."],
+            finalText: "I want to check where my live voice."
         )
         let (session, log) = makeSession(backend: backend)
         session.handle(text: sessionUpdate(
@@ -346,9 +354,9 @@ struct RealtimeTranscriptionSessionTests {
         // Nothing that later changes is ever sent, so the streamed text never
         // freezes on a revision and adds up to the final transcript.
         let deltas = log.every("conversation.item.input_audio_transcription.delta").compactMap { $0["delta"] as? String }
-        #expect(deltas == ["Hello", " world", " and", " live."])
+        #expect(deltas == ["I", " want to", " check where my", " live voice."])
         let completed = log.first("conversation.item.input_audio_transcription.completed")
-        #expect(completed?["transcript"] as? String == "Hello world and live.")
+        #expect(completed?["transcript"] as? String == "I want to check where my live voice.")
         #expect(completed?["item_id"] as? String == itemID)
 
         #expect(backend.created.count == 1)

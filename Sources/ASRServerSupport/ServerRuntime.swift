@@ -296,6 +296,18 @@ final class StreamingSessionManager: @unchecked Sendable {
     }
 
     func feed(_ sid: String, pcmData: Data) -> [String: Any]? {
+        feedDecoding(sid, pcmData: pcmData)?.response
+    }
+
+    /// Realtime items: `decodedChunks == 0` means the audio is still short of a
+    /// chunk and `text` repeats the previous decode, so it is no new evidence.
+    func feedRealtimeItem(_ sid: String, pcmData: Data) -> RealtimeFeedResult? {
+        feedDecoding(sid, pcmData: pcmData).map {
+            RealtimeFeedResult(text: $0.response["text"] as? String ?? "", decodedChunks: $0.decodedChunks)
+        }
+    }
+
+    private func feedDecoding(_ sid: String, pcmData: Data) -> (response: [String: Any], decodedChunks: Int)? {
         guard let managedSession = sessionState(for: sid) else { return nil }
 
         return managedSession.gate.withActiveOperation {
@@ -311,6 +323,7 @@ final class StreamingSessionManager: @unchecked Sendable {
             let session = managedSession.session
             var batchCorrected = false
             var speechFinal = false
+            var decodedChunks = 0
             inferenceLock.lock()
             defer { inferenceLock.unlock() }
 
@@ -328,6 +341,7 @@ final class StreamingSessionManager: @unchecked Sendable {
                 }
                 let speechHint = activity.map(SpeechActivityHint.init)
                 let result = session.processChunk(chunk, speechHint: speechHint)
+                decodedChunks += 1
                 managedSession.preview.canonicalChunkProcessed(text: result.text)
                 if result.batchCorrected { batchCorrected = true }
                 processedChunksSinceCacheTrim += 1
@@ -367,7 +381,7 @@ final class StreamingSessionManager: @unchecked Sendable {
                     response["trailing_silence_ms"] = silence
                 }
             }
-            return response
+            return (response, decodedChunks)
         }
     }
 
