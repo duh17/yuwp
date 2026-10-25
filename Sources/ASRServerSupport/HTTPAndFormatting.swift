@@ -301,6 +301,23 @@ public func parseHeaderParameters(_ header: String) -> [String: String] {
     return out
 }
 
+/// Percent-decoded query parameters of a request target (`/path?a=1&b=2`); the first
+/// occurrence of a name wins. Nil when an escape is malformed (`%zz`). Unlike
+/// `URLComponents.percentEncodedQuery`, which traps on characters such as `|`, this
+/// accepts any query a client can send.
+public func requestQueryParameters(_ rawPath: String) -> [String: String]? {
+    guard let start = rawPath.firstIndex(of: "?") else { return [:] }
+    var parameters: [String: String] = [:]
+    for pair in rawPath[rawPath.index(after: start)...].split(separator: "&") {
+        let parts = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+        guard let name = String(parts[0]).removingPercentEncoding,
+              let value = (parts.count > 1 ? String(parts[1]) : "").removingPercentEncoding
+        else { return nil }
+        if parameters[name] == nil { parameters[name] = value }
+    }
+    return parameters
+}
+
 public func jsonResponse(status: Int, _ json: [String: Any]) -> HTTPResponse {
     let body = (try? JSONSerialization.data(withJSONObject: json)) ?? Data("{}".utf8)
     return HTTPResponse(status: status, contentType: "application/json", body: body)

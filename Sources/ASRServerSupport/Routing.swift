@@ -73,14 +73,6 @@ private func normalizedPath(_ rawPath: String) -> String {
     rawPath.split(separator: "?").first.map(String.init) ?? rawPath
 }
 
-private func queryValue(named name: String, in rawPath: String) -> String? {
-    guard let queryStart = rawPath.firstIndex(of: "?") else { return nil }
-    let query = String(rawPath[rawPath.index(after: queryStart)...])
-    var components = URLComponents()
-    components.percentEncodedQuery = query
-    return components.queryItems?.first(where: { $0.name == name })?.value
-}
-
 private func batchChunkingResolution(_ mode: BatchChunkingMode, hasVAD: Bool) -> String {
     switch mode {
     case .automatic:
@@ -151,7 +143,10 @@ private func handleInfoRoute(_ req: HTTPRequest, context: ASRRouteContext) -> HT
 private func handleStreamRoute(_ req: HTTPRequest, path: String, context: ASRRouteContext) -> HTTPResponse {
     if path == streamRoutePrefix {
         guard req.method == "POST" else { return jsonResponse(status: 405, ["error": "method not allowed"]) }
-        let requestedLanguage = queryValue(named: "language", in: req.path)
+        guard let query = requestQueryParameters(req.path) else {
+            return jsonResponse(status: 400, ["error": "malformed query string"])
+        }
+        let requestedLanguage = query["language"]
             .flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .flatMap { $0.isEmpty ? nil : $0 }
         switch parseStreamCreateBody(req.body) {

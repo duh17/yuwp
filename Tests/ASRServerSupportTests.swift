@@ -550,6 +550,32 @@ struct ASRServerSupportTests {
         #expect(manager.lastCreatedLanguage == "Chinese")
     }
 
+    /// `URLComponents.percentEncodedQuery` traps on these; one local request must not kill the server.
+    @Test func streamCreateSurvivesQueriesFoundationRejects() throws {
+        let manager = FakeManager()
+        let context = ASRRouteContext(
+            manager: manager,
+            aligner: nil,
+            vad: nil,
+            streamingModelName: "stream",
+            batchModelName: nil,
+            batchRetranscribeEnabled: true,
+            loadAudio: { _ in [] }
+        )
+        func create(_ query: String) -> HTTPResponse {
+            routeRequest(
+                HTTPRequest(method: "POST", path: "/v1/audio/transcriptions/stream?\(query)", headers: [:], body: Data()),
+                context: context
+            )
+        }
+
+        #expect(create("language=%zz").status == 400)
+        #expect(manager.lastCreatedLanguage == nil)
+
+        #expect(create("x=|&language=Chinese%20Mandarin&language=English").status == 200)
+        #expect(manager.lastCreatedLanguage == "Chinese Mandarin")
+    }
+
     @Test func batchRouteFallsBackToLowEnergyChunksWithoutVAD() throws {
         let manager = FakeManager()
         manager.transcribeResult = TranscriptionResult(
