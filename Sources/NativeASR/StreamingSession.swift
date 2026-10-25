@@ -417,8 +417,9 @@ public final class StreamingSession: @unchecked Sendable {
     }
 
     /// First quiet chunk of a pause always runs (idle). Later quiet chunks run
-    /// only while the previous lookahead changed the display, up to `maxDecodes`.
-    /// Speech or noisy chunks end the pause.
+    /// only while the previous lookahead changed the display or the display
+    /// still awaits a sentence mark, up to `maxDecodes`. Speech or noisy
+    /// chunks end the pause.
     static func stablePrefixLookaheadAdmit(
         chunkHasSpeech: Bool,
         rms: Float,
@@ -442,13 +443,22 @@ public final class StreamingSession: @unchecked Sendable {
     static func stablePrefixLookaheadAfterDecode(
         pause: StablePrefixLookaheadPause,
         displayChanged: Bool,
+        awaitingSentenceEnd: Bool,
         maxDecodes: Int = StablePrefixLookaheadPause.maxDecodes
     ) -> StablePrefixLookaheadPause {
         let used = pause.used + 1
         return StablePrefixLookaheadPause(
             used: used,
-            allowMore: displayChanged && used < maxDecodes
+            allowMore: (displayChanged || awaitingSentenceEnd) && used < maxDecodes
         )
+    }
+
+    /// R2T2 often emits the final `.`/`?` only after a few hundred ms of
+    /// silence, later than the first pause lookahead. Text ending in a letter
+    /// or number may still get one; text ending in any mark will not.
+    static func stablePrefixAwaitsSentenceEnd(_ displayText: String) -> Bool {
+        guard let last = displayText.last(where: { !$0.isWhitespace }) else { return false }
+        return last.isLetter || last.isNumber
     }
 
     /// Display-only last-word release. The model prefix stays on the holdback.
@@ -475,7 +485,10 @@ public final class StreamingSession: @unchecked Sendable {
 
     /// Lookahead may release words. Ignore an update whose letters and numbers
     /// are a prefix of or equal to the display's so punctuation-only rewrites
-    /// and suffixes cannot spend the budget or stick into stop text.
+    /// and suffixes cannot spend the budget or stick into stop text. One
+    /// exception: a single trailing sentence mark appended to the display is
+    /// shown (it is how clients detect a finished turn) but does not count as a
+    /// change, so it never buys another lookahead decode.
     static func stablePrefixLookaheadDisplayUpdate(
         displayText: String,
         committedText: String,
@@ -492,9 +505,27 @@ public final class StreamingSession: @unchecked Sendable {
         let updatedLettersAndNumbers = updated.filter { $0.isLetter || $0.isNumber }
         let displayLettersAndNumbers = displayText.filter { $0.isLetter || $0.isNumber }
         if displayLettersAndNumbers.hasPrefix(updatedLettersAndNumbers) {
+            if stablePrefixAppendsOnlySentenceEnd(displayText: displayText, updated: updated) {
+                return (updated, false)
+            }
             return (displayText, false)
         }
         return (updated, true)
+    }
+
+    private static let stablePrefixSentenceEndMarks: Set<Character> = ["。", "？", "！", "?", ".", "!"]
+
+    /// `updated` is `displayText` plus exactly one sentence mark, optionally
+    /// with whitespace, and the display does not already end in one.
+    static func stablePrefixAppendsOnlySentenceEnd(displayText: String, updated: String) -> Bool {
+        guard updated.hasPrefix(displayText),
+              let last = displayText.last(where: { !$0.isWhitespace }),
+              !stablePrefixSentenceEndMarks.contains(last) else {
+            return false
+        }
+        let suffix = updated.dropFirst(displayText.count).filter { !$0.isWhitespace }
+        return suffix.count == 1
+            && suffix.first.map { stablePrefixSentenceEndMarks.contains($0) } == true
     }
 
     /// Append session audio and speech evidence. Decode is a separate step so
@@ -1401,7 +1432,8 @@ public final class StreamingSession: @unchecked Sendable {
         lastText = displayText
         lookaheadPause = Self.stablePrefixLookaheadAfterDecode(
             pause: lookaheadPause,
-            displayChanged: applied.displayChanged
+            displayChanged: applied.displayChanged,
+            awaitingSentenceEnd: Self.stablePrefixAwaitsSentenceEnd(displayText)
         )
         pendingPauseAudioLookaheadDone = true
     }

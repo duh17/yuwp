@@ -380,94 +380,113 @@ struct StablePrefixCommitterTests {
         )
     }
 
-    @Test func stablePrefixLookaheadIgnoresUpdatesWithoutNewLetterOrNumber() {
-        let question = StreamingSession.stablePrefixLookaheadDisplayUpdate(
-            displayText: "hello world",
-            committedText: "hello",
-            candidate: "hello world?"
-        )
-        #expect(question.text == "hello world")
-        #expect(!question.displayChanged)
+    @Test func stablePrefixLookaheadShowsNewWordsOrOneTrailingSentenceMark() {
+        func update(_ display: String, _ committed: String, _ candidate: String)
+            -> (text: String, displayChanged: Bool)
+        {
+            StreamingSession.stablePrefixLookaheadDisplayUpdate(
+                displayText: display, committedText: committed, candidate: candidate
+            )
+        }
 
-        let period = StreamingSession.stablePrefixLookaheadDisplayUpdate(
-            displayText: "hello world",
-            committedText: "hello",
-            candidate: "hello world."
-        )
-        #expect(period.text == "hello world")
-        #expect(!period.displayChanged)
+        // A trailing sentence mark is shown but does not buy another decode.
+        for (display, committed, candidate) in [
+            ("hello world", "hello", "hello world?"),
+            ("hello world", "hello", "hello world."),
+            ("hello world", "hello", "hello world ?"),
+            ("hello", "hello", "hello!"),
+            ("你好", "你好", "你好？"),
+            ("你好世界", "你好", "你好世界。"),
+        ] {
+            let mark = update(display, committed, candidate)
+            #expect(mark.text == candidate)
+            #expect(!mark.displayChanged)
+        }
 
-        let spaceAndMark = StreamingSession.stablePrefixLookaheadDisplayUpdate(
-            displayText: "hello world",
-            committedText: "hello",
-            candidate: "hello world ?"
-        )
-        #expect(spaceAndMark.text == "hello world")
-        #expect(!spaceAndMark.displayChanged)
+        // Other punctuation-only updates and word-dropping rewrites are ignored.
+        for (display, committed, candidate) in [
+            ("hello world", "hello", "hello world,"),
+            ("hello world", "hello", "hello world..."),
+            ("hello world", "hello", "hello world?!"),
+            ("hello world.", "hello", "hello world.?"),
+            ("hello world", "hello", "hello, world."),
+            ("hello world", "hello", "hello?"),
+            ("你好世界", "你好", "你好？"),
+        ] {
+            let ignored = update(display, committed, candidate)
+            #expect(ignored.text == display)
+            #expect(!ignored.displayChanged)
+        }
 
-        let tailQuestion = StreamingSession.stablePrefixLookaheadDisplayUpdate(
-            displayText: "hello world",
-            committedText: "hello",
-            candidate: "hello?"
-        )
-        #expect(tailQuestion.text == "hello world")
-        #expect(!tailQuestion.displayChanged)
+        for (display, committed, candidate) in [
+            ("hello", "hello", "hello world"),
+            ("hello", "hello", "hello world?"),
+            ("hello world", "hello", "hello there"),
+            ("你", "你", "你好"),
+        ] {
+            let words = update(display, committed, candidate)
+            #expect(words.text == candidate)
+            #expect(words.displayChanged)
+        }
+    }
 
-        let cjkTailQuestion = StreamingSession.stablePrefixLookaheadDisplayUpdate(
-            displayText: "你好世界",
-            committedText: "你好",
-            candidate: "你好？"
-        )
-        #expect(cjkTailQuestion.text == "你好世界")
-        #expect(!cjkTailQuestion.displayChanged)
+    @Test func pauseSentenceMarkLeavesDisplayWhenSpeechResumes() {
+        let paused = StreamingSession.stablePrefixLookaheadDisplayUpdate(
+            displayText: "let's do a git push",
+            committedText: "let's do a git",
+            candidate: "let's do a git push."
+        ).text
+        #expect(paused == "let's do a git push.")
 
-        let bareQuestion = StreamingSession.stablePrefixLookaheadDisplayUpdate(
-            displayText: "hello",
-            committedText: "hello",
-            candidate: "hello?"
+        // Speech decode passes committed text as the candidate.
+        func speech(_ display: String, committed: String) -> String {
+            StreamingSession.stablePrefixUpdatedDisplayText(
+                displayText: display, committedText: committed, candidate: committed
+            )
+        }
+        // Until new words commit, the mark stays at the tail only.
+        #expect(speech(paused, committed: "let's do a git push") == paused)
+        // New words replace it; it never survives mid-transcript.
+        let resumed = speech(paused, committed: "let's do a git push and")
+        #expect(resumed == "let's do a git push and")
+        #expect(
+            StreamingSession.stablePrefixUpdatedDisplayText(
+                displayText: paused,
+                committedText: "let's do a git push",
+                candidate: "let's do a git push and then"
+            ) == "let's do a git push and then"
         )
-        #expect(bareQuestion.text == "hello")
-        #expect(!bareQuestion.displayChanged)
+        #expect(
+            StreamingSession.stablePrefixLookaheadDisplayUpdate(
+                displayText: paused,
+                committedText: "let's do a git push",
+                candidate: "let's do a git push and then."
+            ).text == "let's do a git push and then."
+        )
+    }
 
-        let cjkBareQuestion = StreamingSession.stablePrefixLookaheadDisplayUpdate(
-            displayText: "你好",
-            committedText: "你好",
-            candidate: "你好？"
+    @Test func pauseSentenceMarkReachesStopTextOnlyWhenFlushAgrees() {
+        // Flush without the mark keeps the shown mark.
+        #expect(
+            StreamingSession.preferStablePrefixStopText(
+                displayText: "let's do a git push.",
+                flushedText: "let's do a git push"
+            ) == "let's do a git push."
         )
-        #expect(cjkBareQuestion.text == "你好")
-        #expect(!cjkBareQuestion.displayChanged)
-
-        let words = StreamingSession.stablePrefixLookaheadDisplayUpdate(
-            displayText: "hello",
-            committedText: "hello",
-            candidate: "hello world"
+        // Flush with more words drops the stale mark.
+        #expect(
+            StreamingSession.preferStablePrefixStopText(
+                displayText: "let's do a git push.",
+                flushedText: "let's do a git push and then"
+            ) == "let's do a git push and then"
         )
-        #expect(words.text == "hello world")
-        #expect(words.displayChanged)
-
-        let wordsThenMark = StreamingSession.stablePrefixLookaheadDisplayUpdate(
-            displayText: "hello",
-            committedText: "hello",
-            candidate: "hello world?"
+        // Flush with a different final mark wins the tie.
+        #expect(
+            StreamingSession.preferStablePrefixStopText(
+                displayText: "compose chrome.",
+                flushedText: "compose chrome?"
+            ) == "compose chrome?"
         )
-        #expect(wordsThenMark.text == "hello world?")
-        #expect(wordsThenMark.displayChanged)
-
-        let rewriteWords = StreamingSession.stablePrefixLookaheadDisplayUpdate(
-            displayText: "hello world",
-            committedText: "hello",
-            candidate: "hello there"
-        )
-        #expect(rewriteWords.text == "hello there")
-        #expect(rewriteWords.displayChanged)
-
-        let cjkExtend = StreamingSession.stablePrefixLookaheadDisplayUpdate(
-            displayText: "你",
-            committedText: "你",
-            candidate: "你好"
-        )
-        #expect(cjkExtend.text == "你好")
-        #expect(cjkExtend.displayChanged)
     }
 
     @Test func stablePrefixQuietAdmitDecision() {
@@ -520,7 +539,7 @@ struct StablePrefixCommitterTests {
         #expect(!firstQuiet.resetPause)
 
         let afterChanged = StreamingSession.stablePrefixLookaheadAfterDecode(
-            pause: idle, displayChanged: true
+            pause: idle, displayChanged: true, awaitingSentenceEnd: false
         )
         #expect(afterChanged.used == 1)
         #expect(afterChanged.allowMore)
@@ -531,7 +550,7 @@ struct StablePrefixCommitterTests {
         #expect(!nextQuiet.resetPause)
 
         let afterUnchanged = StreamingSession.stablePrefixLookaheadAfterDecode(
-            pause: afterChanged, displayChanged: false
+            pause: afterChanged, displayChanged: false, awaitingSentenceEnd: false
         )
         #expect(afterUnchanged.used == 2)
         #expect(!afterUnchanged.allowMore)
@@ -548,11 +567,26 @@ struct StablePrefixCommitterTests {
             )
             #expect(admit.runLookahead)
             capped = StreamingSession.stablePrefixLookaheadAfterDecode(
-                pause: capped, displayChanged: true
+                pause: capped, displayChanged: true, awaitingSentenceEnd: false
             )
             #expect(capped.used == step)
         }
         #expect(!capped.allowMore)
+
+        // Unchanged text still awaiting its sentence mark keeps looking, within the cap.
+        var awaiting = idle
+        for step in 1 ... StreamingSession.StablePrefixLookaheadPause.maxDecodes {
+            awaiting = StreamingSession.stablePrefixLookaheadAfterDecode(
+                pause: awaiting, displayChanged: false, awaitingSentenceEnd: true
+            )
+            #expect(awaiting.allowMore == (step < StreamingSession.StablePrefixLookaheadPause.maxDecodes))
+        }
+        #expect(StreamingSession.stablePrefixAwaitsSentenceEnd("do a git push"))
+        #expect(StreamingSession.stablePrefixAwaitsSentenceEnd("越念越"))
+        #expect(!StreamingSession.stablePrefixAwaitsSentenceEnd("do a git push."))
+        #expect(!StreamingSession.stablePrefixAwaitsSentenceEnd("好的。"))
+        #expect(!StreamingSession.stablePrefixAwaitsSentenceEnd("so, "))
+        #expect(!StreamingSession.stablePrefixAwaitsSentenceEnd(""))
         #expect(
             !StreamingSession.stablePrefixLookaheadAdmit(
                 chunkHasSpeech: false, rms: 0.001, hasSpeech: true, pause: capped
