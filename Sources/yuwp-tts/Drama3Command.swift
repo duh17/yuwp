@@ -349,7 +349,16 @@ final class Drama3HTTPState: @unchecked Sendable {
         if let cached, cached.updatedAt == record.updatedAt {
             codes = cached.codes
         } else {
-            let (_, audio) = try loadAudioArray(from: url, sampleRate: engine.sampleRate)
+            let audio: MLXArray
+            do {
+                (_, audio) = try loadAudioArray(from: url, sampleRate: engine.sampleRate)
+            } catch {
+                throw SpeechRejection(
+                    status: 400,
+                    message: "voice '\(voiceID)' reference audio could not be read: \(error.localizedDescription)",
+                    param: "voice"
+                )
+            }
             codes = engine.encodeReference(Drama3Reference(transcript: transcript, samples: audio.asArray(Float.self)))
             cacheLock.lock()
             referenceCodes[voiceID] = (record.updatedAt, codes)
@@ -500,6 +509,7 @@ final class Drama3HTTPState: @unchecked Sendable {
     }
 
     static func httpStatus(for error: Error) -> Int {
+        if let rejection = error as? SpeechRejection { return rejection.status }
         if case Drama3Error.invalidInput = error { return 400 }
         if error is VoiceLibraryError { return 400 }
         return 500

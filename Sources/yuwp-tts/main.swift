@@ -603,7 +603,12 @@ final class TTSHTTPState: @unchecked Sendable {
     private var voiceBackend: VoiceBackend { .qwen(modelType: model.ttsModelType) }
 
     func audioVoicesResponse(_ request: HTTPRequest) -> HTTPResponse {
-        compatibleVoicesResponse(request: request, library: voiceLibrary, backend: voiceBackend)
+        compatibleVoicesResponse(
+            request: request,
+            library: voiceLibrary,
+            backend: voiceBackend,
+            builtInSpeakers: model.speakerNames
+        )
     }
 
     private struct PCMJob: @unchecked Sendable {
@@ -646,7 +651,7 @@ final class TTSHTTPState: @unchecked Sendable {
     }
 
     /// A saved voice must exist and suit this model. A `voice` not shaped like a library id stays a
-    /// free-text voice prompt; on a CustomVoice model an id-shaped one may also be a speaker name.
+    /// free-text voice prompt; on a CustomVoice model an id-shaped one may also be a built-in speaker.
     private func resolvePCMVoiceContext(for speechRequest: OpenAISpeechRequest) throws -> VoiceContext {
         guard let voiceID = speechRequest.voiceId ?? speechRequest.voice.flatMap({ VoiceLibrary.isValidID($0) ? $0 : nil }) else {
             return try resolveVoiceContext(for: speechRequest)
@@ -661,7 +666,7 @@ final class TTSHTTPState: @unchecked Sendable {
             }
             return try resolveVoiceContext(for: record)
         }
-        guard speechRequest.voiceId == nil, model.isCustomVoiceModel else {
+        guard speechRequest.voiceId == nil, model.speakerNames.contains(voiceID) else {
             throw SpeechRejection(status: 400, message: "unknown voice '\(voiceID)'", param: "voice")
         }
         return try resolveVoiceContext(for: speechRequest)
@@ -673,6 +678,7 @@ final class TTSHTTPState: @unchecked Sendable {
             // step; wait for it before the gate is released.
             defer { model.waitUntilStreamIdle() }
             for textChunk in job.textChunks {
+                if writer.isClosed { return }
                 let stream = if let conditioning = job.voiceContext.conditioning {
                     model.generateStream(
                         text: textChunk,
@@ -761,7 +767,10 @@ final class TTSHTTPState: @unchecked Sendable {
     }
 
     private func resolveVoiceContext(for record: VoiceRecord) throws -> VoiceContext {
-        let resolvedVoice = record.prompt ?? record.voice ?? defaultVoice
+        // A CustomVoice speaker is the record's `voice`; a design prompt is not a speaker id.
+        let resolvedVoice = model.isCustomVoiceModel
+            ? record.voice ?? defaultVoice
+            : record.prompt ?? record.voice ?? defaultVoice
         let resolvedLanguage = record.language ?? language
         guard let referenceURL = voiceLibrary.referenceAudioURL(for: record) else {
             return VoiceContext(
@@ -774,7 +783,16 @@ final class TTSHTTPState: @unchecked Sendable {
             )
         }
 
-        let (_, audio) = try loadAudioArray(from: referenceURL, sampleRate: model.sampleRate)
+        let audio: MLXArray
+        do {
+            (_, audio) = try loadAudioArray(from: referenceURL, sampleRate: model.sampleRate)
+        } catch {
+            throw SpeechRejection(
+                status: 400,
+                message: "voice '\(record.id)' reference audio could not be read: \(error.localizedDescription)",
+                param: "voice"
+            )
+        }
         if let referenceText = record.referenceText {
             if let cached = voiceConditioningCache[record.id] {
                 return VoiceContext(

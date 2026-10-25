@@ -72,17 +72,37 @@ struct SpeechWireTests {
             #expect(!voiceIsUsable(promptOnly, referenceAudioExists: false, backend: backend))
             #expect(!voiceIsUsable(audioWithoutTranscript, referenceAudioExists: true, backend: backend))
         }
-        // VoiceDesign also speaks a prompt, CustomVoice a speaker name.
-        for modelType in ["voice_design", "custom_voice"] {
-            let backend = VoiceBackend.qwen(modelType: modelType)
-            #expect(voiceIsUsable(clone, referenceAudioExists: true, backend: backend))
-            #expect(voiceIsUsable(promptOnly, referenceAudioExists: false, backend: backend))
-            #expect(voiceIsUsable(speakerOnly, referenceAudioExists: false, backend: backend))
-            #expect(!voiceIsUsable(Self.voice(), referenceAudioExists: false, backend: backend))
-        }
+        // VoiceDesign also speaks a prompt or voice string.
+        let design = VoiceBackend.qwen(modelType: "voice_design")
+        #expect(voiceIsUsable(clone, referenceAudioExists: true, backend: design))
+        #expect(voiceIsUsable(promptOnly, referenceAudioExists: false, backend: design))
+        #expect(voiceIsUsable(speakerOnly, referenceAudioExists: false, backend: design))
+        #expect(!voiceIsUsable(Self.voice(), referenceAudioExists: false, backend: design))
+        // CustomVoice speaks a speaker name; a design prompt is not one.
+        let custom = VoiceBackend.qwen(modelType: "custom_voice")
+        #expect(voiceIsUsable(clone, referenceAudioExists: true, backend: custom))
+        #expect(voiceIsUsable(speakerOnly, referenceAudioExists: false, backend: custom))
+        #expect(!voiceIsUsable(promptOnly, referenceAudioExists: false, backend: custom))
         // AuK clones from audio alone or follows a prompt; a bare speaker name means nothing to it.
         #expect(voiceIsUsable(audioWithoutTranscript, referenceAudioExists: true, backend: .auk))
         #expect(voiceIsUsable(promptOnly, referenceAudioExists: false, backend: .auk))
         #expect(!voiceIsUsable(speakerOnly, referenceAudioExists: false, backend: .auk))
+    }
+
+    /// Oppi treats a listed set as complete, so CustomVoice's built-in speakers must be in it.
+    @Test func listsBuiltInSpeakersUnlessASavedVoiceTakesTheID() {
+        var ryan = Self.voice(prompt: "A design prompt")
+        ryan.id = "ryan"
+        var elena = Self.voice(voice: "vivian")
+        elena.id = "elena"
+        let usable: Set<String> = ["elena"]
+
+        let list = compatibleVoiceList([ryan, elena], builtInSpeakers: ["aiden", "ryan", "vivian"]) {
+            usable.contains($0.id)
+        }
+        // `ryan` is a saved voice this model cannot speak: a request for it resolves to the saved
+        // record and is refused, so the built-in speaker is not offered under that id either.
+        #expect(list.compactMap { $0["id"] as? String } == ["aiden", "elena", "vivian"])
+        #expect(list.first?["name"] as? String == "aiden")
     }
 }

@@ -535,6 +535,13 @@ func aukPCMRequest(
     } else if let voice = nonEmpty(request.voice) {
         mapped.instructions = combinedVoicePrompt(voice, instructions: request.instructions)
     }
+    if let path = mapped.refAudio ?? options.referenceAudioPath, !FileManager.default.fileExists(atPath: path) {
+        throw SpeechRejection(
+            status: 400,
+            message: "reference audio not found: \(path)",
+            param: mapped.refAudio == nil ? nil : "ref_audio"
+        )
+    }
     if mapped.genSeconds == nil, options.genSeconds == nil, (mapped.refAudio ?? options.referenceAudioPath) == nil {
         mapped.genSeconds = estimatedSpeechSeconds(for: request.input ?? "")
     }

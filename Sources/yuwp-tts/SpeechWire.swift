@@ -19,10 +19,12 @@ enum SpeechOutput: Equatable {
 }
 
 /// A speech request refused before any audio, as an OpenAI-style `{error:{message,type,param}}`.
-struct SpeechRejection: Error, Equatable {
+struct SpeechRejection: LocalizedError, Equatable {
     var status: Int
     var message: String
     var param: String?
+
+    var errorDescription: String? { message }
 
     var response: HTTPResponse {
         jsonResponse(status: status, [
@@ -69,14 +71,15 @@ func pcmInputRejection(_ request: OpenAISpeechRequest) -> SpeechRejection? {
 }
 
 /// The JSON sent before any audio when preparing a PCM job fails: input and voice problems are the
-/// client's (400), anything else is ours (500).
+/// client's (400), anything else is ours (500). Qwen's only `invalidInput` is a checkpoint without
+/// a speech tokenizer encoder, a server problem, so it stays 500.
 func speechRejection(for error: Error) -> SpeechRejection {
     if let rejection = error as? SpeechRejection { return rejection }
     if error is VoiceLibraryError {
         return SpeechRejection(status: 400, message: error.localizedDescription, param: "voice")
     }
     switch error {
-    case AudioGenerationError.invalidInput, Drama3Error.invalidInput, AuKError.invalidInput:
+    case Drama3Error.invalidInput, AuKError.invalidInput:
         return SpeechRejection(status: 400, message: error.localizedDescription)
     default:
         return SpeechRejection(status: 500, message: error.localizedDescription)
@@ -127,8 +130,8 @@ func pcm16LittleEndian(_ samples: [Float]) -> Data {
 
 /// What a backend needs from a saved voice to speak with it.
 enum VoiceBackend: Equatable {
-    /// Qwen3-TTS by `tts_model_type`: `base` only clones (reference audio plus transcript); the
-    /// others also take a voice prompt or speaker name.
+    /// Qwen3-TTS by `tts_model_type`: `base` only clones (reference audio plus transcript);
+    /// `custom_voice` also takes a built-in speaker name (`voice`); `voice_design` a voice prompt.
     case qwen(modelType: String)
     /// Drama 3 only clones: reference audio plus its transcript.
     case drama3
@@ -144,8 +147,12 @@ func nonEmpty(_ text: String?) -> String? {
 func voiceIsUsable(_ record: VoiceRecord, referenceAudioExists: Bool, backend: VoiceBackend) -> Bool {
     let canClone = referenceAudioExists && nonEmpty(record.referenceText) != nil
     switch backend {
-    case .qwen(let modelType):
-        return canClone || (modelType != "base" && (nonEmpty(record.prompt) ?? nonEmpty(record.voice)) != nil)
+    case .qwen("base"):
+        return canClone
+    case .qwen("custom_voice"):
+        return canClone || nonEmpty(record.voice) != nil
+    case .qwen:
+        return canClone || (nonEmpty(record.prompt) ?? nonEmpty(record.voice)) != nil
     case .drama3:
         return canClone
     case .auk:
@@ -164,24 +171,37 @@ extension VoiceLibrary {
     }
 }
 
-/// speaches/Kokoro-style entries `{id, name, language?, description?}` for usable voices, by id.
-func compatibleVoiceList(_ records: [VoiceRecord], isUsable: (VoiceRecord) -> Bool) -> [[String: Any]] {
-    records
-        .filter(isUsable)
-        .sorted { $0.id < $1.id }
-        .map { record in
-            var entry: [String: Any] = ["id": record.id, "name": nonEmpty(record.name) ?? record.id]
-            if let language = nonEmpty(record.language) { entry["language"] = language }
-            if let description = nonEmpty(record.prompt) { entry["description"] = description }
-            return entry
-        }
+/// speaches/Kokoro-style entries `{id, name, language?, description?}` for usable saved voices plus
+/// the model's built-in speakers, by id. A saved voice shadows a built-in speaker of the same id, as
+/// it does when a request names it.
+func compatibleVoiceList(
+    _ records: [VoiceRecord],
+    builtInSpeakers: [String] = [],
+    isUsable: (VoiceRecord) -> Bool
+) -> [[String: Any]] {
+    let savedIDs = Set(records.map(\.id))
+    let saved = records.filter(isUsable).map { record in
+        var entry: [String: Any] = ["id": record.id, "name": nonEmpty(record.name) ?? record.id]
+        if let language = nonEmpty(record.language) { entry["language"] = language }
+        if let description = nonEmpty(record.prompt) { entry["description"] = description }
+        return entry
+    }
+    let builtIn = builtInSpeakers.filter { !savedIDs.contains($0) }.map { ["id": $0, "name": $0] as [String: Any] }
+    return (saved + builtIn).sorted { ($0["id"] as? String ?? "") < ($1["id"] as? String ?? "") }
 }
 
 /// `GET /v1/audio/voices`: `{voices: [...]}`.
-func compatibleVoicesResponse(request: HTTPRequest, library: VoiceLibrary, backend: VoiceBackend) -> HTTPResponse {
+func compatibleVoicesResponse(
+    request: HTTPRequest,
+    library: VoiceLibrary,
+    backend: VoiceBackend,
+    builtInSpeakers: [String] = []
+) -> HTTPResponse {
     guard request.method == "GET" else { return jsonResponse(status: 405, ["error": "method not allowed"]) }
     do {
-        let voices = compatibleVoiceList(try library.list()) { library.isUsable($0, backend: backend) }
+        let voices = compatibleVoiceList(try library.list(), builtInSpeakers: builtInSpeakers) {
+            library.isUsable($0, backend: backend)
+        }
         return jsonResponse(status: 200, ["voices": voices])
     } catch {
         return SpeechRejection(status: 500, message: "could not read the voice library: \(error.localizedDescription)").response
