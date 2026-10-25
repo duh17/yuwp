@@ -99,6 +99,19 @@ struct Qwen3ASRTokenizerTests {
         )
     }
 
+    /// A realtime transcription `prompt` is the system message verbatim, so Oppi's
+    /// `Vocabulary: a, b` prompt builds the same tokens as HTTP contextual strings.
+    @Test func systemContextIsTheVerbatimSystemMessageAndWinsOverHints() throws {
+        let tokenizer = try makeTokenizerFixture()
+        let viaHints = tokenizer.buildPrompt(numAudioTokens: 3, vocabularyHints: ["hi", "there"])
+        let viaContext = tokenizer.buildPrompt(numAudioTokens: 3, systemContext: "Vocabulary: hi, there")
+        #expect(viaContext == viaHints)
+        #expect(
+            tokenizer.buildPrompt(numAudioTokens: 3, vocabularyHints: ["other"], systemContext: "Vocabulary: hi, there")
+                == viaHints
+        )
+    }
+
     @Test func encodeDataTreatsSpecialTokenDelimitersAsData() throws {
         let tokenizer = try makeByteCompleteTokenizerFixture()
         let delimiters = [

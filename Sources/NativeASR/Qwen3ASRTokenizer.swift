@@ -139,15 +139,18 @@ public final class Qwen3ASRTokenizer: @unchecked Sendable {
     /// - `language == nil` → no assistant prefix at all (model auto-detects language)
     /// - no trailing newline after the assistant prefix
     /// - empty `vocabularyHints` keeps the historical empty system header
+    /// - `systemContext`, when non-nil, is the system message verbatim and wins over `vocabularyHints`
     public func buildPrompt(
         numAudioTokens: Int,
         language: String? = nil,
-        vocabularyHints: [String] = []
+        vocabularyHints: [String] = [],
+        systemContext: String? = nil
     ) -> [Int] {
         buildPromptTokens(
             numAudioTokens: numAudioTokens,
             language: language,
-            vocabularyHints: vocabularyHints
+            vocabularyHints: vocabularyHints,
+            systemContext: systemContext
         ).tokenIds
     }
 
@@ -155,12 +158,13 @@ public final class Qwen3ASRTokenizer: @unchecked Sendable {
     public func buildPromptTokens(
         numAudioTokens: Int,
         language: String? = nil,
-        vocabularyHints: [String] = []
+        vocabularyHints: [String] = [],
+        systemContext: String? = nil
     ) -> ASRTranscriptionPrompt {
         var tokens = [
             Self.imStart, 8948, 198,            // <|im_start|>system\n
         ]
-        if let systemMessage = Self.vocabularySystemMessage(from: vocabularyHints) {
+        if let systemMessage = systemContext ?? Self.vocabularySystemMessage(from: vocabularyHints) {
             tokens += encodeData(systemMessage)
         }
         tokens += [

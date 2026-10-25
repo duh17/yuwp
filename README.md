@@ -84,6 +84,14 @@ Voice clients can ask the server to detect the end of speech with `stream_config
 
 Streams without `endpointing_ms` keep the old response shape.
 
+`GET /v1/realtime?intent=transcription` (WebSocket) serves an OpenAI Realtime GA transcription session, so Realtime clients can use Yuwp as a local speech-to-text backend:
+
+- Client events: `session.update` (`session.type: "transcription"`), `input_audio_buffer.append` (base64 PCM16 mono, 24 kHz by default or `audio/pcm` rate 16000), `input_audio_buffer.commit`, `input_audio_buffer.clear`.
+- Server events: `session.created/updated`, `input_audio_buffer.speech_started/speech_stopped/committed/cleared`, `conversation.item.input_audio_transcription.delta/completed/failed`, and `error`.
+- `turn_detection: {type: "server_vad"}` (the default; `threshold`, `prefix_padding_ms`, `silence_duration_ms`) cuts items with live Silero VAD; `turn_detection: null` means manual commit. Server VAD needs live VAD (`--disable-vad` turns it off).
+- Each item streams append-only `delta` text while audio arrives. `completed` carries the stop-time decode, with final punctuation, and may differ from the joined deltas.
+- `audio.input.transcription.prompt` becomes the model's system context (dictionary hints such as `Vocabulary: Oppi, Yuwp`); `language` pins the language; `model` is echoed but ignored.
+
 Plain batch transcription uses VAD for short files and energy boundaries for files longer than 120 seconds. Subtitles use VAD boundaries at any length when available, then cut audio to at most 30 seconds **before** ASR. Each clip is transcribed and aligned with its own text. If VAD cannot load, subtitles use capped energy cuts. Supplying `text` with an HTTP subtitle request instead distributes that supplied text across clips approximately; it does not run ASR or guarantee word-level placement. Pass `language` for mixed-script text or all-Kanji Japanese, where the script alone does not identify the language.
 
 `--batch-chunking automatic|vad|energy` affects batch jobs, not live streaming. Explicit `vad` falls back to energy if batch VAD cannot load. The legacy `--disable-vad` flag also turns off streaming VAD. `GET /v1/info` reports the requested batch mode, the plain-transcription resolution, and whether batch VAD is available. Subtitle JSON with `debug=true` shows the actual subtitle chunk boundaries.

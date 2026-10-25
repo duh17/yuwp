@@ -112,7 +112,8 @@ final class ShutdownCoordinator: @unchecked Sendable {
 
 // MARK: - Session Manager
 
-private let vadLock = NSLock()
+/// Serializes Silero model calls; each stream owns its own LSTM state.
+let vadLock = NSLock()
 
 private func analyzeSpeechActivity(_ audio: [Float], vad: SileroVAD?) -> SpeechActivityHint? {
     var state = SileroVAD.StreamState()
@@ -154,12 +155,14 @@ private final class ManagedStreamingSession: @unchecked Sendable {
     let recordingStartedAt: Date
     let language: String?
     let contextualStrings: [String]
+    let systemContext: String?
 
     init(
         session: StreamingSession,
         startedAt: Date,
         language: String?,
         contextualStrings: [String],
+        systemContext: String?,
         endpoint: SpeechEndpointTracker?,
         recordsAudio: Bool
     ) {
@@ -170,6 +173,7 @@ private final class ManagedStreamingSession: @unchecked Sendable {
         self.recordingStartedAt = startedAt
         self.language = language
         self.contextualStrings = contextualStrings
+        self.systemContext = systemContext
     }
 }
 
@@ -231,13 +235,33 @@ final class StreamingSessionManager: @unchecked Sendable {
     }
 
     func create(language: String? = nil, contextualStrings: [String] = [], endpointingMs: Int? = nil) -> String {
+        makeSession(
+            language: language,
+            contextualStrings: contextualStrings,
+            systemContext: nil,
+            endpointingMs: endpointingMs
+        )
+    }
+
+    /// Realtime item session: `systemContext` is the R2T2 system message verbatim.
+    func createRealtimeItem(language: String?, systemContext: String?) -> String {
+        makeSession(language: language, contextualStrings: [], systemContext: systemContext, endpointingMs: nil)
+    }
+
+    private func makeSession(
+        language: String?,
+        contextualStrings: [String],
+        systemContext: String?,
+        endpointingMs: Int?
+    ) -> String {
         let sid = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12).lowercased())
         let session = StreamingSession(
             transcriber: transcriber,
             batchTranscriber: batchTranscriber,
             config: streamConfig,
             language: language,
-            vocabularyHints: contextualStrings
+            vocabularyHints: contextualStrings,
+            systemContext: systemContext
         )
         let startedAt = Date()
         let managedSession = ManagedStreamingSession(
@@ -245,6 +269,7 @@ final class StreamingSessionManager: @unchecked Sendable {
             startedAt: startedAt,
             language: language,
             contextualStrings: contextualStrings,
+            systemContext: systemContext,
             endpoint: vad == nil ? nil : endpointingMs.map(SpeechEndpointTracker.init),
             recordsAudio: recordingConfiguration.enabled
         )
@@ -360,7 +385,8 @@ final class StreamingSessionManager: @unchecked Sendable {
                 batchRetranscribe: batchRetranscribeEnabled
             ),
             language: managedSession.language,
-            vocabularyHints: managedSession.contextualStrings
+            vocabularyHints: managedSession.contextualStrings,
+            systemContext: managedSession.systemContext
         )
         let result = previewSession.processChunk(audio, speechHint: speechHint)
         managedSession.preview.accept(text: result.text)
@@ -428,6 +454,26 @@ final class StreamingSessionManager: @unchecked Sendable {
 
         log("Session stopped (\(sid)): \(stopped.text.count) chars")
         return stopped.response
+    }
+
+    /// Drops a session without running the stop-time decode. False if it is already gone.
+    @discardableResult
+    func discard(_ sid: String) -> Bool {
+        guard let managedSession = sessionState(for: sid) else { return false }
+        let discarded: Bool? = managedSession.gate.close {
+            removeSession(sid, matching: managedSession)
+            managedSession.pendingAudio = StreamingAudioAccumulator()
+            managedSession.recordingData = nil
+            return true
+        }
+        guard discarded == true else { return false }
+        if isSessionRegistryEmpty {
+            inferenceLock.lock()
+            Self.trimMLXCache()
+            inferenceLock.unlock()
+        }
+        log("Session discarded (\(sid))")
+        return true
     }
 
     private func sessionState(for sid: String) -> ManagedStreamingSession? {
@@ -615,6 +661,7 @@ final class StreamingSessionManager: @unchecked Sendable {
 }
 
 extension StreamingSessionManager: ASRServing {}
+extension StreamingSessionManager: RealtimeASRServing {}
 
 // MARK: - HTTP Parsing / Response IO
 
@@ -709,6 +756,7 @@ func writeResponse(fd: Int32, response: HTTPResponse) {
     case 413: "Payload Too Large"
     case 415: "Unsupported Media Type"
     case 422: "Unprocessable Content"
+    case 426: "Upgrade Required"
     case 501: "Not Implemented"
     default: "Error"
     }
@@ -944,6 +992,7 @@ func startServer(
 
     log("Listening on http://\(host):\(port)")
 
+    let realtime = RealtimeTranscriptionServer(backend: mgr, vad: vad)
     let inFlight = DispatchGroup()
     while !shutdown.isShutdownRequested() {
         var clientAddr = sockaddr_in()
@@ -958,18 +1007,39 @@ func startServer(
 
         inFlight.enter()
         DispatchQueue.global(qos: .userInitiated).async {
-            defer {
+            guard let request = readRequest(fd: clientFd) else {
                 close(clientFd)
                 inFlight.leave()
+                return
             }
-            if let request = readRequest(fd: clientFd) {
-                let response = routeRequest(request, context: routeContext)
-                writeResponse(fd: clientFd, response: response)
+            let response: HTTPResponse
+            switch RealtimeEndpoint.classify(request) {
+            case .notRealtime:
+                response = routeRequest(request, context: routeContext)
+            case .reject(let rejection):
+                response = rejection
+            case .upgrade(let accept, let subprotocol):
+                // A realtime socket lives for minutes; give it its own thread
+                // rather than parking a GCD worker. `serve` closes the fd.
+                let initialBytes = request.body
+                let thread = Thread {
+                    realtime.serve(
+                        fd: clientFd, accept: accept, subprotocol: subprotocol, initialBytes: initialBytes
+                    )
+                    inFlight.leave()
+                }
+                thread.stackSize = 1 << 20
+                thread.start()
+                return
             }
+            writeResponse(fd: clientFd, response: response)
+            close(clientFd)
+            inFlight.leave()
         }
     }
 
     log("Shutting down...")
+    realtime.closeAll()
     if inFlight.wait(timeout: .now() + 5) == .timedOut {
         log("Timed out waiting for in-flight requests")
     }

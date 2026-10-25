@@ -135,6 +135,7 @@ public final class Qwen3ASRTranscriber: @unchecked Sendable {
         maxTokens: Int = 4096,
         temperature: Float = 0.0,
         vocabularyHints: [String] = [],
+        systemContext: String? = nil,
         draftText: String? = nil
     ) throws -> TranscriptionResult {
         guard audio.count >= ASRAudio.nFft else {
@@ -163,7 +164,8 @@ public final class Qwen3ASRTranscriber: @unchecked Sendable {
         let prompt = tokenizer.buildPromptTokens(
             numAudioTokens: numAudioTokens,
             language: language,
-            vocabularyHints: vocabularyHints
+            vocabularyHints: vocabularyHints,
+            systemContext: systemContext
         )
         let inputIds = MLXArray(prompt.tokenIds.map { Int32($0) }).expandedDimensions(axis: 0)
         let inputEmbeds = model.buildInputsEmbeds(

@@ -87,6 +87,7 @@ When transport is HTTP, communication uses this API on `127.0.0.1:7936` by defau
 | `POST` | `/v1/audio/transcriptions/stream` | Create session |
 | `POST` | `/v1/audio/transcriptions/stream/:id` | Feed audio chunk (raw s16le PCM) |
 | `DELETE` | `/v1/audio/transcriptions/stream/:id` | Stop session, get final text |
+| `GET` | `/v1/realtime?intent=transcription` | WebSocket: OpenAI Realtime transcription session |
 
 Stream create accepts an optional JSON body `{model, stream_config:{contextual_strings:[...]}}`.
 Omit `stream_config` when there are no hints; empty bodies stay valid for existing clients.
@@ -97,6 +98,11 @@ Yuwp turns accepted phrases into a provider-owned vocabulary header internally.
 `stream_config.endpointing_ms` (0–5000) opts a stream into server endpointing: create returns
 `endpointing_applied` (true only with live VAD), and feed responses add `speech_active`,
 `trailing_silence_ms`, and one `speech_final` per utterance (`SpeechEndpointTracker`).
+
+`/v1/realtime` speaks the OpenAI Realtime GA transcription-session wire (README has the event list).
+Each server-VAD or manual commit is one `StreamingSessionManager` session; the transcription `prompt`
+is the R2T2 system context verbatim. Sockets get their own thread (`RealtimeWebSocketServer.swift`);
+ASR for a socket runs on a per-socket serial queue and still goes through `inferenceLock`.
 
 Override host/port with `--host` / `--port` flags.
 

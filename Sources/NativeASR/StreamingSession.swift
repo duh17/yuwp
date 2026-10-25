@@ -213,6 +213,8 @@ public enum StopBatchStrategy: Sendable, Equatable {
 struct SessionASRContext: Equatable, Sendable {
     let language: String?
     let vocabularyHints: [String]
+    /// Verbatim system message; replaces the `vocabularyHints` header when non-nil.
+    let systemContext: String?
 }
 
 public final class StreamingSession: @unchecked Sendable {
@@ -290,12 +292,17 @@ public final class StreamingSession: @unchecked Sendable {
         batchTranscriber: Qwen3ASRTranscriber? = nil,
         config: StreamConfig = StreamConfig(),
         language: String? = nil,
-        vocabularyHints: [String] = []
+        vocabularyHints: [String] = [],
+        systemContext: String? = nil
     ) {
         self.transcriber = transcriber
         self.batchTranscriber = batchTranscriber
         self.config = config
-        self.asrContext = Self.sessionASRContext(language: language, vocabularyHints: vocabularyHints)
+        self.asrContext = Self.sessionASRContext(
+            language: language,
+            vocabularyHints: vocabularyHints,
+            systemContext: systemContext
+        )
         self.encWindowSamples = transcriber.model.config.audioConfig.nWindowInfer * ASRAudio.hopLength
         self.kvCache = transcriber.model.makeCache()
     }
@@ -304,11 +311,13 @@ public final class StreamingSession: @unchecked Sendable {
     /// pause/stall/final/full-session batch correction.
     static func sessionASRContext(
         language: String?,
-        vocabularyHints: [String]
+        vocabularyHints: [String],
+        systemContext: String? = nil
     ) -> SessionASRContext {
         SessionASRContext(
             language: language?.trimmingCharacters(in: .whitespacesAndNewlines),
-            vocabularyHints: vocabularyHints
+            vocabularyHints: vocabularyHints,
+            systemContext: systemContext
         )
     }
 
@@ -1277,7 +1286,8 @@ public final class StreamingSession: @unchecked Sendable {
         let prompt = transcriber.tokenizer.buildPromptTokens(
             numAudioTokens: numEncTokens,
             language: asrContext.language,
-            vocabularyHints: asrContext.vocabularyHints
+            vocabularyHints: asrContext.vocabularyHints,
+            systemContext: asrContext.systemContext
         )
         let inputIds = MLXArray(prompt.tokenIds.map { Int32($0) }).expandedDimensions(axis: 0)
 
@@ -1303,6 +1313,7 @@ public final class StreamingSession: @unchecked Sendable {
             audio: audio,
             language: asrContext.language,
             vocabularyHints: asrContext.vocabularyHints,
+            systemContext: asrContext.systemContext,
             draftText: draftText
         )
     }
