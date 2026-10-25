@@ -132,6 +132,7 @@ func runAuKServe(options: TTSTestOptions) async throws {
     let sampling = engine.defaultSampling
 
     if options.transport == "http" {
+        let voiceLibrary = try VoiceLibrary()
         startHTTPServer(
             config: HTTPServerConfig(host: options.host, port: options.port),
             handler: { request in
@@ -154,6 +155,9 @@ func runAuKServe(options: TTSTestOptions) async throws {
                     }
                     return jsonResponse(status: 200, info)
                 }
+                if path == "/v1/audio/voices" {
+                    return compatibleVoicesResponse(request: request, library: voiceLibrary, backend: .auk)
+                }
                 guard path == "/v1/audio/speech" || path == "/v1/audio/speech/stream" else {
                     return jsonResponse(status: 404, ["error": "unknown endpoint: \(request.method) \(path)"])
                 }
@@ -164,13 +168,28 @@ func runAuKServe(options: TTSTestOptions) async throws {
                 } catch {
                     return jsonResponse(status: 400, ["error": "invalid JSON request: \(error.localizedDescription)"])
                 }
+                let output: SpeechOutput
+                switch resolveSpeechOutput(path: path, request: speechRequest) {
+                case .failure(let rejection):
+                    return rejection.response
+                case .success(.pcm):
+                    return aukPCMSpeechResponse(
+                        engine: engine,
+                        request: speechRequest,
+                        options: options,
+                        library: voiceLibrary,
+                        gate: gate
+                    )
+                case .success(let resolved):
+                    output = resolved
+                }
                 switch aukPlanResult(from: speechRequest, options: options) {
                 case .rejected(let rejection):
                     return jsonResponse(status: 400, rejection.jsonObject)
                 case .plan:
                     break
                 }
-                if path == "/v1/audio/speech/stream" || speechRequest.stream == true {
+                if output == .ndjson {
                     return streamingResponse(status: 200, contentType: "application/x-ndjson; charset=utf-8") { writer in
                         let semaphore = DispatchSemaphore(value: 0)
                         Task {
@@ -381,10 +400,6 @@ private func aukSpeechResponse(
     options: TTSTestOptions,
     gate: AsyncGate
 ) async -> HTTPResponse {
-    let responseFormat = request.responseFormat?.lowercased() ?? "wav"
-    guard responseFormat == "wav" else {
-        return jsonResponse(status: 400, ["error": "unsupported response_format '\(responseFormat)'; only wav is currently supported"])
-    }
     let plan: AuKSpeechPlan
     switch aukPlanResult(from: request, options: options) {
     case .rejected(let rejection):
@@ -491,13 +506,122 @@ private func writeAuKSpeechStream(
     }
 }
 
+/// Maps the compatible wire's `voice` onto AuK. A saved voice with reference audio clones it; one
+/// with only a prompt, or a `voice` that is not shaped like a saved id, becomes the style
+/// instruction. The wire carries no duration but AuK renders a fixed span without reference
+/// audio, so then `gen_seconds` is estimated from the text unless the client or server set one.
+func aukPCMRequest(
+    _ request: OpenAISpeechRequest,
+    options: TTSTestOptions,
+    library: VoiceLibrary
+) throws -> OpenAISpeechRequest {
+    var mapped = request
+    if let voiceID = request.voiceId ?? request.voice.flatMap({ VoiceLibrary.isValidID($0) ? $0 : nil }) {
+        guard let record = try library.get(voiceID) else {
+            throw SpeechRejection(status: 400, message: "unknown voice '\(voiceID)'", param: "voice")
+        }
+        guard library.isUsable(record, backend: .auk) else {
+            throw SpeechRejection(
+                status: 400,
+                message: "voice '\(voiceID)' has no reference audio or prompt AuK can speak with",
+                param: "voice"
+            )
+        }
+        if library.referenceAudioExists(for: record), let url = library.referenceAudioURL(for: record) {
+            mapped.refAudio = url.path
+        } else {
+            mapped.instructions = combinedVoicePrompt(record.prompt, instructions: request.instructions)
+        }
+    } else if let voice = nonEmpty(request.voice) {
+        mapped.instructions = combinedVoicePrompt(voice, instructions: request.instructions)
+    }
+    if mapped.genSeconds == nil, options.genSeconds == nil, (mapped.refAudio ?? options.referenceAudioPath) == nil {
+        mapped.genSeconds = estimatedSpeechSeconds(for: request.input ?? "")
+    }
+    return mapped
+}
+
+/// Roughly how long `text` takes to say: about 15 Latin or 4.5 CJK characters per second, plus a
+/// beat at each sentence or clause break, with 10% slack.
+func estimatedSpeechSeconds(for text: String) -> Double {
+    var seconds = 0.0
+    for scalar in text.unicodeScalars {
+        switch scalar.value {
+        case 0x3040 ... 0x30FF, 0x3400 ... 0x9FFF, 0xAC00 ... 0xD7AF, 0xF900 ... 0xFAFF:
+            seconds += 1 / 4.5
+        case 0x2E, 0x21, 0x3F, 0x3002, 0xFF01, 0xFF1F:
+            seconds += 0.45
+        case 0x2C, 0x3B, 0x3A, 0xFF0C, 0xFF1B, 0xFF1A, 0x3001:
+            seconds += 0.25
+        case 0x20:
+            seconds += 1 / 15
+        default:
+            if !CharacterSet.whitespacesAndNewlines.contains(scalar) { seconds += 1 / 15 }
+        }
+    }
+    return max(1.0, seconds * 1.1)
+}
+
+/// `response_format: "pcm"`: voice and plan errors are JSON before the 200; each AuK chunk then
+/// streams as raw PCM16 once it is rendered.
+private func aukPCMSpeechResponse(
+    engine: AuKEngine,
+    request: OpenAISpeechRequest,
+    options: TTSTestOptions,
+    library: VoiceLibrary,
+    gate: AsyncGate
+) -> HTTPResponse {
+    if let rejection = pcmInputRejection(request) { return rejection.response }
+    let mapped: OpenAISpeechRequest
+    let plan: AuKSpeechPlan
+    do {
+        mapped = try aukPCMRequest(request, options: options, library: library)
+    } catch {
+        return speechRejection(for: error).response
+    }
+    switch aukPlanResult(from: mapped, options: options) {
+    case .rejected(let rejection):
+        return SpeechRejection(status: 400, message: rejection.message).response
+    case .plan(let prepared):
+        plan = prepared
+    }
+    let refURL = (mapped.refAudio ?? options.referenceAudioPath).map { URL(fileURLWithPath: $0) }
+    return streamingResponse(status: 200, contentType: "audio/pcm") { writer in
+        let semaphore = DispatchSemaphore(value: 0)
+        Task {
+            await gate.enter()
+            await streamPCM(writer: writer, sourceRate: engine.sampleRate, label: "auk") { emit in
+                try AuKStreamSession.run(
+                    sampleRate: engine.sampleRate,
+                    backend: engine.backend,
+                    variant: engine.variant.rawValue,
+                    plan: plan,
+                    generate: { chunk in
+                        // The client hung up: stop before spending another chunk on it.
+                        if writer.isClosed { throw CancellationError() }
+                        return try engine.generate(
+                            instruction: chunk.instruction,
+                            referenceAudioURL: refURL,
+                            genSeconds: chunk.genSeconds,
+                            seed: nil,
+                            nfe: mapped.nfe ?? options.nfe,
+                            cfgStrength: mapped.resolvedCFG ?? options.cfg,
+                            sway: mapped.sway ?? options.sway
+                        ).samples
+                    },
+                    emit: { event in
+                        if case .audio(let audio) = event { _ = emit(audio.pcm) }
+                    }
+                )
+            }
+            await gate.leave()
+            semaphore.signal()
+        }
+        semaphore.wait()
+    }
+}
+
 /// Base64 little-endian PCM16 for the NDJSON `audio` event shared by every `serve` backend.
 func pcm16Base64(samples: [Float]) -> String {
-    var data = Data(capacity: samples.count * 2)
-    for sample in samples {
-        let clamped = max(-1.0, min(1.0, sample))
-        var pcm = Int16((clamped * Float(Int16.max)).rounded()).littleEndian
-        withUnsafeBytes(of: &pcm) { data.append(contentsOf: $0) }
-    }
-    return data.base64EncodedString()
+    pcm16LittleEndian(samples).base64EncodedString()
 }

@@ -28,6 +28,8 @@ public final class Qwen3TTSModel: Module, SpeechGenerationModel, @unchecked Send
 
     public var sampleRate: Int { config.sampleRate }
     public var isCustomVoiceModel: Bool { config.ttsModelType == "custom_voice" }
+    /// `base` (reference-audio cloning), `voice_design` (free-text voice prompt) or `custom_voice` (named speakers).
+    public var ttsModelType: String { config.ttsModelType }
 
     /// Blocks until no streaming producer is generating. Dropping a stream cancels its producer,
     /// which stops at its next token step, so the wait is at most one step.

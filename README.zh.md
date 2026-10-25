@@ -91,6 +91,8 @@ curl -sf http://127.0.0.1:7937/v1/info | jq .
 
 `POST /v1/audio/speech` 返回 WAV。`POST /v1/audio/speech/stream` 返回 NDJSON 事件（`metadata`、`audio`、`done`、`error`），其中音频块采用 base64 编码的 `pcm_s16le` 格式。
 
+所有 `serve` 后端也支持 OpenAI 兼容的流式协议：`POST /v1/audio/speech` 传 `{"input", "voice", "response_format": "pcm", "stream_format": "audio"}`，边生成边以 chunked 方式返回 24 kHz 单声道原始 PCM16（`audio/pcm`）；Drama 3 的 44.1 kHz 音频会重采样。输入和声音错误在任何音频之前以 4xx 返回 `{"error": {"message", "type", "param"}}`；音频开始后出错则不发送结束 chunk 直接断开。`GET /v1/audio/voices` 列出当前模型能用的已保存声音：`{"voices": [{"id", "name", "language"?, "description"?}]}`。
+
 Qwen3-TTS 仍是日常低延迟默认。`yuwp-tts` 也可以加载原生 Swift/MLX 的 [AuK](https://github.com/Tencent-Hunyuan/AuK)：**AuK-Flash**（固定 4 步，关闭 CFG/sway）或 **AuK Base**（默认 `nfe=32`、`cfg=2.0`、`sway=-1.0`）。一个进程只加载一个模型目录；`GET /v1/info` 用 `backend`（`auk-flash` / `auk-base`）、`variant` 以及当前采样默认值报告。运行时不依赖 Python。
 
 先把官方 PyTorch 权重转换一次。`--thinker-src` 可以是 Qwen2.5-Omni-3B，也可以是已转换的 mlx 目录（Base 可复用 Flash 的 thinker）：

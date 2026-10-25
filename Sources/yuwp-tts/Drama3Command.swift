@@ -251,6 +251,9 @@ final class Drama3HTTPState: @unchecked Sendable {
                 cacheLock.unlock()
             }
         }
+        if path == "/v1/audio/voices" {
+            return compatibleVoicesResponse(request: request, library: voiceLibrary, backend: .drama3)
+        }
         guard path == "/v1/audio/speech" || path == "/v1/audio/speech/stream" else {
             return jsonResponse(status: 404, ["error": "unknown endpoint: \(request.method) \(path)"])
         }
@@ -261,7 +264,11 @@ final class Drama3HTTPState: @unchecked Sendable {
         } catch {
             return jsonResponse(status: 400, ["error": "invalid JSON request: \(error.localizedDescription)"])
         }
-        if path == "/v1/audio/speech/stream" || speechRequest.stream == true {
+        let output: SpeechOutput
+        switch resolveSpeechOutput(path: path, request: speechRequest) {
+        case .failure(let rejection):
+            return rejection.response
+        case .success(.ndjson):
             return streamingResponse(status: 200, contentType: "application/x-ndjson; charset=utf-8") { writer in
                 let semaphore = DispatchSemaphore(value: 0)
                 Task {
@@ -270,23 +277,23 @@ final class Drama3HTTPState: @unchecked Sendable {
                 }
                 semaphore.wait()
             }
-        }
-        let responseFormat = speechRequest.responseFormat?.lowercased() ?? "wav"
-        guard responseFormat == "wav" else {
-            return jsonResponse(status: 400, ["error": "unsupported response_format '\(responseFormat)'; only wav is currently supported"])
+        case .success(let resolved):
+            output = resolved
         }
         let semaphore = DispatchSemaphore(value: 0)
         final class Box: @unchecked Sendable { var response: HTTPResponse? }
         let box = Box()
         Task {
-            box.response = await self.speechResponse(speechRequest)
+            box.response = output == .pcm
+                ? await self.pcmSpeechResponse(speechRequest)
+                : await self.speechResponse(speechRequest)
             semaphore.signal()
         }
         semaphore.wait()
         return box.response ?? jsonResponse(status: 500, ["error": "speech synthesis failed"])
     }
 
-    private struct Job {
+    private struct Job: @unchecked Sendable {
         var chunks: [String]
         var references: [Drama3EncodedReference]
         var sampling: Drama3Sampling
@@ -370,6 +377,48 @@ final class Drama3HTTPState: @unchecked Sendable {
         } catch {
             await gate.leave()
             return jsonResponse(status: Self.httpStatus(for: error), ["error": error.localizedDescription])
+        }
+    }
+
+    /// `response_format: "pcm"`: the job is prepared inside the gate, so input and voice errors are
+    /// JSON before the 200; then the 44.1 kHz audio streams as 24 kHz PCM16 while it is generated.
+    private func pcmSpeechResponse(_ request: OpenAISpeechRequest) async -> HTTPResponse {
+        if let rejection = pcmInputRejection(request) { return rejection.response }
+        await gate.enter()
+        let job: Job
+        do {
+            job = try prepare(request)
+        } catch {
+            await gate.leave()
+            return speechRejection(for: error).response
+        }
+        let interval = request.streamingInterval ?? defaultStreamingInterval
+        return streamingResponse(status: 200, contentType: "audio/pcm") { writer in
+            let streamOptions = {
+                var options = Drama3StreamOptions()
+                options.intervalSeconds = interval
+                return options
+            }()
+            let semaphore = DispatchSemaphore(value: 0)
+            Task {
+                await streamPCM(writer: writer, sourceRate: self.engine.sampleRate, label: "drama3") { emit in
+                    for text in job.chunks {
+                        if writer.isClosed { return }
+                        _ = try self.engine.synthesize(
+                            text: text,
+                            encodedReferences: job.references,
+                            sampling: job.sampling(for: text),
+                            stream: streamOptions,
+                            onAudio: { samples in _ = emit(samples) },
+                            // The client hung up: stop at the next frame and release the gate.
+                            shouldStop: { writer.isClosed }
+                        )
+                    }
+                }
+                await self.gate.leave()
+                semaphore.signal()
+            }
+            semaphore.wait()
         }
     }
 

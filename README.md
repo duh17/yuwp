@@ -102,6 +102,8 @@ curl -sf http://127.0.0.1:7937/v1/info | jq .
 
 `POST /v1/audio/speech` returns a WAV. `POST /v1/audio/speech/stream` returns NDJSON events (`metadata`, `audio`, `done`, `error`) with base64-encoded `pcm_s16le` chunks.
 
+Every `serve` backend also speaks the OpenAI-compatible streaming wire: `POST /v1/audio/speech` with `{"input", "voice", "response_format": "pcm", "stream_format": "audio"}` streams chunked raw PCM16 mono at 24 kHz (`audio/pcm`) as it is generated; Drama 3's 44.1 kHz audio is resampled. Input and voice errors are `{"error": {"message", "type", "param"}}` with a 4xx before any audio; a failure after audio started ends the body without its terminating chunk. `GET /v1/audio/voices` lists the saved voices the loaded model can speak as `{"voices": [{"id", "name", "language"?, "description"?}]}`.
+
 ### AuK-Flash and AuK Base (expressive create / clone / edit)
 
 Qwen3-TTS stays the ordinary low-latency default. `yuwp-tts` can also load a native Swift/MLX port of [AuK](https://github.com/Tencent-Hunyuan/AuK): **AuK-Flash** (fixed 4 steps, CFG off, sway off) or **AuK Base** (default `nfe=32`, `cfg=2.0`, `sway=-1.0`). One process loads one model directory; the backend is detected from that directory (`GET /v1/info` reports `backend` `auk-flash` or `auk-base` plus `variant` and the active sampling defaults). Runtime inference does not use Python.

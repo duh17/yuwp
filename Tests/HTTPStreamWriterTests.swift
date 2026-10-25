@@ -35,6 +35,20 @@ struct HTTPStreamWriterTests {
         #expect(observed.acceptedAfterHangUp == false)
     }
 
+    /// A PCM stream that fails after audio started must not end like a clean short body.
+    @Test func abortEndsTheBodyWithoutTheTerminatingChunk() {
+        final class Sent: @unchecked Sendable { var finalChunk = false }
+        let sent = Sent()
+        let writer = HTTPStreamWriter(writeChunk: { _ in true }, writeFinalChunk: { sent.finalChunk = true })
+
+        #expect(writer.write("audio"))
+        writer.abort()
+        #expect(writer.isClosed)
+        #expect(!writer.write("more"))
+        writer.finish()
+        #expect(!sent.finalChunk)
+    }
+
     @Test func reportsClosedAfterAFailedSend() {
         let writer = HTTPStreamWriter(writeChunk: { _ in false }, writeFinalChunk: {})
 

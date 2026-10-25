@@ -263,6 +263,8 @@ struct OpenAISpeechRequest: Decodable, Sendable {
     var repetitionPenalty: Float?
     var maxTokens: Int?
     var stream: Bool?
+    /// OpenAI `stream_format` for `response_format: "pcm"`: only `audio` (raw chunks), never `sse`.
+    var streamFormat: String?
     var streamingInterval: Double?
     var instructions: String?
     var optimizeInstructions: Bool?
@@ -299,6 +301,7 @@ struct OpenAISpeechRequest: Decodable, Sendable {
         case repetitionPenalty = "repetition_penalty"
         case maxTokens = "max_tokens"
         case stream
+        case streamFormat = "stream_format"
         case streamingInterval = "streaming_interval"
         case instructions
         case optimizeInstructions = "optimize_instructions"
@@ -540,11 +543,6 @@ final class TTSHTTPState: @unchecked Sendable {
     }
 
     func speechResponse(_ speechRequest: OpenAISpeechRequest) async -> HTTPResponse {
-        let responseFormat = speechRequest.responseFormat?.lowercased() ?? "wav"
-        guard responseFormat == "wav" else {
-            return jsonResponse(status: 400, ["error": "unsupported response_format '\(responseFormat)'; only wav is currently supported"])
-        }
-
         await synthesisGate.enter()
 
         do {
@@ -599,6 +597,108 @@ final class TTSHTTPState: @unchecked Sendable {
                 semaphore.signal()
             }
             semaphore.wait()
+        }
+    }
+
+    private var voiceBackend: VoiceBackend { .qwen(modelType: model.ttsModelType) }
+
+    func audioVoicesResponse(_ request: HTTPRequest) -> HTTPResponse {
+        compatibleVoicesResponse(request: request, library: voiceLibrary, backend: voiceBackend)
+    }
+
+    private struct PCMJob: @unchecked Sendable {
+        var voiceContext: VoiceContext
+        var generationParameters: GenerateParameters
+        var textChunks: [String]
+        var instructions: String?
+        var streamingInterval: Double
+    }
+
+    /// `response_format: "pcm"`: the job is prepared inside the gate, so input and voice errors are
+    /// JSON before the 200; then raw PCM16 streams as the model generates. The gate is held until
+    /// the stream ends or the client leaves.
+    func pcmSpeechResponse(_ speechRequest: OpenAISpeechRequest) async -> HTTPResponse {
+        if let rejection = pcmInputRejection(speechRequest) { return rejection.response }
+        await synthesisGate.enter()
+        let job: PCMJob
+        do {
+            let voiceContext = try resolvePCMVoiceContext(for: speechRequest)
+            job = PCMJob(
+                voiceContext: voiceContext,
+                generationParameters: generationParameters(for: speechRequest, voice: voiceContext.record),
+                textChunks: synthesisTextChunks(for: speechRequest.input ?? "", request: speechRequest),
+                instructions: speechRequest.instructions,
+                streamingInterval: speechRequest.streamingInterval ?? defaultStreamingInterval
+            )
+        } catch {
+            await synthesisGate.leave()
+            return speechRejection(for: error).response
+        }
+        return streamingResponse(status: 200, contentType: "audio/pcm") { writer in
+            let semaphore = DispatchSemaphore(value: 0)
+            Task {
+                await self.writePCM(job, to: writer)
+                await self.synthesisGate.leave()
+                semaphore.signal()
+            }
+            semaphore.wait()
+        }
+    }
+
+    /// A saved voice must exist and suit this model. A `voice` not shaped like a library id stays a
+    /// free-text voice prompt; on a CustomVoice model an id-shaped one may also be a speaker name.
+    private func resolvePCMVoiceContext(for speechRequest: OpenAISpeechRequest) throws -> VoiceContext {
+        guard let voiceID = speechRequest.voiceId ?? speechRequest.voice.flatMap({ VoiceLibrary.isValidID($0) ? $0 : nil }) else {
+            return try resolveVoiceContext(for: speechRequest)
+        }
+        if let record = try voiceLibrary.get(voiceID) {
+            guard voiceLibrary.isUsable(record, backend: voiceBackend) else {
+                throw SpeechRejection(
+                    status: 400,
+                    message: "voice '\(voiceID)' cannot be spoken by this \(model.ttsModelType) model",
+                    param: "voice"
+                )
+            }
+            return try resolveVoiceContext(for: record)
+        }
+        guard speechRequest.voiceId == nil, model.isCustomVoiceModel else {
+            throw SpeechRejection(status: 400, message: "unknown voice '\(voiceID)'", param: "voice")
+        }
+        return try resolveVoiceContext(for: speechRequest)
+    }
+
+    private func writePCM(_ job: PCMJob, to writer: HTTPStreamWriter) async {
+        await streamPCM(writer: writer, sourceRate: model.sampleRate, label: "yuwp-tts") { emit in
+            // Leaving the event loop drops the stream, which cancels its producer at the next token
+            // step; wait for it before the gate is released.
+            defer { model.waitUntilStreamIdle() }
+            for textChunk in job.textChunks {
+                let stream = if let conditioning = job.voiceContext.conditioning {
+                    model.generateStream(
+                        text: textChunk,
+                        conditioning: conditioning,
+                        instruct: job.instructions,
+                        generationParameters: job.generationParameters,
+                        streamingInterval: job.streamingInterval
+                    )
+                } else {
+                    model.generateStream(
+                        text: textChunk,
+                        voice: voicePrompt(for: job.voiceContext, instructions: job.instructions),
+                        refAudio: job.voiceContext.refAudio,
+                        refText: job.voiceContext.refText,
+                        language: job.voiceContext.language,
+                        generationParameters: job.generationParameters,
+                        streamingInterval: job.streamingInterval
+                    )
+                }
+                for try await event in stream {
+                    if writer.isClosed { return }
+                    guard case .audio(let audioChunk) = event else { continue }
+                    MLX.eval(audioChunk)
+                    if !emit(audioChunk.asArray(Float.self)) { return }
+                }
+            }
         }
     }
 
@@ -1149,6 +1249,7 @@ func runServe(_ args: [String]) async throws {
                    pathComponents[1] == "voices" {
                     return state.voicesResponse(request: request, pathComponents: pathComponents)
                 }
+                if path == "/v1/audio/voices" { return state.audioVoicesResponse(request) }
 
                 guard path == "/v1/audio/speech" || path == "/v1/audio/speech/stream" else {
                     return jsonResponse(status: 404, ["error": "unknown endpoint: \(request.method) \(path)"])
@@ -1162,15 +1263,23 @@ func runServe(_ args: [String]) async throws {
                     return jsonResponse(status: 400, ["error": "invalid JSON request: \(error.localizedDescription)"])
                 }
 
-                if path == "/v1/audio/speech/stream" || speechRequest.stream == true {
+                let output: SpeechOutput
+                switch resolveSpeechOutput(path: path, request: speechRequest) {
+                case .failure(let rejection):
+                    return rejection.response
+                case .success(.ndjson):
                     return state.streamingSpeechResponse(speechRequest)
+                case .success(let resolved):
+                    output = resolved
                 }
 
                 let semaphore = DispatchSemaphore(value: 0)
                 final class Box: @unchecked Sendable { var response: HTTPResponse? }
                 let box = Box()
                 Task {
-                    box.response = await state.speechResponse(speechRequest)
+                    box.response = output == .pcm
+                        ? await state.pcmSpeechResponse(speechRequest)
+                        : await state.speechResponse(speechRequest)
                     semaphore.signal()
                 }
                 semaphore.wait()

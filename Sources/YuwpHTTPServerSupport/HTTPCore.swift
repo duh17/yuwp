@@ -46,7 +46,7 @@ public final class HTTPStreamWriter: @unchecked Sendable {
         self.failed = closed
     }
 
-    /// True after a failed send, after `finish()`, or once the client has hung up.
+    /// True after a failed send, `finish()` or `abort()`, or once the client has hung up.
     public var isClosed: Bool {
         lock.lock()
         defer { lock.unlock() }
@@ -78,6 +78,14 @@ public final class HTTPStreamWriter: @unchecked Sendable {
         guard !finished else { return }
         finished = true
         if !failed { writeFinalChunk() }
+    }
+
+    /// Ends the body without the terminating chunk, so a client reading raw audio sees a truncated
+    /// response instead of a clean short one. Use when generation fails after the 200 went out.
+    public func abort() {
+        lock.lock()
+        defer { lock.unlock() }
+        failed = true
     }
 }
 
