@@ -43,7 +43,8 @@ let package = Package(
             ],
             path: "Sources/NativeASR",
             resources: [
-                .copy("Resources/silero_vad.mlmodelc")
+                .copy("Resources/silero_vad.mlmodelc"),
+                .copy("Resources/smart_turn_v3_2.mlmodelc"),
             ]
         ),
         .target(

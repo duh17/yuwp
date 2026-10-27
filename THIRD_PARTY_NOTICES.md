@@ -101,6 +101,35 @@ Vendored notice files:
 - `third_party/licenses/silero-vad-LICENSE.txt`
 - `third_party/licenses/silero-vad-coreml-NOTICE.txt`
 
+### Smart Turn v3.2 CoreML Artifact
+
+Yuwp bundles a compiled CoreML end-of-turn classifier at:
+
+- `Sources/NativeASR/Resources/smart_turn_v3_2.mlmodelc`
+
+Yuwp loads that model through:
+
+- `Sources/NativeASR/SmartTurn.swift`
+
+Provenance:
+
+1. Original model: Pipecat Smart Turn v3.2 (Whisper-tiny encoder + classifier head)
+   - Upstream: <https://github.com/pipecat-ai/smart-turn>
+   - Weights: <https://huggingface.co/pipecat-ai/smart-turn-v3> (`smart-turn-v3.2-gpu.onnx`, fp32)
+   - License: BSD 2-Clause
+   - Copyright: Daily
+2. CoreML conversion: done by Yuwp with `scripts/smart_turn_convert.py`, which loads the fp32
+   ONNX weights into PyTorch and converts them with coremltools at fp16 precision. The Whisper
+   log-mel front end is reimplemented in Swift (`SmartTurn.swift`) to match the upstream
+   `inference.py` preprocessing.
+
+The Whisper-tiny encoder architecture and initialization come from OpenAI Whisper (MIT); Smart
+Turn's published weights are fine-tuned from it.
+
+Vendored license text:
+
+- `third_party/licenses/smart-turn-LICENSE.txt`
+
 ## Runtime-Downloaded Models (Not Bundled In The Repo Or DMG)
 
 Yuwp can download or use locally cached ASR / aligner models at runtime. Those model weights are
