@@ -1,6 +1,9 @@
 #!/usr/bin/env -S uv run --python 3.14 --script
 # /// script
-# dependencies = ["numpy", "psutil", "requests", "matplotlib"]
+# dependencies = [
+#   "numpy", "psutil", "requests", "matplotlib",
+#   "onnxruntime", "transformers", "pyarrow", "soundfile", "soxr", "websockets",
+# ]
 # ///
 """Front door for repo-local benchmark tooling."""
 
@@ -18,6 +21,7 @@ if str(BENCHMARK_ROOT) not in sys.path:
 COMMANDS = {
     "asr": ("lib.asr", "Unified ASR benchmark scenarios: headline, load, quality, compare, remote, subtitles"),
     "plot": ("lib.plot_native", "Plot benchmark JSON from `asr load --json`"),
+    "turn": ("lib.turn", "Realtime turn-detection eval: sources, build-set, replay, sim, report"),
 }
 
 def print_usage() -> None:

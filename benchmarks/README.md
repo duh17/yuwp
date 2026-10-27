@@ -70,6 +70,64 @@ Plot load benchmark JSON:
 uv run benchmarks/cli.py plot /tmp/yuwp-load.json --out-dir /tmp/yuwp-load-plots
 ```
 
+## Realtime turn detection
+
+`turn` evaluates end-of-turn decisions on the `/v1/realtime` socket
+(`server_vad` today, `semantic_vad` once the server implements it). Data and
+runs live in the local-only `benchmarks/data/semantic-turn/eval/` of the main
+checkout (override with `--eval-root` or `YUWP_TURN_EVAL`); the Smart Turn
+reference ONNX is read from the sibling `ref/`.
+
+```bash
+# 1. Sources: smart-turn-data-v3.2-test clips (download the parquet first) and
+#    Yuwp TTS takes of fixtures/semantic-turn/instructions.json, aligned at the filler
+uvx --from huggingface_hub hf download pipecat-ai/smart-turn-data-v3.2-test --repo-type dataset \
+  --revision dfc179241fee65b0efe81ca37786f41ce26f38ec \
+  --local-dir ~/workspace/yuwp/benchmarks/data/semantic-turn/eval/hf/smart-turn-data-v3.2-test
+uv run benchmarks/cli.py turn sources human
+uv run benchmarks/cli.py turn sources synth \
+  --tts-model <Qwen3-TTS-12Hz-1.7B-VoiceDesign snapshot> --aligner-model <Qwen3-ForcedAligner-0.6B-8bit snapshot>
+
+# Optional, private: your saved Yuwp dictation (eval-only; transcripts are read in
+# memory to label pauses and never printed or written; everything stays in eval/personal/)
+uv run benchmarks/cli.py turn sources personal --aligner-model <Qwen3-ForcedAligner-0.6B-8bit snapshot>
+uv run benchmarks/cli.py turn sources personal --check-asr http://127.0.0.1:7950   # second-rule label check
+
+# 2. Trials: 24 kHz PCM16 WAV + per-trial JSON labels; sets/full.json and sets/headline.json
+#    (personal_tune / personal_test / personal_headline come from `sources personal`)
+uv run benchmarks/cli.py turn build-set
+
+# 3. Real-time replay against a scratch server (never :7936)
+.build/out/Products/Release/yuwp-asr serve --transport http --port 7950 \
+  --model "$HOME/Library/Application Support/Yuwp/models/mlx-community--Confucius4-R2T2-8bit"
+uv run benchmarks/cli.py turn replay --url ws://127.0.0.1:7950 --set headline \
+  --turn server_vad:500 --turn server_vad:1000 --turn server_vad:2000
+uv run benchmarks/cli.py turn replay --url ws://127.0.0.1:7950 --set personal_headline \
+  --turn server_vad:500 --turn server_vad:1000 --turn server_vad:2000
+uv run benchmarks/cli.py turn replay --url ws://127.0.0.1:7960 --set headline \
+  --turn semantic_vad:high --turn semantic_vad:medium --turn semantic_vad:low
+# Faster than real time (audio-time decisions only; latency is meaningless)
+uv run benchmarks/cli.py turn replay --url ws://127.0.0.1:7950 --set headline --turn server_vad:500 --speed 8
+
+# 4. Simulator: server_vad reproduction check, then the Smart Turn policy sweep
+uv run benchmarks/cli.py turn sim agree <run-id> [<run-id> ...]
+uv run benchmarks/cli.py turn sim sweep --set full     # also personal_tune, personal_test, headline
+
+# 5. Tables (baselines, agreement, sweep frontier, recommendation, composition)
+uv run benchmarks/cli.py turn report --out /tmp/turn-report.md
+```
+
+Metrics (definitions in `lib/turn_metrics.py`): false cut-off rate = midthought
+pauses with a `committed` arriving before the second segment's first voiced
+sample, over midthought pauses (Wilson 95% CI); commits in between_thought pauses
+are splits. Turn cut-off rate = trials with any commit inside a segment's voiced
+span or a midthought pause (each segment is one user turn or part of one).
+Endpoint latency = final `committed` arrival minus the send-schedule
+time of the last voiced sample (p50/p90/p95, fraction > 2 s; no commit before
+the cap counts as infinite). ASR latency = final `committed` to
+`transcription.completed`. Fast and simulated runs score audio-time commit points
+(`speech_stopped.audio_end_ms`) instead of arrival times.
+
 ## YuE2 music
 
 `yuwp-music` is compared with [mlx-Yue](https://github.com/vanch007/mlx-Yue) (Python MLX) and [mlx-serve](https://github.com/ddalcu/mlx-serve) (Zig on mlx-c) on one request: the same style, section-only lyrics, supplied ABC score, seed and 32 flow-matching steps. Numbers: [`fixtures/yue2-tvb-m3u.json`](fixtures/yue2-tvb-m3u.json).
@@ -145,6 +203,8 @@ benchmarks/
   lib/external_benchmark_data.py # local-only long-form dataset materializer
   fixtures/subtitle-external/    # pinned plans and data-handling documentation
   lib/plot_native.py        # implementation for `plot`
+  lib/turn*.py              # `turn` area: sources, build-set, replay, sim, metrics, report
+  fixtures/semantic-turn/   # coding-agent instructions + voice descriptions for the turn eval
 ```
 
 Generated outputs should stay outside the repo by default, usually under `/tmp`.
