@@ -30,7 +30,8 @@ import subprocess
 from collections import Counter
 from pathlib import Path
 
-from .turn_common import eval_root, load_label, load_set, set_file
+from .turn_common import eval_root, load_label, load_set, set_file, write_json
+from .turn_metrics import score_run
 
 BUDGETS = {"high": ("server_vad-1000", 1.0), "medium": ("server_vad-2000", 1.0), "low": ("server_vad-2000", 0.5)}
 TYPES = ("complete_single", "midthought", "between_thought", "personal_dictation")
@@ -155,9 +156,10 @@ def load_runs(root: Path, names: list[str] | None) -> list[dict]:
     dirs = [runs_dir / n if not Path(n).is_absolute() else Path(n) for n in names] if names else sorted(runs_dir.glob("*"))
     runs = []
     for run_dir in dirs:
-        summary_path = run_dir / "summary.json"
-        if summary_path.exists():
-            summary = json.loads(summary_path.read_text())
+        # Re-score from the raw event log so every run uses the current metric code.
+        if (run_dir / "summary.json").exists():
+            summary = score_run(root, run_dir)
+            write_json(run_dir / "summary.json", summary)
             summary["dir"] = run_dir
             runs.append(summary)
     return runs
@@ -286,11 +288,13 @@ def sim_section(sweep: dict, set_name: str, frontier_rows: int) -> list[str]:
         group = {n: s for n, s in policies.items() if s["policy"].get("eagerness") == eagerness}
         if not group:
             continue
-        for metric in ("p50", "p95"):
-            front = pareto([(s["false_cutoff"]["overall"]["rate"], s["latency"]["overall"][metric], n) for n, s in group.items()])
+        for cut, metric in (("turn_cutoff", "mean_finite"), ("false_cutoff", "p95")):
+            front = pareto([(s[cut]["overall"]["rate"], s["latency"]["overall"][metric], n) for n, s in group.items()])
             step = max(1, math.ceil(len(front) / frontier_rows))
+            cut_name = "turn cut-off" if cut == "turn_cutoff" else "designed-pause false cut-off"
+            metric_name = "mean latency" if metric == "mean_finite" else f"latency {metric}"
             lines += [f"### Pareto frontier `{eagerness}` (T = {group[next(iter(group))]['policy']['timeout_ms']} ms): "
-                      f"false cut-off vs latency {metric} ({len(front)} of {len(group)} policies on the frontier, every {step}th shown)",
+                      f"{cut_name} vs {metric_name} ({len(front)} of {len(group)} policies on the frontier, every {step}th shown)",
                       "", *policy_header(buckets)]
             lines += [f"| `{name}` | " + policy_cells(group[name], buckets) for _, _, name in front[::step]]
             lines.append("")

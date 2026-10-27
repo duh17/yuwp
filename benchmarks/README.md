@@ -110,7 +110,7 @@ uv run benchmarks/cli.py turn replay --url ws://127.0.0.1:7960 --set headline \
 uv run benchmarks/cli.py turn replay --url ws://127.0.0.1:7950 --set headline --turn server_vad:500 --speed 8
 
 # 4. Simulator: server_vad reproduction check, then the Smart Turn policy sweep
-uv run benchmarks/cli.py turn sim agree <run-id> [<run-id> ...]
+uv run benchmarks/cli.py turn sim agree <run-id> [<run-id> ...]   # semantic_vad runs: --policy <sim policy>
 uv run benchmarks/cli.py turn sim sweep --set full     # also personal_tune, personal_test, headline
 
 # 5. Tables (baselines, agreement, sweep frontier, recommendation, composition)

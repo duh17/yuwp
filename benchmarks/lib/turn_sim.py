@@ -303,13 +303,22 @@ def run_sweep(root: Path, set_name: str, policies: list[dict], workers: int, wit
 # Agreement with a replay run
 
 
-def agree(root: Path, run_dir: Path) -> dict:
+def agree(root: Path, run_dir: Path, policy_name_override: str | None = None) -> dict:
+    """Sim vs server commit points. semantic_vad runs are compared with `--policy`
+    (a policy name from policy_grid, default the port table for that eagerness)."""
     meta = json.loads((run_dir / "run.json").read_text())
     turn = meta["turn"] or {}
-    if turn.get("type") != "server_vad":
-        raise SystemExit("agree compares server_vad runs only")
-    silence = int(turn.get("silence_duration_ms", 500))
-    policy = {"kind": "server_vad", "silence_ms": silence}
+    smart = None
+    if turn.get("type") == "server_vad":
+        silence = int(turn.get("silence_duration_ms", 500))
+        policy = {"kind": "server_vad", "silence_ms": silence}
+    elif turn.get("type") == "semantic_vad":
+        eagerness = {"auto": "medium"}.get(turn.get("eagerness", "auto"), turn.get("eagerness", "medium"))
+        wanted = policy_name_override or f"port-{eagerness}-g200-t0.5-r500-wnow"
+        policy = next(p for p in policy_grid() if policy_name(p) == wanted)
+        smart = SmartTurn(smart_turn_path(root))
+    else:
+        raise SystemExit("agree compares server_vad or semantic_vad runs")
     silero = SileroFrames(silero_model_path(root))
     rows = []
     for line in (run_dir / "trials.jsonl").read_text().splitlines():
@@ -321,7 +330,13 @@ def agree(root: Path, run_dir: Path) -> dict:
         # Frames the server could score from the audio actually sent (resampler output count).
         sent24 = min(label["samples"], result.get("frames_sent", 0) * 480)
         sent16 = (2 * sent24 - 73) // 3 + 1 if 2 * sent24 >= 73 else 0
-        sim = to_wire(simulate(probs, policy, None, sent16 // SILERO_FRAME))
+        scorer = None
+        if smart:
+            audio16, _ = trial_probs(root, result["trial_id"], silero)
+            scorer = Scorer(smart, audio16, sim_cache(root, result["trial_id"], "smartturn.json"))
+        sim = to_wire(simulate(probs, policy, scorer, sent16 // SILERO_FRAME))
+        if scorer:
+            scorer.save()
         server = [c["point"] for c in server_commits(result)]
         sim_out = trial_outcome(label, [{"point": p, "t": math.nan} for p in sim])
         srv_out = trial_outcome(label, [{"point": p, "t": math.nan} for p in server])
@@ -341,7 +356,7 @@ def agree(root: Path, run_dir: Path) -> dict:
     finals = [abs(r["final_delta_ms"]) for r in rows if r["final_delta_ms"] is not None]
     return {
         "run": meta["run_id"],
-        "silence_ms": silence,
+        "policy": policy_name(policy),
         "trials": n,
         "exact_commit_lists": sum(r["exact"] for r in rows),
         "same_commit_count": sum(len(r["sim"]) == len(r["server"]) for r in rows),
@@ -364,8 +379,9 @@ def main() -> int:
     sweep.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 4) - 4))
     sweep.add_argument("--server-vad-only", action="store_true", help="skip Smart Turn policies")
     agree_p = sub.add_parser("agree")
-    agree_p.add_argument("runs", nargs="+", type=Path, help="replay run dirs (server_vad)")
+    agree_p.add_argument("runs", nargs="+", type=Path, help="replay run dirs (server_vad or semantic_vad)")
     agree_p.add_argument("--eval-root")
+    agree_p.add_argument("--policy", help="sim policy name for semantic_vad runs (default: port-<eagerness> table)")
     args = parser.parse_args()
     root = eval_root(args.eval_root)
     if args.command == "sweep":
@@ -381,7 +397,7 @@ def main() -> int:
         return 0
     for run in args.runs:
         run_dir = run if run.is_absolute() else root / "runs" / run
-        report = agree(root, run_dir)
+        report = agree(root, run_dir, args.policy)
         write_json(run_dir / "sim-agreement.json", report)
         printable = {k: v for k, v in report.items() if k != "mismatches"}
         print(json.dumps(printable, indent=1))
