@@ -89,25 +89,27 @@ private func ceilDiv(_ a: Int, _ b: Int) -> Int {
 }
 
 /// When semantic_vad ends a turn, per eagerness. All times are trailing silence
-/// on the stream's audio timeline (since the last speech-like Silero frame).
+/// on the stream's audio timeline (since the last speech-like Silero frame),
+/// converted to 16 kHz samples as `ms * 16_000 / 1_000`.
 ///
-/// Once silence reaches `gateMs` the whole turn is scored by Smart Turn; P(complete)
-/// above `completeThreshold` ends it. Otherwise it is re-scored every
-/// `rescoreIntervalMs` of further silence (nil: once per pause), and ends anyway
-/// at `maxSilenceMs`, the eagerness's maximum wait (OpenAI: low 8 s, medium 4 s,
-/// high 2 s).
+/// Smart Turn scores the whole turn so far at silence `gateMs`, then every
+/// `rescoreIntervalMs` of further silence (nil: once per pause). Each score P(complete)
+/// sets the silence the turn needs, `gate + (max - gate) * (1 - P)^gamma`, replacing
+/// the previous one; the turn ends at the first frame whose silence reaches it, or at
+/// `maxSilenceMs`, the eagerness's maximum wait (OpenAI: low 8 s, medium 4 s, high 2 s).
+/// This is the eval's wait-map (`benchmarks/lib/turn_sim.py`, kind "waitmap", window "now").
 struct SemanticTurnPolicy: Equatable {
     var gateMs: Int
-    var completeThreshold: Float
+    var gamma: Double
     var rescoreIntervalMs: Int?
     var maxSilenceMs: Int
 
     /// The tuning table. Retuning is a change to these rows only.
     static func forEagerness(_ eagerness: SemanticVADEagerness) -> SemanticTurnPolicy {
         switch eagerness {
-        case .low: .init(gateMs: 200, completeThreshold: 0.5, rescoreIntervalMs: 500, maxSilenceMs: 8_000)
-        case .medium, .auto: .init(gateMs: 200, completeThreshold: 0.5, rescoreIntervalMs: 500, maxSilenceMs: 4_000)
-        case .high: .init(gateMs: 200, completeThreshold: 0.5, rescoreIntervalMs: 500, maxSilenceMs: 2_000)
+        case .low: .init(gateMs: 1_008, gamma: 0.5, rescoreIntervalMs: nil, maxSilenceMs: 8_000)
+        case .medium, .auto: .init(gateMs: 1_008, gamma: 0.5, rescoreIntervalMs: 144, maxSilenceMs: 4_000)
+        case .high: .init(gateMs: 216, gamma: 0.5, rescoreIntervalMs: 504, maxSilenceMs: 2_000)
         }
     }
 }
@@ -124,8 +126,9 @@ struct RealtimeTurnDetector: Equatable {
         case speechStarted
         /// The turn ended at this frame.
         case speechStopped
-        /// Semantic VAD scored the turn incomplete at this frame; the turn ends on
-        /// its own after `remainingSilenceSamples` more silence.
+        /// Semantic VAD scored the turn at this frame and it keeps waiting; it ends
+        /// after `remainingSilenceSamples` more silence unless a later score or
+        /// resumed speech changes that.
         case turnPending(probability: Float, remainingSilenceSamples: Int)
         /// Speech resumed at this frame after a `turnPending` in the same turn.
         case turnResumed
@@ -152,6 +155,9 @@ struct RealtimeTurnDetector: Equatable {
     private var lastSpeechEnd = 0
     /// Semantic VAD: trailing silence (samples) at which the turn is scored next.
     private var nextScoreSilence = 0
+    /// Semantic VAD: silence (samples) the latest score requires; nil before a
+    /// successful score in this pause.
+    private var requiredSilence: Double?
     /// A `turnPending` went out and speech has not resumed since.
     private var pending = false
 
@@ -207,6 +213,7 @@ struct RealtimeTurnDetector: Equatable {
     /// Speech (re)starts a pause: a later silence decides afresh.
     private mutating func markSpeech(_ frameEnd: Int) {
         lastSpeechEnd = frameEnd
+        requiredSilence = nil
         if case .semantic(let policy) = endRule { nextScoreSilence = Self.samples(ms: policy.gateMs) }
     }
 
@@ -215,14 +222,27 @@ struct RealtimeTurnDetector: Equatable {
         case .silence(let samples):
             return silence >= samples ? .end : .wait
         case .semantic(let policy):
+            let gate = Self.samples(ms: policy.gateMs)
             let maxSilence = Self.samples(ms: policy.maxSilenceMs)
             if silence >= maxSilence { return .end }
-            guard silence >= nextScoreSilence else { return .wait }
-            nextScoreSilence = policy.rescoreIntervalMs.map { nextScoreSilence + Self.samples(ms: $0) } ?? .max
-            // A failed score counts as incomplete but reports nothing.
-            guard let completion = scoreTurn(silence) else { return .wait }
-            if completion > policy.completeThreshold { return .end }
-            return .incomplete(probability: completion, remainingSilenceSamples: maxSilence - silence)
+            guard silence >= gate else { return .wait }
+            var completion: Float?
+            if silence >= nextScoreSilence {
+                nextScoreSilence = policy.rescoreIntervalMs.map { nextScoreSilence + Self.samples(ms: $0) } ?? .max
+                // A failed score leaves the requirement as it was (none: wait for the maximum).
+                completion = scoreTurn(silence)
+                if let completion {
+                    requiredSilence = Double(gate)
+                        + Double(maxSilence - gate) * pow(1.0 - Double(completion), policy.gamma)
+                }
+            }
+            guard let required = requiredSilence else { return .wait }
+            if Double(silence) >= required { return .end }
+            guard let completion else { return .wait }
+            return .incomplete(
+                probability: completion,
+                remainingSilenceSamples: Int((required - Double(silence)).rounded(.up))
+            )
         }
     }
 
@@ -230,6 +250,7 @@ struct RealtimeTurnDetector: Equatable {
         active = false
         lastSpeechEnd = 0
         nextScoreSilence = 0
+        requiredSilence = nil
         pending = false
     }
 }

@@ -369,8 +369,10 @@ struct RealtimeAudioTests {
 @Suite("Semantic turn detector")
 struct SemanticTurnDetectorTests {
     private static let frame = RealtimeTurnDetector.frameSamples
+    /// Gate 6 frames, re-score every 14 frames, maximum on frame 56 (2016 ms).
+    /// Required silence = 3456 + 28544·√(1 − P) samples.
     private static let policy = SemanticTurnPolicy(
-        gateMs: 200, completeThreshold: 0.5, rescoreIntervalMs: 500, maxSilenceMs: 2_000
+        gateMs: 216, gamma: 0.5, rescoreIntervalMs: 504, maxSilenceMs: 2_000
     )
 
     private struct Run {
@@ -379,6 +381,7 @@ struct SemanticTurnDetectorTests {
         /// Trailing silence (ms) at each Smart Turn call.
         var scoredAtMs: [Int] = []
         var stops = 0
+        var events: [RealtimeTurnDetector.Event] = []
     }
 
     /// Feeds Silero frame probabilities; `scores` answer Smart Turn calls in order
@@ -398,6 +401,7 @@ struct SemanticTurnDetectorTests {
                 result.scoredAtMs.append(silence / 16)
                 return remaining.count > 1 ? remaining.removeFirst() : remaining.first ?? nil
             }
+            if let event { result.events.append(event) }
             if event == .speechStopped {
                 result.stops += 1
                 result.stopSilenceMs = silenceMs(frames: frames, endingAt: end)
@@ -423,84 +427,94 @@ struct SemanticTurnDetectorTests {
     /// First 36 ms frame boundary at or past `ms` of silence.
     private func onGrid(_ ms: Int) -> Int { (ms * 16 + Self.frame - 1) / Self.frame * Self.frame / 16 }
 
-    @Test func completeTurnEndsAtTheGateForEveryEagerness() {
+    @Test func certainTurnEndsOnTheGateFrameForEveryEagerness() {
+        let gates: [SemanticVADEagerness: Int] = [.high: 216, .medium: 1_008, .auto: 1_008, .low: 1_008]
         for eagerness in SemanticVADEagerness.allCases {
             let policy = SemanticTurnPolicy.forEagerness(eagerness)
-            let result = run(policy, frames: speech(10) + silence(ms: policy.maxSilenceMs + 500), scores: [0.9])
-            #expect(result.scoredAtMs == [onGrid(policy.gateMs)], "\(eagerness)")
-            #expect(result.stopSilenceMs == onGrid(policy.gateMs), "\(eagerness)")
-            #expect(result.stops == 1)
+            let result = run(policy, frames: speech(10) + silence(ms: policy.maxSilenceMs + 500), scores: [1])
+            #expect(result.scoredAtMs == [gates[eagerness] ?? -1], "\(eagerness)")
+            #expect(result.stopSilenceMs == gates[eagerness], "\(eagerness)")
+            // Ending on the scoring frame itself sends no pending.
+            #expect(result.events == [.speechStarted, .speechStopped], "\(eagerness)")
         }
     }
 
-    @Test func incompleteTurnWaitsForTheEagernessMaximum() {
+    @Test func zeroCompletionWaitsForTheEagernessMaximum() {
+        let maxima: [SemanticVADEagerness: Int] = [.high: 2_016, .medium: 4_032, .auto: 4_032, .low: 8_028]
         for eagerness in SemanticVADEagerness.allCases {
             let policy = SemanticTurnPolicy.forEagerness(eagerness)
-            let result = run(policy, frames: speech(10) + silence(ms: policy.maxSilenceMs + 500), scores: [0.1])
-            #expect(result.stopSilenceMs == onGrid(policy.maxSilenceMs), "\(eagerness)")
+            let result = run(policy, frames: speech(10) + silence(ms: policy.maxSilenceMs + 500), scores: [0])
+            #expect(result.stopSilenceMs == maxima[eagerness], "\(eagerness)")
             #expect(result.stops == 1)
-            // Every score happened before the maximum, on the gate + k·interval schedule.
             #expect(result.scoredAtMs.first == onGrid(policy.gateMs))
             #expect(result.scoredAtMs.allSatisfy { $0 < policy.maxSilenceMs })
         }
+        // low scores once per pause.
+        let low = SemanticTurnPolicy.forEagerness(.low)
+        #expect(run(low, frames: speech(10) + silence(ms: 9_000), scores: [0]).scoredAtMs == [1_008])
         // OpenAI's eagerness contract: low waits longest, auto is medium.
         let max = { SemanticTurnPolicy.forEagerness($0).maxSilenceMs }
         #expect(max(.low) > max(.medium) && max(.medium) > max(.high))
         #expect(max(.auto) == max(.medium))
     }
 
-    @Test func rescoringDuringContinuedSilenceCanEndTheTurnLater() {
-        let result = run(Self.policy, frames: speech(10) + silence(ms: 3_000), scores: [0.2, 0.3, 0.8])
-        #expect(result.scoredAtMs == [onGrid(200), onGrid(700), onGrid(1_200)])
-        #expect(result.stopSilenceMs == onGrid(1_200))
+    @Test func midCompletionEndsAtTheMappedWait() {
+        // P 0.75: 3456 + 28544·0.5 = 17728 samples (1108 ms), first reached on frame 31 (1116 ms).
+        let result = run(Self.policy, frames: speech(10) + silence(ms: 3_000), scores: [0.75])
+        #expect(result.scoredAtMs == [216, 720])
+        #expect(result.stopSilenceMs == 1_116)
+        // P 0.4375: 3456 + 28544·0.75 = 24864 samples (1554 ms) → frame 44 (1584 ms).
+        #expect(run(Self.policy, frames: speech(10) + silence(ms: 3_000), scores: [0.4375]).stopSilenceMs == 1_584)
     }
 
-    @Test func withoutRescoringOneScorePerPauseThenTheMaximum() {
+    @Test func eachRescoreReplacesTheRequiredSilence() {
+        let frames = speech(10) + silence(ms: 3_000)
+        // Shortens: 0 at 216 ms (wait the maximum), then 0.75 at 720 ms → 1116 ms.
+        #expect(run(Self.policy, frames: frames, scores: [0, 0.75]).stopSilenceMs == 1_116)
+        // Shortens below the current silence: ends on the re-scoring frame.
+        #expect(run(Self.policy, frames: frames, scores: [0, 1]).stopSilenceMs == 720)
+        // Extends: 0.75 at 216 ms (1116 ms), then 0 at 720 ms → the maximum.
+        #expect(run(Self.policy, frames: frames, scores: [0.75, 0]).stopSilenceMs == 2_016)
+    }
+
+    @Test func withoutRescoringOneScorePerPause() {
         var policy = Self.policy
         policy.rescoreIntervalMs = nil
-        let result = run(policy, frames: speech(10) + silence(ms: 3_000), scores: [0.2, 0.9])
-        #expect(result.scoredAtMs == [onGrid(200)])
-        #expect(result.stopSilenceMs == onGrid(2_000))
+        let result = run(policy, frames: speech(10) + silence(ms: 3_000), scores: [0, 1])
+        #expect(result.scoredAtMs == [216])
+        #expect(result.stopSilenceMs == 2_016)
     }
 
-    @Test func completionMustExceedTheThreshold() {
-        let result = run(Self.policy, frames: speech(10) + silence(ms: 3_000), scores: [0.5])
-        #expect(result.stopSilenceMs == onGrid(2_000))
+    @Test func failedScoresLeaveTheRequirementAndKeepTheSchedule() {
+        let frames = speech(10) + silence(ms: 3_000)
+        let failing = run(Self.policy, frames: frames, scores: [nil])
+        #expect(failing.scoredAtMs == [216, 720, 1_224, 1_728])
+        #expect(failing.stopSilenceMs == 2_016)
+        #expect(failing.events == [.speechStarted, .speechStopped])
+        // A failure after a score keeps that score's requirement.
+        #expect(run(Self.policy, frames: frames, scores: [0.75, nil]).stopSilenceMs == 1_116)
     }
 
-    @Test func failedScoringCountsAsIncomplete() {
-        let result = run(Self.policy, frames: speech(10) + silence(ms: 3_000), scores: [nil])
-        #expect(result.scoredAtMs == [onGrid(200), onGrid(700), onGrid(1_200), onGrid(1_700)])
-        #expect(result.stopSilenceMs == onGrid(2_000))
-    }
-
-    @Test func resumedSpeechCancelsThePendingDecisionAndTheNextPauseScoresAgain() {
-        // Incomplete at 200 ms, then speech (one keep-alive frame between the
-        // release and start thresholds), then a pause the model calls complete.
+    @Test func resumedSpeechClearsTheRequirementAndTheNextPauseScoresAgain() {
+        // P 0.75 at 216 ms needs 1116 ms; the pause is 612 ms, then speech (one
+        // keep-alive frame between the release and start thresholds). The next
+        // pause's scores fail: a stale requirement would end it at 1116 ms.
         let frames = speech(10) + silence(ms: 600) + [0.4] + speech(5) + silence(ms: 3_000)
-        let result = run(Self.policy, frames: frames, scores: [0.1, 0.9])
-        // 200 ms in the first pause; then 700 ms is never reached; then 200 ms again.
-        #expect(result.scoredAtMs == [onGrid(200), onGrid(200)])
-        #expect(result.stopSilenceMs == onGrid(200))
+        let result = run(Self.policy, frames: frames, scores: [0.75, nil])
+        #expect(result.scoredAtMs == [216, 216, 720, 1_224, 1_728])
+        #expect(result.stopSilenceMs == 2_016)
         #expect(result.stops == 1)
     }
 
-    @Test func incompleteScoresReportPendingAndResumedSpeechReportsOnce() {
-        var detector = RealtimeTurnDetector(threshold: 0.5, semantic: Self.policy)
-        var scores: [Float?] = [0.2, nil, 0.3]
-        var end = 0
-        var events: [RealtimeTurnDetector.Event] = []
-        for probability in speech(5) + silence(ms: 1_300) + speech(3) + silence(ms: 100) {
-            end += Self.frame
-            let event = detector.ingest(probability: probability, frameEnd: end) { _ in scores.removeFirst() }
-            if let event { events.append(event) }
-        }
-        let maxSilence = 2_000 * 16
-        #expect(events == [
+    @Test func scoresThatKeepWaitingReportPendingWithTheRemainingWait() {
+        let frames = speech(5) + silence(ms: 1_300) + speech(3) + silence(ms: 100)
+        let result = run(Self.policy, frames: frames, scores: [0, nil, 0.4375])
+        #expect(result.events == [
             .speechStarted,
-            .turnPending(probability: 0.2, remainingSilenceSamples: maxSilence - onGrid(200) * 16),
-            // The 700 ms score failed: no pending, still waiting.
-            .turnPending(probability: 0.3, remainingSilenceSamples: maxSilence - onGrid(1_200) * 16),
+            // 32000 − 216·16
+            .turnPending(probability: 0, remainingSilenceSamples: 28_544),
+            // The 720 ms score failed: no pending. 24864 − 1224·16
+            .turnPending(probability: 0.4375, remainingSilenceSamples: 5_280),
             .turnResumed,
         ])
     }
@@ -745,7 +759,7 @@ struct RealtimeSemanticVADSessionTests {
 
     @Test func completeTurnCommitsAtTheGateExactlyAsServerVADWould() throws {
         let gateMs = SemanticTurnPolicy.forEagerness(.high).gateMs
-        let scorer = FakeTurnScorer([0.9])
+        let scorer = FakeTurnScorer([1])
         let (semantic, semanticBackend) = runTurn(["type": "semantic_vad", "eagerness": "high"], scorer: scorer)
         let (server, serverBackend) = runTurn(
             ["type": "server_vad", "silence_duration_ms": gateMs, "prefix_padding_ms": 300],
@@ -774,7 +788,7 @@ struct RealtimeSemanticVADSessionTests {
     @Test func incompleteTurnWaitsForTheEagernessMaximum() {
         for eagerness in ["high", "medium"] {
             let maxMs = SemanticTurnPolicy.forEagerness(SemanticVADEagerness(rawValue: eagerness) ?? .auto).maxSilenceMs
-            let scorer = FakeTurnScorer([0.1])
+            let scorer = FakeTurnScorer([0])
             let (log, backend) = runTurn(
                 ["type": "semantic_vad", "eagerness": eagerness], scorer: scorer, trailingMs: maxMs + 500
             )
@@ -800,10 +814,10 @@ struct RealtimeSemanticVADSessionTests {
     }
 
     @Test func resumedSpeechContinuesTheTurnAndRescoresAllOfIt() throws {
-        let scorer = FakeTurnScorer([0.1, 0.9])
+        let scorer = FakeTurnScorer([0, 1])
         let backend = FakeRealtimeBackend(finalText: "One turn.")
         let (session, log) = makeSession(backend: backend, turnScorer: scorer)
-        session.handle(text: sessionUpdate(turnDetection: ["type": "semantic_vad", "eagerness": "low"]))
+        session.handle(text: sessionUpdate(turnDetection: ["type": "semantic_vad", "eagerness": "high"]))
         session.handle(text: append(ms: 500, loud: false))
         session.handle(text: append(ms: 400, loud: true))
         session.handle(text: append(ms: 400, loud: false)) // thinking pause: scored incomplete
@@ -819,13 +833,14 @@ struct RealtimeSemanticVADSessionTests {
         #expect(second.starts(with: first))
         #expect(second.count == backend.fedSamples["s0"])
         // The second pause starts its own gate: speech ended in the frame ending at onGrid(1700).
-        #expect(audioEndMs(log) == onGrid(1_700) + onGrid(SemanticTurnPolicy.forEagerness(.low).gateMs))
+        #expect(audioEndMs(log) == onGrid(1_700) + onGrid(SemanticTurnPolicy.forEagerness(.high).gateMs))
     }
 
-    @Test func optedInPendingTurnReportsEachScoreThenCommitsAtTheMaximum() throws {
+    @Test func optedInPendingTurnReportsEachScoreThenCommitsAtTheMappedWait() throws {
         let policy = SemanticTurnPolicy.forEagerness(.high)
         let backend = FakeRealtimeBackend(finalText: "So I was thinking")
-        let (session, log) = makeSession(backend: backend, turnScorer: FakeTurnScorer([0.1234]))
+        // high: P 0.4375 needs 3456 + 28544·0.75 = 24864 samples (1554 ms), reached at 1584 ms.
+        let (session, log) = makeSession(backend: backend, turnScorer: FakeTurnScorer([0.4375]))
         session.handle(text: sessionUpdate(
             turnDetection: ["type": "semantic_vad", "eagerness": "high"],
             include: [RealtimeSessionConfig.turnDetectionEventsInclude]
@@ -837,26 +852,23 @@ struct RealtimeSemanticVADSessionTests {
 
         let itemID = log.first("input_audio_buffer.speech_started")?["item_id"] as? String
         let pendings = log.every("input_audio_buffer.turn_pending")
-        // The gate score and every re-score before the maximum.
-        #expect(pendings.count > 1)
-        let first = try #require(pendings.first)
-        #expect(first["item_id"] as? String == itemID)
-        #expect(first["audio_end_ms"] as? Int == 900 + onGrid(policy.gateMs))
-        #expect(first["probability"] as? Double == 0.123)
-        #expect(first["max_wait_ms"] as? Int == policy.maxSilenceMs - onGrid(policy.gateMs))
-        let ends = pendings.compactMap { $0["audio_end_ms"] as? Int }
-        #expect(zip(ends, ends.dropFirst()).allSatisfy { $0 < $1 })
+        // The gate score and both re-scores before the commit (216, 720, 1224 ms of silence).
+        #expect(pendings.compactMap { $0["audio_end_ms"] as? Int } == [900 + 216, 900 + 720, 900 + 1_224])
+        #expect(pendings.compactMap { $0["max_wait_ms"] as? Int } == [1_554 - 216, 1_554 - 720, 1_554 - 1_224])
+        #expect(pendings.allSatisfy { $0["item_id"] as? String == itemID })
+        #expect(pendings.allSatisfy { $0["probability"] as? Double == 0.438 })
         #expect(log.types.filter { $0.hasPrefix("input_audio_buffer.") }.suffix(2)
             == ["input_audio_buffer.speech_stopped", "input_audio_buffer.committed"])
-        #expect(audioEndMs(log) == 900 + onGrid(policy.maxSilenceMs))
+        #expect(audioEndMs(log) == 900 + 1_584)
+        #expect(1_584 < policy.maxSilenceMs)
         #expect(log.first("input_audio_buffer.turn_resumed") == nil)
     }
 
     @Test func manualCommitDuringAPendingTurnSendsOnlyCommitted() {
         let backend = FakeRealtimeBackend(finalText: "Wait.")
-        let (session, log) = makeSession(backend: backend, turnScorer: FakeTurnScorer([0.1]))
+        let (session, log) = makeSession(backend: backend, turnScorer: FakeTurnScorer([0]))
         session.handle(text: sessionUpdate(
-            turnDetection: ["type": "semantic_vad"],
+            turnDetection: ["type": "semantic_vad", "eagerness": "high"],
             include: [RealtimeSessionConfig.turnDetectionEventsInclude]
         ))
         session.handle(text: append(ms: 500, loud: false))
@@ -876,9 +888,9 @@ struct RealtimeSemanticVADSessionTests {
 
     @Test func optedInResumedSpeechEndsThePendingState() {
         let backend = FakeRealtimeBackend(finalText: "One turn.")
-        let (session, log) = makeSession(backend: backend, turnScorer: FakeTurnScorer([0.1, 0.9]))
+        let (session, log) = makeSession(backend: backend, turnScorer: FakeTurnScorer([0, 1]))
         session.handle(text: sessionUpdate(
-            turnDetection: ["type": "semantic_vad"],
+            turnDetection: ["type": "semantic_vad", "eagerness": "high"],
             include: [RealtimeSessionConfig.turnDetectionEventsInclude]
         ))
         session.handle(text: append(ms: 500, loud: false))
