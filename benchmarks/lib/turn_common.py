@@ -42,6 +42,13 @@ def is_personal(name: str) -> bool:
     return name.startswith("personal")
 
 
+def is_loopback(url: str) -> bool:
+    """True when `url` points at this machine (personal audio may only go there)."""
+    from urllib.parse import urlparse
+
+    return (urlparse(url).hostname or "") in {"127.0.0.1", "localhost", "::1"}
+
+
 def trial_file(root: Path, trial_id: str, ext: str) -> Path:
     folder = root / "personal" / "trials" if is_personal(trial_id) else root / "sets" / "trials"
     return folder / f"{trial_id}.{ext}"

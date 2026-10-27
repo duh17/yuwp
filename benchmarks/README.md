@@ -122,9 +122,11 @@ pauses with a `committed` arriving before the second segment's first voiced
 sample, over midthought pauses (Wilson 95% CI); commits in between_thought pauses
 are splits. Turn cut-off rate = trials with any commit inside a segment's voiced
 span or a midthought pause (each segment is one user turn or part of one).
-Endpoint latency = final `committed` arrival minus the send-schedule
-time of the last voiced sample (p50/p90/p95, fraction > 2 s; no commit before
-the cap counts as infinite). ASR latency = final `committed` to
+A pause counts toward the turn cut-off when either its audio-time or arrival test
+fires; the headline false cut-off is the arrival test in real time. Endpoint
+latency = arrival of the final `committed` (the first whose decision heard the
+last voiced sample s) minus that sample's send-schedule time (s + 1) / 24 kHz
+(p50/p90/p95, fraction > 2 s; no commit before the cap counts as infinite). ASR latency = final `committed` to
 `transcription.completed`. Fast and simulated runs score audio-time commit points
 (`speech_stopped.audio_end_ms`) instead of arrival times.
 

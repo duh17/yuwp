@@ -40,6 +40,8 @@ from .turn_common import (
     WIRE_FRAME,
     WIRE_RATE,
     eval_root,
+    is_personal,
+    is_loopback,
     load_label,
     load_set,
     read_wav,
@@ -129,7 +131,8 @@ async def run_trial(url: str, label: dict, audio: np.ndarray, turn: dict | None,
                 event = json.loads(message)
                 kind = event.get("type", "")
                 record = {"t": now - t0, "type": kind, "sent_samples": sent_samples}
-                for key in ("item_id", "audio_start_ms", "audio_end_ms", "previous_item_id", "transcript", "error"):
+                # Transcripts are never recorded: no metric reads them, and personal ones are private.
+                for key in ("item_id", "audio_start_ms", "audio_end_ms", "previous_item_id", "error"):
                     if key in event:
                         record[key] = event[key]
                 events.append(record)
@@ -142,7 +145,7 @@ async def run_trial(url: str, label: dict, audio: np.ndarray, turn: dict | None,
                     # Audio-time commit point: speech_stopped.audio_end_ms when the server
                     # sent one for this item, else the audio sent when the commit arrived.
                     point = audio_end_by_item.get(item, sent_samples)
-                    if point >= final_end:
+                    if point > final_end:
                         final_item = item
                         stop_at_frame = min(total_frames, math.ceil((point + POST_COMMIT_S * WIRE_RATE) / WIRE_FRAME))
                 elif kind in {"conversation.item.input_audio_transcription.completed",
@@ -293,4 +296,6 @@ def main() -> int:
     args = parser.parse_args()
     if ":7936" in args.url:
         parser.error("refusing to load the live Yuwp ASR server on :7936; use a scratch port")
+    if is_personal(args.set) and not is_loopback(args.url):
+        parser.error("Personal recordings stay on this Mac: --url must be a loopback host (127.0.0.1, localhost, ::1)")
     return asyncio.run(replay(args))

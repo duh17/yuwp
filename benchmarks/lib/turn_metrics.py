@@ -14,8 +14,13 @@ before seg_{i+1}'s first voiced sample):
   cut (audio)    some commit point p with end_i < p <= start_{i+1}                   [sim, fast runs]
 A cut in a midthought pause is a false cut-off; in a between_thought pause, a split.
 
-Final commit: the first commit whose point is at or after the last voiced sample
-of the trial. Endpoint latency = its arrival time - sched(final voiced sample)
+Edges: a commit point p means the decision saw samples [0, p). p <= last voiced
+sample of a segment is inside it (speech_start < p <= speech_end); p ==
+speech_start of the next segment still counts as a pause cut (it used none of
+that segment).
+
+Final commit: the first commit whose point is past the last voiced sample of the
+trial (p > final_end), i.e. a decision that heard all of the speech. Endpoint latency = its arrival time - sched(final voiced sample)
 (wall, real-time runs) and (point - final voiced sample) / 24000 (audio,
 algorithmic). No final commit before the cap = censored: +inf latency, counted
 in "> 2 s" and listed separately. ASR latency = final committed -> its
@@ -26,7 +31,10 @@ voiced sample.
 Turn cut-off (trial level): each segment is one user turn or part of one (a
 test-set clip, a TTS take or its halves, a span of personal dictation), so a trial is
 cut off when any commit lands inside a segment's voiced span or in a midthought
-pause. Rate over trials with a Wilson CI; between_thought pauses may split
+pause. A pause counts as cut here when either the audio-time or (real time) the
+arrival test says so, so a commit decided inside the pause but delivered after
+the resume still cuts the turn. The headline false cut-off stays the
+arrival-based test for real-time runs (audio-time for sim/fast) per the brief. Rate over trials with a Wilson CI; between_thought pauses may split
 freely. The designed-pause false cut-off above only sees the inserted pause;
 this one also catches commits at a clip's own internal pauses.
 """
@@ -105,11 +113,11 @@ def trial_outcome(label: dict, commits: list[dict], speed: float = 1.0, wall: bo
             "first_cut_ms": min(((c["point"] - end_i) * 1000 / WIRE_RATE for c in commits
                                  if end_i < c["point"] <= start_next), default=None),
         })
-    final = next((c for c in commits if c["point"] >= final_end), None)
-    intra = sum(1 for c in commits for s in segments if s["speech_start"] <= c["point"] < s["speech_end"])
+    final = next((c for c in commits if c["point"] > final_end), None)
+    intra = sum(1 for c in commits for s in segments if s["speech_start"] < c["point"] <= s["speech_end"])
     # Each segment is one user turn (or one part of one): a commit inside its voiced
     # span or in a midthought pause ends the turn early.
-    turn_cutoff = intra > 0 or any(p["cut"] for p in pauses if p["kind"] == "midthought")
+    turn_cutoff = intra > 0 or any(p["cut_audio"] or bool(p["cut_arrival"]) for p in pauses if p["kind"] == "midthought")
     spurious = sum(1 for c in commits if c["point"] < segments[0]["speech_start"])
     outcome = {
         "trial_id": label["trial_id"],

@@ -103,6 +103,18 @@ class OutcomeTests(unittest.TestCase):
         late = [{"point": 20000, "t": 29001 / 24000}, {"point": 52000, "t": 3.0}]
         self.assertFalse(trial_outcome(self.label, late, wall=True)["pauses"][0]["cut_arrival"])
 
+    def test_late_arriving_pause_commit_still_cuts_the_turn(self) -> None:
+        # Decided inside the pause (audio time) but delivered after seg2 resumed.
+        commits = [{"point": 20000, "t": 1.5}, {"point": 52000, "t": 3.0}]
+        outcome = trial_outcome(self.label, commits, wall=True)
+        self.assertFalse(outcome["pauses"][0]["cut_arrival"])
+        self.assertTrue(outcome["turn_cutoff"])
+
+    def test_commit_before_hearing_the_last_voiced_sample_is_not_final(self) -> None:
+        outcome = trial_outcome(self.label, [{"point": 40000, "t": math.nan}])
+        self.assertTrue(outcome["censored"])
+        self.assertEqual(outcome["intra_segment_commits"], 1)
+
     def test_missing_final_commit_is_censored_infinite_latency(self) -> None:
         outcome = trial_outcome(self.label, [{"point": 20000, "t": 1.0}], wall=True)
         self.assertTrue(outcome["censored"])

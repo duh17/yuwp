@@ -55,6 +55,7 @@ from .turn_common import (
     WIRE_RATE,
     SileroFrames,
     frame_rms_db,
+    is_loopback,
     pink_noise,
     read_wav,
     resample,
@@ -157,6 +158,8 @@ def refine(levels: np.ndarray, threshold: float, sample: int, after: bool) -> in
 
 
 def align(align_bin: Path, aligner: Path, audio16: np.ndarray, text: str) -> list[tuple[float, float, str]]:
+    # align-test only takes the transcript on argv; the process is local, short-lived,
+    # and visible only on this single-user Mac. Its stdout is parsed here, never logged.
     with tempfile.TemporaryDirectory() as tmp:
         wav = Path(tmp) / "rec.wav"
         write_wav(wav, audio16, VAD_RATE)
@@ -351,6 +354,11 @@ def check_asr(root: Path, url: str, limit: int, seed: int) -> None:
     """Second labeling rule on a sample of pauses; writes confusion counts only."""
     import requests
     import soundfile as sf
+
+    if not is_loopback(url):
+        raise SystemExit("Personal recordings stay on this Mac: --check-asr must be a loopback URL")
+    if ":7936" in url:
+        raise SystemExit("refusing to load the live Yuwp ASR server on :7936; use a scratch port")
 
     base = personal_root(root)
     labels = [json.loads(p.read_text()) for p in sorted((base / "trials").glob("personal-*.json"))]
