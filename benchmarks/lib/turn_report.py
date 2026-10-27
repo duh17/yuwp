@@ -232,14 +232,72 @@ def sim_agreement(runs: list[dict]) -> list[str]:
         path = run["dir"] / "sim-agreement.json"
         if path.exists():
             a = json.loads(path.read_text())
-            rows.append(f"| {run['meta']['set']} | {run['meta']['turn_label']} x{run['meta']['speed']:g} | {a['trials']} | "
-                        f"{a['exact_commit_lists']} | {a['same_commit_count']} | {a['pause_decisions_agree']} | "
-                        f"{a['final_commit_exact']}/{a['finals_compared']} | {a['final_commit_within_1_frame']}/{a['finals_compared']} |")
+            frames = a.get("final_delta_frames")
+            spread = ", ".join(f"{k}: {v}" for k, v in frames.items()) if frames else "–"
+            mean = a.get("final_delta_mean_ms")
+            rows.append(f"| {run['meta']['set']} | {run['meta']['turn_label']} x{run['meta']['speed']:g} | "
+                        f"{run['meta'].get('server_build') or '–'} | `{a.get('policy', '–')}` | {a['trials']} | "
+                        f"{a['exact_commit_lists']} | {a['pause_decisions_agree']} | "
+                        f"{a['final_commit_exact']}/{a['finals_compared']} | {a['final_commit_within_1_frame']}/{a['finals_compared']} | "
+                        f"{spread} | {'–' if mean is None else f'{mean:+.0f}'} |")
     if not rows:
         return []
-    return ["## Simulator vs server (server_vad commit points)", "",
-            "| set | run | trials | identical commit lists | same commit count | pause cut decisions agree | final commit exact | final within 1 frame (36 ms) |",
-            "|---|---|---:|---:|---:|---:|---|---|", *rows, ""]
+    return ["## Simulator vs server (commit points)", "",
+            "Final-commit offset = sim minus server in 36 ms Silero frames (positive: sim commits later).", "",
+            "| set | run | server build | sim policy | trials | identical commit lists | pause cut decisions agree | "
+            "final commit exact | final within 1 frame | final offset frames: count | mean offset ms |",
+            "|---|---|---|---|---:|---:|---:|---|---|---|---:|", *rows, ""]
+
+
+DECISION_CONFIGS = ("semantic_vad-high", "semantic_vad-medium", "semantic_vad-low",
+                    "server_vad-500", "server_vad-1000", "server_vad-2000")
+SIM_EQUIVALENT = {"semantic_vad-high": "map-high-g216-y0.5-r504-wnow",
+                  "semantic_vad-medium": "map-medium-g1008-y0.5-r144-wnow",
+                  "semantic_vad-low": "map-low-g1008-y0.5-rnone-wnow"}
+
+
+def decision_tables(runs: list[dict], sweeps: dict[str, dict]) -> list[str]:
+    """The headline decision tables: latest real-time run per config on headline and
+    personal_headline, plus the simulated held-out personal_test rows for the same configs."""
+    lines = ["## Decision tables", ""]
+    header = ("| config | build | false cut-off at thinking pauses (95% CI) | turn cut-off (95% CI) | "
+              "endpoint latency p50 / p95 ms | > 2 s | ASR commit→completed p50 / p95 ms | load start→end |")
+    for set_name in ("headline", "personal_headline"):
+        latest = {}
+        for run in runs:
+            meta = run["meta"]
+            if meta["set"] == set_name and meta["speed"] == 1.0 and meta["turn_label"] in DECISION_CONFIGS:
+                if meta["turn_label"] not in latest or meta["run_id"] > latest[meta["turn_label"]]["meta"]["run_id"]:
+                    latest[meta["turn_label"]] = run
+        if not latest:
+            continue
+        lines += [f"### Real time, `{set_name}`", "", header, "|---|---|---|---|---|---:|---|---|"]
+        for config in DECISION_CONFIGS:
+            run = latest.get(config)
+            if not run:
+                continue
+            lat, asr, meta = run["latency"]["overall"], run.get("asr_latency", {}), run["meta"]
+            load = (f"{meta['loadavg_start'][0]:.1f}→{meta['loadavg_end'][0]:.1f}"
+                    if meta.get("loadavg_start") and meta.get("loadavg_end") else "–")
+            lines.append(f"| {config} | {meta.get('server_build') or 'master eafdf6e'} | {pct(run['false_cutoff']['overall'])} | "
+                         f"{pct(run['turn_cutoff']['overall'])} | {ms(lat['p50'])} / {ms(lat['p95'])} | "
+                         f"{lat['frac_gt_2s'] * 100:.1f}% | {ms(asr.get('p50'))} / {ms(asr.get('p95'))} | {load} |")
+        lines.append("")
+    if "personal_test" in sweeps:
+        policies = sweeps["personal_test"]["policies"]
+        lines += ["### Simulated, held-out `personal_test` (the decision set; audio-time, no processing latency)", "",
+                  "| config | sim policy | false cut-off at thinking pauses (95% CI) | turn cut-off (95% CI) | "
+                  "endpoint latency mean / p50 / p95 ms | > 2 s |", "|---|---|---|---|---|---:|"]
+        for config in DECISION_CONFIGS:
+            name = SIM_EQUIVALENT.get(config, config)
+            p = policies.get(name)
+            if not p:
+                continue
+            lat = p["latency"]["overall"]
+            lines.append(f"| {config} | `{name}` | {pct(p['false_cutoff']['overall'])} | {pct(p['turn_cutoff']['overall'])} | "
+                         f"{ms(lat['mean_finite'])} / {ms(lat['p50'])} / {ms(lat['p95'])} | {lat['frac_gt_2s'] * 100:.1f}% |")
+        lines.append("")
+    return lines
 
 
 # ----------------------------------------------------------------------------
@@ -404,6 +462,7 @@ def main() -> int:
     sweeps = {name: sweep for name in ("headline", "full", "personal_headline", "personal_tune", "personal_test")
               if (sweep := load_sweep(root, name))}
     lines = ["# Turn-detection eval tables", ""]
+    lines += decision_tables(runs, sweeps)
     lines += composition(root)
     lines += baseline_table(runs)
     lines += speed_agreement(runs)

@@ -50,6 +50,7 @@ import math
 import os
 import sys
 import time
+from collections import Counter
 from multiprocessing import Pool
 from pathlib import Path
 
@@ -360,7 +361,10 @@ def agree(root: Path, run_dir: Path, policy_name_override: str | None = None) ->
         })
     n = len(rows)
     all_deltas = [abs(d) for r in rows for d in r["deltas_ms"]]
-    finals = [abs(r["final_delta_ms"]) for r in rows if r["final_delta_ms"] is not None]
+    signed = [r["final_delta_ms"] for r in rows if r["final_delta_ms"] is not None]
+    finals = [abs(d) for d in signed]
+    # Final-commit offset in Silero frames (sim - server; positive = sim commits later).
+    frames = Counter(int(round(d / 36)) for d in signed)
     return {
         "run": meta["run_id"],
         "policy": policy_name(policy),
@@ -371,6 +375,9 @@ def agree(root: Path, run_dir: Path, policy_name_override: str | None = None) ->
         "final_commit_within_1_frame": sum(1 for f in finals if f <= 36.5),
         "final_commit_exact": sum(1 for f in finals if f < 0.5),
         "finals_compared": len(finals),
+        "final_delta_frames": {str(k): v for k, v in sorted(frames.items())},
+        "final_delta_mean_ms": sum(signed) / len(signed) if signed else None,
+        "final_delta_abs_p90_ms": sorted(finals)[int(0.9 * (len(finals) - 1))] if finals else None,
         "max_abs_delta_ms": max(all_deltas, default=0.0),
         "mismatches": [r for r in rows if not r["exact"]][:40],
     }
