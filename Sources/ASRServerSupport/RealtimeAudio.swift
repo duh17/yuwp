@@ -239,10 +239,10 @@ struct RealtimeTurnDetector: Equatable {
             guard let required = requiredSilence else { return .wait }
             if Double(silence) >= required { return .end }
             guard let completion else { return .wait }
-            return .incomplete(
-                probability: completion,
-                remainingSilenceSamples: Int((required - Double(silence)).rounded(.up))
-            )
+            // The turn commits on the first frame reaching `required`; silence sits on the frame grid.
+            let frame = Double(Self.frameSamples)
+            let commitSilence = Int((required / frame).rounded(.up)) * Self.frameSamples
+            return .incomplete(probability: completion, remainingSilenceSamples: commitSilence - silence)
         }
     }
 

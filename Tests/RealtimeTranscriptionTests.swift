@@ -270,7 +270,7 @@ struct RealtimeSessionConfigTests {
         ).get()
         #expect(!cleared.emitsTurnDetectionEvents)
         #expect(cleared.sessionJSON(id: "s")["include"] is NSNull)
-        #expect(try apply(["include": []]).get().sessionJSON(id: "s")["include"] as? [String] == [])
+        #expect(try apply(["include": []]).get().sessionJSON(id: "s")["include"] is NSNull)
     }
 
     @Test func openAILogprobsIncludeIsAcceptedNotEchoedAndTheRestApplies() throws {
@@ -286,7 +286,7 @@ struct RealtimeSessionConfigTests {
         #expect(config.sessionJSON(id: "s")["include"] as? [String] == [RealtimeSessionConfig.turnDetectionEventsInclude])
 
         let logprobsOnly = try apply(["include": ["item.input_audio_transcription.logprobs"]]).get()
-        #expect(logprobsOnly.sessionJSON(id: "s")["include"] as? [String] == [])
+        #expect(logprobsOnly.sessionJSON(id: "s")["include"] is NSNull)
         #expect(!logprobsOnly.emitsTurnDetectionEvents)
     }
 
@@ -511,10 +511,10 @@ struct SemanticTurnDetectorTests {
         let result = run(Self.policy, frames: frames, scores: [0, nil, 0.4375])
         #expect(result.events == [
             .speechStarted,
-            // 32000 − 216·16
-            .turnPending(probability: 0, remainingSilenceSamples: 28_544),
-            // The 720 ms score failed: no pending. 24864 − 1224·16
-            .turnPending(probability: 0.4375, remainingSilenceSamples: 5_280),
+            // Required 32000 samples commits on frame 56 (32256): 32256 − 216·16
+            .turnPending(probability: 0, remainingSilenceSamples: 28_800),
+            // The 720 ms score failed: no pending. Required 24864 commits on frame 44 (25344): 25344 − 1224·16
+            .turnPending(probability: 0.4375, remainingSilenceSamples: 5_760),
             .turnResumed,
         ])
     }
@@ -854,7 +854,7 @@ struct RealtimeSemanticVADSessionTests {
         let pendings = log.every("input_audio_buffer.turn_pending")
         // The gate score and both re-scores before the commit (216, 720, 1224 ms of silence).
         #expect(pendings.compactMap { $0["audio_end_ms"] as? Int } == [900 + 216, 900 + 720, 900 + 1_224])
-        #expect(pendings.compactMap { $0["max_wait_ms"] as? Int } == [1_554 - 216, 1_554 - 720, 1_554 - 1_224])
+        #expect(pendings.compactMap { $0["max_wait_ms"] as? Int } == [1_584 - 216, 1_584 - 720, 1_584 - 1_224])
         #expect(pendings.allSatisfy { $0["item_id"] as? String == itemID })
         #expect(pendings.allSatisfy { $0["probability"] as? Double == 0.438 })
         #expect(log.types.filter { $0.hasPrefix("input_audio_buffer.") }.suffix(2)

@@ -402,7 +402,7 @@ extension RealtimeSessionConfig {
             "id": id,
             "object": "realtime.session",
             "audio": ["input": input],
-            "include": include.map { $0 as Any } ?? NSNull(),
+            "include": include.flatMap { $0.isEmpty ? nil : $0 as Any } ?? NSNull(),
         ]
     }
 }

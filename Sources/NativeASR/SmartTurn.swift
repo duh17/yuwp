@@ -107,7 +107,10 @@ public final class SmartTurn: @unchecked Sendable {
         guard let logit = result.featureValue(for: "logit")?.multiArrayValue, logit.count == 1 else {
             throw SmartTurnError.inferenceError
         }
-        return logit[0].floatValue
+        let value = logit[0].floatValue
+        // The fp16 model can overflow; a non-finite logit is a failed score, never a probability.
+        guard value.isFinite else { throw SmartTurnError.inferenceError }
+        return value
     }
 
     /// Whisper log-mel features (80 × 800, row-major) for `samples`, as fed to the model.
