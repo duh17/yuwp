@@ -30,9 +30,10 @@ Scored window (`window`), first-class axis:
 A trimmed window stops growing once now >= edge + k, so re-scoring it returns the
 same P; trimmed policies score once (r = none).
 
-`port-*` policies are the semvad-port table as integrated (bb16e7f,
-SemanticTurnPolicy.forEagerness): gate 200 ms, P > 0.5, re-score every 500 ms,
-max 2/4/8 s, window = now.
+`port-*` policies reproduce the first semvad-port table (bb16e7f, superseded):
+gate 200 ms, P > 0.5, re-score every 500 ms, max 2/4/8 s, window = now. The
+shipped table (46ea54b) is the wait-map in SHIPPED_POLICY, which `agree` uses
+by default for semantic_vad runs.
 
 Subcommands
   sweep   run server_vad baselines + the policy grid over a set; writes
@@ -76,6 +77,12 @@ from .turn_metrics import aggregate, server_commits, trial_outcome
 THRESHOLD = 0.5
 PREFIX_MS = 300
 EAGERNESS_T = {"high": 2000, "medium": 4000, "low": 8000}  # OpenAI semantic_vad max timeouts
+# The shipped semantic_vad table (SemanticTurnPolicy.forEagerness since semvad-port 46ea54b).
+SHIPPED_POLICY = {
+    "high": "map-high-g216-y0.5-r504-wnow",
+    "medium": "map-medium-g1008-y0.5-r144-wnow",
+    "low": "map-low-g1008-y0.5-rnone-wnow",
+}
 
 SERVER_VAD_MS = (300, 500, 700, 1000, 1500, 2000, 3000)
 # Gates and re-score periods are whole multiples of two Silero frames (72 ms), so
@@ -305,7 +312,7 @@ def run_sweep(root: Path, set_name: str, policies: list[dict], workers: int, wit
 
 def agree(root: Path, run_dir: Path, policy_name_override: str | None = None) -> dict:
     """Sim vs server commit points. semantic_vad runs are compared with `--policy`
-    (a policy name from policy_grid, default the port table for that eagerness)."""
+    (a policy name from policy_grid, default the shipped wait-map for that eagerness)."""
     meta = json.loads((run_dir / "run.json").read_text())
     turn = meta["turn"] or {}
     smart = None
@@ -314,7 +321,7 @@ def agree(root: Path, run_dir: Path, policy_name_override: str | None = None) ->
         policy = {"kind": "server_vad", "silence_ms": silence}
     elif turn.get("type") == "semantic_vad":
         eagerness = {"auto": "medium"}.get(turn.get("eagerness", "auto"), turn.get("eagerness", "medium"))
-        wanted = policy_name_override or f"port-{eagerness}-g200-t0.5-r500-wnow"
+        wanted = policy_name_override or SHIPPED_POLICY[eagerness]
         policy = next(p for p in policy_grid() if policy_name(p) == wanted)
         smart = SmartTurn(smart_turn_path(root))
     else:
@@ -381,7 +388,7 @@ def main() -> int:
     agree_p = sub.add_parser("agree")
     agree_p.add_argument("runs", nargs="+", type=Path, help="replay run dirs (server_vad or semantic_vad)")
     agree_p.add_argument("--eval-root")
-    agree_p.add_argument("--policy", help="sim policy name for semantic_vad runs (default: port-<eagerness> table)")
+    agree_p.add_argument("--policy", help="sim policy name for semantic_vad runs (default: the shipped wait-map per eagerness)")
     args = parser.parse_args()
     root = eval_root(args.eval_root)
     if args.command == "sweep":

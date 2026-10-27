@@ -242,6 +242,7 @@ async def replay(args: argparse.Namespace) -> int:
             "url": url, "server_info": info, "git": git_rev(), "host": platform.node(),
             "started": datetime.now(UTC).isoformat(), "trials": len(trial_ids),
             "loadavg_start": os.getloadavg(),
+            "server_build": args.server_build,
         }
         write_json(run_dir / "run.json", meta)
         print(f"[{run_id}] {len(trial_ids)} trials ({len(done)} already done) turn={json.dumps(turn)} speed={args.speed}")
@@ -288,6 +289,7 @@ def main() -> int:
     parser.add_argument("--filter", action="append", help="substring filter on trial ids (repeatable)")
     parser.add_argument("--limit", type=int)
     parser.add_argument("--gap", type=float, default=0.2, help="seconds idle between trials")
+    parser.add_argument("--server-build", help="recorded in run.json: what the server was built from (e.g. a git SHA)")
     args = parser.parse_args()
     if ":7936" in args.url:
         parser.error("refusing to load the live Yuwp ASR server on :7936; use a scratch port")
