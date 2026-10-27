@@ -67,6 +67,27 @@ private final class AmplitudeScorer: RealtimeVoiceActivityScoring {
     }
 }
 
+/// Scripted Smart Turn: returns `probabilities` in order (the last one repeats);
+/// `nil` entries throw. Records the audio of every call.
+private final class FakeTurnScorer: RealtimeTurnCompletionScoring, @unchecked Sendable {
+    struct Failure: Error {}
+    private let lock = NSLock()
+    private var probabilities: [Float?]
+    private(set) var calls: [[Float]] = []
+
+    init(_ probabilities: [Float?]) {
+        self.probabilities = probabilities
+    }
+
+    func completionProbability(_ samples: [Float]) throws -> Float {
+        lock.lock(); defer { lock.unlock() }
+        calls.append(samples)
+        let next = probabilities.count > 1 ? probabilities.removeFirst() : probabilities.first ?? nil
+        guard let next else { throw Failure() }
+        return next
+    }
+}
+
 private final class EventLog: @unchecked Sendable {
     private let lock = NSLock()
     private var events: [[String: Any]] = []
@@ -89,12 +110,14 @@ private final class EventLog: @unchecked Sendable {
 
 private func makeSession(
     backend: FakeRealtimeBackend,
-    vad: Bool = true
+    vad: Bool = true,
+    turnScorer: FakeTurnScorer? = FakeTurnScorer([0.9])
 ) -> (RealtimeTranscriptionSession, EventLog) {
     let log = EventLog()
     let session = RealtimeTranscriptionSession(
         backend: backend,
         scorer: vad ? AmplitudeScorer() : nil,
+        turnScorer: turnScorer,
         send: { log.append($0) }
     )
     session.start()
@@ -118,30 +141,36 @@ private func append(ms: Int, loud: Bool) -> String {
     return json(["type": "input_audio_buffer.append", "audio": data.base64EncodedString()])
 }
 
-private func sessionUpdate(turnDetection: Any, prompt: String? = nil) -> String {
+private func sessionUpdate(turnDetection: Any, prompt: String? = nil, include: Any? = nil) -> String {
     var transcription: [String: Any] = ["model": "local"]
     if let prompt { transcription["prompt"] = prompt }
-    return json([
-        "type": "session.update",
-        "session": [
-            "type": "transcription",
-            "audio": ["input": [
-                "format": ["type": "audio/pcm", "rate": 16_000],
-                "transcription": transcription,
-                "turn_detection": turnDetection,
-            ]],
-        ],
-    ])
+    var session: [String: Any] = [
+        "type": "transcription",
+        "audio": ["input": [
+            "format": ["type": "audio/pcm", "rate": 16_000],
+            "transcription": transcription,
+            "turn_detection": turnDetection,
+        ]],
+    ]
+    if let include { session["include"] = include }
+    return json(["type": "session.update", "session": session])
 }
 
 // MARK: - Session config
 
 @Suite("Realtime session config")
 struct RealtimeSessionConfigTests {
-    private func apply(_ session: [String: Any], vad: Bool = true) -> Result<RealtimeSessionConfig, RealtimeEventError> {
+    private func apply(
+        _ session: [String: Any], vad: Bool = true, semantic: Bool = true
+    ) -> Result<RealtimeSessionConfig, RealtimeEventError> {
         RealtimeSessionConfigParser.applying(
-            update: ["type": "session.update", "session": session], to: RealtimeSessionConfig(), vadAvailable: vad
+            update: ["type": "session.update", "session": session], to: RealtimeSessionConfig(),
+            vadAvailable: vad, semanticVADAvailable: semantic
         )
+    }
+
+    private func turnDetection(_ detection: [String: Any]) -> [String: Any] {
+        ["audio": ["input": ["turn_detection": detection]]]
     }
 
     @Test func acceptsOppisTranscriptionSessionUpdate() throws {
@@ -161,22 +190,97 @@ struct RealtimeSessionConfigTests {
     }
 
     @Test func rejectsWithoutApplyingAnything() {
-        let cases: [([String: Any], String, Bool)] = [
-            (["type": "realtime"], "unsupported_session_type", true),
-            (["audio": ["input": ["format": ["type": "audio/pcmu"]]]], "unsupported_audio_format", true),
-            (["audio": ["input": ["format": ["type": "audio/pcm", "rate": 44_100]]]], "unsupported_audio_format", true),
-            (["audio": ["input": ["transcription": ["prompt": "a\u{0}b"]]]], "invalid_prompt", true),
-            (["audio": ["input": ["turn_detection": ["type": "server_vad", "threshold": 2]]]], "invalid_value", true),
-            (["audio": ["input": ["turn_detection": ["type": "server_vad", "silence_duration_ms": true]]]], "invalid_value", true),
-            (["audio": ["input": ["turn_detection": ["type": "server_vad"]]]], "turn_detection_unavailable", false),
+        let param = "session.audio.input.turn_detection"
+        let cases: [([String: Any], String, String?, Bool, Bool)] = [
+            (["type": "realtime"], "unsupported_session_type", "session.type", true, true),
+            (["audio": ["input": ["format": ["type": "audio/pcmu"]]]], "unsupported_audio_format", nil, true, true),
+            (["audio": ["input": ["format": ["type": "audio/pcm", "rate": 44_100]]]], "unsupported_audio_format", nil, true, true),
+            (["audio": ["input": ["transcription": ["prompt": "a\u{0}b"]]]], "invalid_prompt", nil, true, true),
+            (turnDetection(["type": "server_vad", "threshold": 2]), "invalid_value", param + ".threshold", true, true),
+            (turnDetection(["type": "server_vad", "silence_duration_ms": true]), "invalid_value", nil, true, true),
+            (turnDetection(["type": "server_vad"]), "turn_detection_unavailable", param, false, true),
+            (turnDetection(["type": "vad"]), "invalid_value", param + ".type", true, true),
+            (turnDetection(["eagerness": "high"]), "invalid_value", param + ".type", true, true),
+            (turnDetection(["type": "semantic_vad", "eagerness": "eager"]), "invalid_value", param + ".eagerness", true, true),
+            (turnDetection(["type": "semantic_vad", "eagerness": "HIGH"]), "invalid_value", param + ".eagerness", true, true),
+            (turnDetection(["type": "semantic_vad", "eagerness": 2]), "invalid_value", param + ".eagerness", true, true),
+            (turnDetection(["type": "semantic_vad", "eagerness": NSNull()]), "invalid_value", param + ".eagerness", true, true),
+            // semantic_vad needs Smart Turn, and Silero under it.
+            (turnDetection(["type": "semantic_vad"]), "turn_detection_unavailable", param, true, false),
+            (turnDetection(["type": "semantic_vad"]), "turn_detection_unavailable", param, false, false),
+            (["include": "yuwp.turn_detection.events"], "invalid_type", "session.include", true, true),
+            (["include": [1]], "invalid_type", "session.include", true, true),
+            (["include": ["item.input_audio_transcription.logprobs"]], "invalid_value", "session.include", true, true),
         ]
-        for (session, code, vad) in cases {
-            guard case .failure(let error) = apply(session, vad: vad) else {
+        for (session, code, expectedParam, vad, semantic) in cases {
+            guard case .failure(let error) = apply(session, vad: vad, semantic: semantic) else {
                 Issue.record("expected \(code) for \(session)")
                 continue
             }
             #expect(error.code == code)
+            if let expectedParam { #expect(error.param == expectedParam, "\(session)") }
         }
+
+        // Nothing applies on error: the format change in the same update is dropped too.
+        let current = RealtimeSessionConfig()
+        let result = RealtimeSessionConfigParser.applying(
+            update: ["session": ["audio": ["input": [
+                "format": ["type": "audio/pcm", "rate": 16_000],
+                "turn_detection": ["type": "semantic_vad", "eagerness": "fast"],
+            ]]]],
+            to: current, vadAvailable: true, semanticVADAvailable: true
+        )
+        guard case .failure = result else {
+            Issue.record("invalid eagerness must fail the whole update")
+            return
+        }
+    }
+
+    @Test func semanticVADParsesEachEagernessAndDefaultsToAuto() throws {
+        for eagerness in SemanticVADEagerness.allCases {
+            let config = try apply(turnDetection(["type": "semantic_vad", "eagerness": eagerness.rawValue])).get()
+            #expect(config.turnDetection?.kind == .semanticVAD(eagerness: eagerness))
+            #expect(config.turnDetection?.json as? [String: String]
+                == ["type": "semantic_vad", "eagerness": eagerness.rawValue])
+        }
+        let defaulted = try apply(turnDetection(["type": "semantic_vad"])).get()
+        #expect(defaulted.turnDetection?.kind == .semanticVAD(eagerness: .auto))
+        #expect(SemanticTurnPolicy.forEagerness(.auto) == SemanticTurnPolicy.forEagerness(.medium))
+    }
+
+    @Test func semanticVADIgnoresServerVADFields() throws {
+        let config = try apply(turnDetection([
+            "type": "semantic_vad", "eagerness": "high",
+            "threshold": 0.9, "prefix_padding_ms": 1_000, "silence_duration_ms": 99_999,
+        ])).get()
+        #expect(config.turnDetection == .init(kind: .semanticVAD(eagerness: .high)))
+        #expect(config.turnDetection?.threshold == 0.5)
+        #expect(config.turnDetection?.prefixPaddingMs == 300)
+    }
+
+    @Test func includeIsValidatedAndEchoed() throws {
+        let events = RealtimeSessionConfig.turnDetectionEventsInclude
+        let config = try apply(["include": [events, events]]).get()
+        #expect(config.include == [events])
+        #expect(config.emitsTurnDetectionEvents)
+        #expect(config.sessionJSON(id: "s")["include"] as? [String] == [events])
+
+        let cleared = try RealtimeSessionConfigParser.applying(
+            update: ["session": ["include": NSNull()]], to: config, vadAvailable: true, semanticVADAvailable: true
+        ).get()
+        #expect(!cleared.emitsTurnDetectionEvents)
+        #expect(cleared.sessionJSON(id: "s")["include"] is NSNull)
+        #expect(try apply(["include": []]).get().sessionJSON(id: "s")["include"] as? [String] == [])
+    }
+
+    @Test func serverVADEchoKeepsItsFields() throws {
+        let config = try apply(turnDetection(["type": "server_vad", "eagerness": "high", "silence_duration_ms": 2_000])).get()
+        let echo = config.turnDetection?.json
+        #expect(echo?["type"] as? String == "server_vad")
+        #expect(echo?["threshold"] as? Double == 0.5)
+        #expect(echo?["prefix_padding_ms"] as? Int == 300)
+        #expect(echo?["silence_duration_ms"] as? Int == 2_000)
+        #expect(echo?["eagerness"] == nil)
     }
 
     @Test func promptBoundsAndBlankPrompt() throws {
@@ -240,6 +344,148 @@ struct RealtimeAudioTests {
         // Output sample n sits at input time 1.5 n: compare against the ideal 16 kHz tone.
         let error = steady.indices.map { abs(whole[$0] - Float(sin(2 * Double.pi * 1_000 * Double($0) / 16_000)) * 0.5) }
         #expect((error.max() ?? 1) < 0.01)
+    }
+}
+
+// MARK: - Semantic turn decisions
+
+@Suite("Semantic turn detector")
+struct SemanticTurnDetectorTests {
+    private static let frame = RealtimeTurnDetector.frameSamples
+    private static let policy = SemanticTurnPolicy(
+        gateMs: 200, completeThreshold: 0.5, rescoreIntervalMs: 500, maxSilenceMs: 2_000
+    )
+
+    private struct Run {
+        /// Trailing silence (ms) when the turn ended; nil if it never did.
+        var stopSilenceMs: Int?
+        /// Trailing silence (ms) at each Smart Turn call.
+        var scoredAtMs: [Int] = []
+        var stops = 0
+    }
+
+    /// Feeds Silero frame probabilities; `scores` answer Smart Turn calls in order
+    /// (the last repeats). Silence is counted from the latest speech-like frame.
+    private func run(
+        _ policy: SemanticTurnPolicy,
+        frames: [Float],
+        scores: [Float?]
+    ) -> Run {
+        var detector = RealtimeTurnDetector(threshold: 0.5, semantic: policy)
+        var result = Run()
+        var remaining = scores
+        var end = 0
+        for probability in frames {
+            end += Self.frame
+            let event = detector.ingest(probability: probability, frameEnd: end) { silence in
+                result.scoredAtMs.append(silence / 16)
+                return remaining.count > 1 ? remaining.removeFirst() : remaining.first ?? nil
+            }
+            if event == .speechStopped {
+                result.stops += 1
+                result.stopSilenceMs = silenceMs(frames: frames, endingAt: end)
+            }
+        }
+        return result
+    }
+
+    /// Trailing silence at sample `end`: frames since the last one scoring ≥ 0.35.
+    private func silenceMs(frames: [Float], endingAt end: Int) -> Int {
+        let index = end / Self.frame - 1
+        var quiet = 0
+        var cursor = index
+        while cursor >= 0, frames[cursor] < 0.35 {
+            quiet += 1
+            cursor -= 1
+        }
+        return quiet * Self.frame / 16
+    }
+
+    private func speech(_ count: Int) -> [Float] { Array(repeating: 0.9, count: count) }
+    private func silence(ms: Int) -> [Float] { Array(repeating: 0.02, count: ms * 16 / Self.frame + 1) }
+    /// First 36 ms frame boundary at or past `ms` of silence.
+    private func onGrid(_ ms: Int) -> Int { (ms * 16 + Self.frame - 1) / Self.frame * Self.frame / 16 }
+
+    @Test func completeTurnEndsAtTheGateForEveryEagerness() {
+        for eagerness in SemanticVADEagerness.allCases {
+            let policy = SemanticTurnPolicy.forEagerness(eagerness)
+            let result = run(policy, frames: speech(10) + silence(ms: policy.maxSilenceMs + 500), scores: [0.9])
+            #expect(result.scoredAtMs == [onGrid(policy.gateMs)], "\(eagerness)")
+            #expect(result.stopSilenceMs == onGrid(policy.gateMs), "\(eagerness)")
+            #expect(result.stops == 1)
+        }
+    }
+
+    @Test func incompleteTurnWaitsForTheEagernessMaximum() {
+        for eagerness in SemanticVADEagerness.allCases {
+            let policy = SemanticTurnPolicy.forEagerness(eagerness)
+            let result = run(policy, frames: speech(10) + silence(ms: policy.maxSilenceMs + 500), scores: [0.1])
+            #expect(result.stopSilenceMs == onGrid(policy.maxSilenceMs), "\(eagerness)")
+            #expect(result.stops == 1)
+            // Every score happened before the maximum, on the gate + k·interval schedule.
+            #expect(result.scoredAtMs.first == onGrid(policy.gateMs))
+            #expect(result.scoredAtMs.allSatisfy { $0 < policy.maxSilenceMs })
+        }
+        // OpenAI's eagerness contract: low waits longest, auto is medium.
+        let max = { SemanticTurnPolicy.forEagerness($0).maxSilenceMs }
+        #expect(max(.low) > max(.medium) && max(.medium) > max(.high))
+        #expect(max(.auto) == max(.medium))
+    }
+
+    @Test func rescoringDuringContinuedSilenceCanEndTheTurnLater() {
+        let result = run(Self.policy, frames: speech(10) + silence(ms: 3_000), scores: [0.2, 0.3, 0.8])
+        #expect(result.scoredAtMs == [onGrid(200), onGrid(700), onGrid(1_200)])
+        #expect(result.stopSilenceMs == onGrid(1_200))
+    }
+
+    @Test func withoutRescoringOneScorePerPauseThenTheMaximum() {
+        var policy = Self.policy
+        policy.rescoreIntervalMs = nil
+        let result = run(policy, frames: speech(10) + silence(ms: 3_000), scores: [0.2, 0.9])
+        #expect(result.scoredAtMs == [onGrid(200)])
+        #expect(result.stopSilenceMs == onGrid(2_000))
+    }
+
+    @Test func completionMustExceedTheThreshold() {
+        let result = run(Self.policy, frames: speech(10) + silence(ms: 3_000), scores: [0.5])
+        #expect(result.stopSilenceMs == onGrid(2_000))
+    }
+
+    @Test func failedScoringCountsAsIncomplete() {
+        let result = run(Self.policy, frames: speech(10) + silence(ms: 3_000), scores: [nil])
+        #expect(result.scoredAtMs == [onGrid(200), onGrid(700), onGrid(1_200), onGrid(1_700)])
+        #expect(result.stopSilenceMs == onGrid(2_000))
+    }
+
+    @Test func resumedSpeechCancelsThePendingDecisionAndTheNextPauseScoresAgain() {
+        // Incomplete at 200 ms, then speech (one keep-alive frame between the
+        // release and start thresholds), then a pause the model calls complete.
+        let frames = speech(10) + silence(ms: 600) + [0.4] + speech(5) + silence(ms: 3_000)
+        let result = run(Self.policy, frames: frames, scores: [0.1, 0.9])
+        // 200 ms in the first pause; then 700 ms is never reached; then 200 ms again.
+        #expect(result.scoredAtMs == [onGrid(200), onGrid(200)])
+        #expect(result.stopSilenceMs == onGrid(200))
+        #expect(result.stops == 1)
+    }
+
+    @Test func incompleteScoresReportPendingAndResumedSpeechReportsOnce() {
+        var detector = RealtimeTurnDetector(threshold: 0.5, semantic: Self.policy)
+        var scores: [Float?] = [0.2, nil, 0.3]
+        var end = 0
+        var events: [RealtimeTurnDetector.Event] = []
+        for probability in speech(5) + silence(ms: 1_300) + speech(3) + silence(ms: 100) {
+            end += Self.frame
+            let event = detector.ingest(probability: probability, frameEnd: end) { _ in scores.removeFirst() }
+            if let event { events.append(event) }
+        }
+        let maxSilence = 2_000 * 16
+        #expect(events == [
+            .speechStarted,
+            .turnPending(probability: 0.2, remainingSilenceSamples: maxSilence - onGrid(200) * 16),
+            // The 700 ms score failed: no pending, still waiting.
+            .turnPending(probability: 0.3, remainingSilenceSamples: maxSilence - onGrid(1_200) * 16),
+            .turnResumed,
+        ])
     }
 }
 
@@ -448,5 +694,191 @@ struct RealtimeTranscriptionSessionTests {
         session.handle(text: append(ms: 100, loud: true))
         session.handle(text: sessionUpdate(turnDetection: ["type": "server_vad"]))
         #expect((log.first("error")?["error"] as? [String: Any])?["code"] as? String == "session_busy")
+    }
+}
+
+// MARK: - Semantic VAD sessions
+
+@Suite("Realtime semantic VAD session")
+struct RealtimeSemanticVADSessionTests {
+    private static let frameMs = RealtimeTurnDetector.frameSamples / 16
+
+    /// First 36 ms frame boundary at or past `ms`.
+    private func onGrid(_ ms: Int) -> Int { (ms + Self.frameMs - 1) / Self.frameMs * Self.frameMs }
+
+    /// 500 ms silence, 400 ms speech (ends at 900 ms, on a frame boundary), then `trailingMs` of silence.
+    private func runTurn(
+        _ turnDetection: [String: Any],
+        scorer: FakeTurnScorer,
+        trailingMs: Int = 3_000
+    ) -> (EventLog, FakeRealtimeBackend) {
+        let backend = FakeRealtimeBackend(finalText: "Done.")
+        let (session, log) = makeSession(backend: backend, turnScorer: scorer)
+        session.handle(text: sessionUpdate(turnDetection: turnDetection))
+        session.handle(text: append(ms: 500, loud: false))
+        session.handle(text: append(ms: 400, loud: true))
+        session.handle(text: append(ms: trailingMs, loud: false))
+        session.waitUntilIdle()
+        return (log, backend)
+    }
+
+    private func audioEndMs(_ log: EventLog) -> Int? {
+        log.first("input_audio_buffer.speech_stopped")?["audio_end_ms"] as? Int
+    }
+
+    @Test func completeTurnCommitsAtTheGateExactlyAsServerVADWould() throws {
+        let gateMs = SemanticTurnPolicy.forEagerness(.high).gateMs
+        let scorer = FakeTurnScorer([0.9])
+        let (semantic, semanticBackend) = runTurn(["type": "semantic_vad", "eagerness": "high"], scorer: scorer)
+        let (server, serverBackend) = runTurn(
+            ["type": "server_vad", "silence_duration_ms": gateMs, "prefix_padding_ms": 300],
+            scorer: FakeTurnScorer([0.1])
+        )
+
+        let flow = [
+            "input_audio_buffer.speech_started", "input_audio_buffer.speech_stopped",
+            "input_audio_buffer.committed", "conversation.item.input_audio_transcription.completed",
+        ]
+        #expect(semantic.types.filter(flow.contains) == flow)
+        #expect(audioEndMs(semantic) == 900 + onGrid(gateMs))
+        #expect(audioEndMs(semantic) == audioEndMs(server))
+        #expect(semantic.first("input_audio_buffer.speech_started")?["audio_start_ms"] as? Int
+            == server.first("input_audio_buffer.speech_started")?["audio_start_ms"] as? Int)
+        #expect(semanticBackend.fedSamples == serverBackend.fedSamples)
+
+        // Smart Turn scored exactly the committed item's audio: 300 ms padding first.
+        #expect(scorer.calls.count == 1)
+        let scored = try #require(scorer.calls.first)
+        #expect(scored.count == semanticBackend.fedSamples["s0"])
+        #expect(scored.prefix(4_800).allSatisfy { $0 == 0 })
+        #expect(scored.contains { $0 != 0 })
+    }
+
+    @Test func incompleteTurnWaitsForTheEagernessMaximum() {
+        for eagerness in ["high", "medium"] {
+            let maxMs = SemanticTurnPolicy.forEagerness(SemanticVADEagerness(rawValue: eagerness) ?? .auto).maxSilenceMs
+            let scorer = FakeTurnScorer([0.1])
+            let (log, backend) = runTurn(
+                ["type": "semantic_vad", "eagerness": eagerness], scorer: scorer, trailingMs: maxMs + 500
+            )
+            #expect(audioEndMs(log) == 900 + onGrid(maxMs), "\(eagerness)")
+            #expect(log.every("input_audio_buffer.committed").count == 1)
+            // Turn events are opt-in.
+            #expect(!log.types.contains { $0.hasPrefix("input_audio_buffer.turn_") })
+            #expect(backend.stopped == ["s0"])
+            // Each re-score sees the whole turn so far, trailing silence included.
+            #expect(scorer.calls.count > 1)
+            #expect(zip(scorer.calls, scorer.calls.dropFirst()).allSatisfy { $1.count > $0.count && $1.starts(with: $0) })
+        }
+    }
+
+    @Test func scorerFailureFallsThroughToTheMaximumAndKeepsTheAudio() {
+        let maxMs = SemanticTurnPolicy.forEagerness(.high).maxSilenceMs
+        let (log, backend) = runTurn(["type": "semantic_vad", "eagerness": "high"], scorer: FakeTurnScorer([nil]))
+        #expect(audioEndMs(log) == 900 + onGrid(maxMs))
+        #expect(log.first("conversation.item.input_audio_transcription.completed")?["transcript"] as? String == "Done.")
+        // The item still gets every sample from padding start to the forced cut.
+        let startMs = log.first("input_audio_buffer.speech_started")?["audio_start_ms"] as? Int ?? 0
+        #expect(backend.fedSamples["s0"] == 16 * ((audioEndMs(log) ?? 0) - startMs))
+    }
+
+    @Test func resumedSpeechContinuesTheTurnAndRescoresAllOfIt() throws {
+        let scorer = FakeTurnScorer([0.1, 0.9])
+        let backend = FakeRealtimeBackend(finalText: "One turn.")
+        let (session, log) = makeSession(backend: backend, turnScorer: scorer)
+        session.handle(text: sessionUpdate(turnDetection: ["type": "semantic_vad", "eagerness": "low"]))
+        session.handle(text: append(ms: 500, loud: false))
+        session.handle(text: append(ms: 400, loud: true))
+        session.handle(text: append(ms: 400, loud: false)) // thinking pause: scored incomplete
+        session.handle(text: append(ms: 400, loud: true))
+        session.handle(text: append(ms: 1_000, loud: false))
+        session.waitUntilIdle()
+
+        #expect(log.every("input_audio_buffer.speech_started").count == 1)
+        #expect(log.every("input_audio_buffer.committed").count == 1)
+        #expect(scorer.calls.count == 2)
+        let first = try #require(scorer.calls.first)
+        let second = try #require(scorer.calls.last)
+        #expect(second.starts(with: first))
+        #expect(second.count == backend.fedSamples["s0"])
+        // The second pause starts its own gate: speech ended in the frame ending at onGrid(1700).
+        #expect(audioEndMs(log) == onGrid(1_700) + onGrid(SemanticTurnPolicy.forEagerness(.low).gateMs))
+    }
+
+    @Test func optedInPendingTurnReportsEachScoreThenCommitsAtTheMaximum() throws {
+        let policy = SemanticTurnPolicy.forEagerness(.high)
+        let backend = FakeRealtimeBackend(finalText: "So I was thinking")
+        let (session, log) = makeSession(backend: backend, turnScorer: FakeTurnScorer([0.1234]))
+        session.handle(text: sessionUpdate(
+            turnDetection: ["type": "semantic_vad", "eagerness": "high"],
+            include: [RealtimeSessionConfig.turnDetectionEventsInclude]
+        ))
+        session.handle(text: append(ms: 500, loud: false))
+        session.handle(text: append(ms: 400, loud: true))
+        session.handle(text: append(ms: policy.maxSilenceMs + 500, loud: false))
+        session.waitUntilIdle()
+
+        let itemID = log.first("input_audio_buffer.speech_started")?["item_id"] as? String
+        let pendings = log.every("input_audio_buffer.turn_pending")
+        // The gate score and every re-score before the maximum.
+        #expect(pendings.count > 1)
+        let first = try #require(pendings.first)
+        #expect(first["item_id"] as? String == itemID)
+        #expect(first["audio_end_ms"] as? Int == 900 + onGrid(policy.gateMs))
+        #expect(first["probability"] as? Double == 0.123)
+        #expect(first["max_wait_ms"] as? Int == policy.maxSilenceMs - onGrid(policy.gateMs))
+        let ends = pendings.compactMap { $0["audio_end_ms"] as? Int }
+        #expect(zip(ends, ends.dropFirst()).allSatisfy { $0 < $1 })
+        #expect(log.types.filter { $0.hasPrefix("input_audio_buffer.") }.suffix(2)
+            == ["input_audio_buffer.speech_stopped", "input_audio_buffer.committed"])
+        #expect(audioEndMs(log) == 900 + onGrid(policy.maxSilenceMs))
+        #expect(log.first("input_audio_buffer.turn_resumed") == nil)
+    }
+
+    @Test func optedInResumedSpeechEndsThePendingState() {
+        let backend = FakeRealtimeBackend(finalText: "One turn.")
+        let (session, log) = makeSession(backend: backend, turnScorer: FakeTurnScorer([0.1, 0.9]))
+        session.handle(text: sessionUpdate(
+            turnDetection: ["type": "semantic_vad"],
+            include: [RealtimeSessionConfig.turnDetectionEventsInclude]
+        ))
+        session.handle(text: append(ms: 500, loud: false))
+        session.handle(text: append(ms: 400, loud: true))
+        session.handle(text: append(ms: 400, loud: false))
+        session.handle(text: append(ms: 400, loud: true))
+        session.handle(text: append(ms: 1_000, loud: false))
+        session.waitUntilIdle()
+
+        #expect(log.types.filter { $0.hasPrefix("input_audio_buffer.") } == [
+            "input_audio_buffer.speech_started",
+            "input_audio_buffer.turn_pending",
+            "input_audio_buffer.turn_resumed",
+            "input_audio_buffer.speech_stopped",
+            "input_audio_buffer.committed",
+        ])
+        let resumed = log.first("input_audio_buffer.turn_resumed")
+        #expect(resumed?["item_id"] as? String == log.first("input_audio_buffer.committed")?["item_id"] as? String)
+        // Speech came back at 1300 ms, inside the frame starting one frame before onGrid(1300).
+        #expect(resumed?["audio_ms"] as? Int == onGrid(1_300) - Self.frameMs)
+    }
+
+    @Test func sessionUpdateEchoesSemanticVADAndRefusesItWithoutSmartTurn() {
+        let (session, log) = makeSession(backend: FakeRealtimeBackend())
+        session.handle(text: sessionUpdate(turnDetection: [
+            "type": "semantic_vad", "eagerness": "high", "silence_duration_ms": 2_000,
+        ]))
+        let echo = (((log.first("session.updated")?["session"] as? [String: Any])?["audio"] as? [String: Any])?["input"]
+            as? [String: Any])?["turn_detection"] as? [String: String]
+        #expect(echo == ["type": "semantic_vad", "eagerness": "high"])
+
+        let (bare, bareLog) = makeSession(backend: FakeRealtimeBackend(), turnScorer: nil)
+        bare.handle(text: sessionUpdate(turnDetection: ["type": "semantic_vad"]))
+        let error = bareLog.first("error")?["error"] as? [String: Any]
+        #expect(error?["code"] as? String == "turn_detection_unavailable")
+        #expect(error?["param"] as? String == "session.audio.input.turn_detection")
+        #expect(bareLog.first("session.updated") == nil)
+        // server_vad still works without Smart Turn.
+        bare.handle(text: sessionUpdate(turnDetection: ["type": "server_vad"]))
+        #expect(bareLog.types.last == "session.updated")
     }
 }

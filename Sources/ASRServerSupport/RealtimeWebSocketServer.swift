@@ -270,13 +270,16 @@ final class RealtimeTranscriptionServer: @unchecked Sendable {
 
     private let backend: any RealtimeASRServing
     private let vad: SileroVAD?
+    private let smartTurn: SmartTurn?
     private let registry = RealtimeConnectionRegistry()
     private let slotLock = NSLock()
     private var activeConnections = 0
 
-    init(backend: any RealtimeASRServing, vad: SileroVAD?) {
+    /// `smartTurn` is the process-wide semantic_vad scorer; nil disables semantic_vad.
+    init(backend: any RealtimeASRServing, vad: SileroVAD?, smartTurn: SmartTurn?) {
         self.backend = backend
         self.vad = vad
+        self.smartTurn = smartTurn
     }
 
     /// Claims a socket slot for `serve`, which releases it. False at the cap.
@@ -316,6 +319,7 @@ final class RealtimeTranscriptionServer: @unchecked Sendable {
         let session = RealtimeTranscriptionSession(
             backend: backend,
             scorer: vad.map { SileroRealtimeScorer(vad: $0) },
+            turnScorer: smartTurn,
             send: { [connection] text in connection.sendText(text) }
         )
         registry.add(connection)

@@ -73,6 +73,7 @@ appcast URL or public key with `YUWP_SPARKLE_FEED_URL` or
 | yuwp-asr/main.swift | ASR CLI entrypoint: transcribe and serve |
 | ASRServerSupport/ | ASR server runtime, CLI parsing, HTTP/stdin routing |
 | NativeASR/ | MLX model loading, inference, streaming session |
+| NativeASR/SmartTurn.swift | Smart Turn v3.2 end-of-turn scorer (Accelerate log-mel + Core ML on the Neural Engine) for `semantic_vad` |
 | NativeMusic/ | YuE2 music: tokenizer, AR score/semantic decode, NAR flow matching, Oobleck VAE |
 | yuwp-music/main.swift | Music CLI: generate, render (re-solve saved tokens), decode |
 
@@ -103,6 +104,12 @@ Yuwp turns accepted phrases into a provider-owned vocabulary header internally.
 Each server-VAD or manual commit is one `StreamingSessionManager` session; the transcription `prompt`
 is the R2T2 system context verbatim. Sockets get their own thread (`RealtimeWebSocketServer.swift`);
 ASR for a socket runs on a per-socket serial queue and still goes through `inferenceLock`.
+`semantic_vad` scores the open turn with the one shared `SmartTurn` (loaded and warmed at HTTP
+server start) synchronously on the socket's reader thread, on the audio timeline; it never takes
+`inferenceLock`. Its tuning lives in one table, `SemanticTurnPolicy.forEagerness`
+(`RealtimeAudio.swift`); keep the README eagerness table in sync. Opt-in
+`session.include: ["yuwp.turn_detection.events"]` adds the Yuwp-only `turn_pending` /
+`turn_resumed` events (README); without it the wire is plain OpenAI.
 
 Override host/port with `--host` / `--port` flags.
 

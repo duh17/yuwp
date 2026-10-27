@@ -969,6 +969,7 @@ func startServer(
     mgr: StreamingSessionManager,
     aligner: ForcedAligner?,
     vad: SileroVAD?,
+    smartTurn: SmartTurn?,
     batchVAD: SileroVAD?,
     batchChunking: BatchChunkingMode,
     streamingModelName: String,
@@ -1020,7 +1021,7 @@ func startServer(
 
     log("Listening on http://\(host):\(port)")
 
-    let realtime = RealtimeTranscriptionServer(backend: mgr, vad: vad)
+    let realtime = RealtimeTranscriptionServer(backend: mgr, vad: vad, smartTurn: smartTurn)
     let inFlight = DispatchGroup()
     while !shutdown.isShutdownRequested() {
         var clientAddr = sockaddr_in()

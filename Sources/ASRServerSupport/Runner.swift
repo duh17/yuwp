@@ -57,6 +57,24 @@ public func runASRServer(arguments: [String]) -> Int32 {
             vad = nil
         }
 
+        // semantic_vad on /v1/realtime (HTTP only) needs live VAD too. One shared
+        // instance, warmed so the one-time Neural Engine compile lands here.
+        let smartTurn: SmartTurn?
+        if config.transport == .http, vad != nil {
+            do {
+                let started = Date()
+                let loaded = try SmartTurn()
+                _ = try loaded.completionProbability([])
+                smartTurn = loaded
+                log(String(format: "Smart Turn loaded (%.0f ms)", Date().timeIntervalSince(started) * 1_000))
+            } catch {
+                log("Smart Turn unavailable: \(error.localizedDescription)")
+                smartTurn = nil
+            }
+        } else {
+            smartTurn = nil
+        }
+
         let batchVAD: SileroVAD?
         if config.transport == .stdio || config.batchChunking == .energy {
             batchVAD = nil
@@ -101,6 +119,7 @@ public func runASRServer(arguments: [String]) -> Int32 {
                 mgr: manager,
                 aligner: aligner,
                 vad: vad,
+                smartTurn: smartTurn,
                 batchVAD: batchVAD,
                 batchChunking: config.batchChunking,
                 streamingModelName: modelURL.lastPathComponent,
