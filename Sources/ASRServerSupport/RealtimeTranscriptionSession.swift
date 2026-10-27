@@ -346,19 +346,20 @@ final class RealtimeTranscriptionSession: @unchecked Sendable {
     /// Semantic VAD decision point: P(complete) for the open turn, nil on failure.
     private func scoreOpenTurn(silenceSamples: Int) -> Float? {
         guard let turnScorer else { return nil }
-        let silenceMs = silenceSamples * 1_000 / Self.sampleRate
-        let itemID = openItem?.job.id ?? "-"
         let started = DispatchTime.now().uptimeNanoseconds
         do {
             let probability = try turnScorer.completionProbability(turnAudio)
-            let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - started) / 1e6
-            log(String(
-                format: "Realtime semantic VAD %@: P(complete)=%.3f after %d ms silence (%.1f ms)",
-                itemID, probability, silenceMs, elapsedMs
-            ))
+            if diagnosticLoggingEnabled {
+                let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - started) / 1e6
+                log(String(
+                    format: "Realtime semantic VAD %@: P(complete)=%.3f after %d ms silence (%.1f ms)",
+                    openItem?.job.id ?? "-", probability, silenceSamples * 1_000 / Self.sampleRate, elapsedMs
+                ))
+            }
             return probability
         } catch {
-            log("Realtime semantic VAD \(itemID): Smart Turn failed after \(silenceMs) ms silence: \(error)")
+            log("Realtime semantic VAD \(openItem?.job.id ?? "-"): Smart Turn failed after "
+                + "\(silenceSamples * 1_000 / Self.sampleRate) ms silence: \(error)")
             return nil
         }
     }

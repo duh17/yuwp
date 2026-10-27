@@ -1083,7 +1083,7 @@ func startServer(
 
 // MARK: - Logging
 
-private let diagnosticLoggingEnabled: Bool = {
+let diagnosticLoggingEnabled: Bool = {
     let raw = ProcessInfo.processInfo.environment["YUWP_DIAGNOSTIC_LOGGING"]?
         .trimmingCharacters(in: .whitespacesAndNewlines)
         .lowercased()

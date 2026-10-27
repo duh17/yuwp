@@ -41,12 +41,14 @@ struct RealtimeSessionConfig: Equatable {
     var prompt: String?
     /// nil means manual commit only.
     var turnDetection: TurnDetection? = TurnDetection()
-    /// `session.include`, deduplicated in order; nil when absent or null.
+    /// `session.include` values this server acts on, deduplicated in order; nil when absent or null.
     var include: [String]?
 
     /// Yuwp extension: semantic_vad reports `turn_pending` / `turn_resumed`.
     static let turnDetectionEventsInclude = "yuwp.turn_detection.events"
     static let supportedIncludes: Set<String> = [turnDetectionEventsInclude]
+    /// OpenAI includes this server accepts without acting on (transcripts carry no logprobs).
+    static let acceptedUnsupportedIncludes: Set<String> = ["item.input_audio_transcription.logprobs"]
 
     var emitsTurnDetectionEvents: Bool {
         include?.contains(Self.turnDetectionEventsInclude) == true
@@ -248,10 +250,14 @@ enum RealtimeSessionConfigParser {
                     "session.include must be an array of strings or null.", code: "invalid_type", param: "session.include"
                 ))
             }
+            // OpenAI-defined but not produced here: accepted so a standard update
+            // applies, and left out of the effective (echoed) list.
+            if RealtimeSessionConfig.acceptedUnsupportedIncludes.contains(name) { continue }
             guard RealtimeSessionConfig.supportedIncludes.contains(name) else {
+                let known = RealtimeSessionConfig.supportedIncludes.union(RealtimeSessionConfig.acceptedUnsupportedIncludes)
                 return .failure(.init(
                     "Unsupported session.include value '\(name)'. Supported: "
-                        + RealtimeSessionConfig.supportedIncludes.sorted().joined(separator: ", ") + ".",
+                        + known.sorted().joined(separator: ", ") + ".",
                     code: "invalid_value", param: "session.include"
                 ))
             }

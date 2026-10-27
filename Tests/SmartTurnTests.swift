@@ -26,7 +26,8 @@ struct SmartTurnTests {
     private func expectReference(_ samples: [Float], _ reference: Float, _ label: String) throws {
         let probability = try Self.scorer.get().completionProbability(samples)
         #expect(abs(probability - reference) <= Self.tolerance, "\(label): native \(probability), reference \(reference)")
-        #expect((probability > SmartTurn.defaultThreshold) == (reference > SmartTurn.defaultThreshold), "\(label)")
+        // Reference decision rule: complete when probability > 0.5.
+        #expect((probability > 0.5) == (reference > 0.5), "\(label)")
     }
 
     @Test func completeEnglishTurnLongerThanWindow() throws {

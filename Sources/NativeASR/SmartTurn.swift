@@ -22,8 +22,6 @@ public final class SmartTurn: @unchecked Sendable {
     public static let sampleRate = 16_000
     /// Audio the model sees: the last 8 s of the turn.
     public static let windowSampleCount = 8 * sampleRate
-    /// Reference decision rule: complete when probability > 0.5.
-    public static let defaultThreshold: Float = 0.5
     public static let resourceName = "smart_turn_v3_2"
 
     static let melCount = 80
@@ -163,14 +161,14 @@ public final class SmartTurn: @unchecked Sendable {
         let m = vDSP_Length(Self.frameCount)
         let k = vDSP_Length(Self.fftLength)
         let bins = vDSP_Length(Self.binCount)
-        Self.cosBasis.withUnsafeBufferPointer { vDSP_mmul(frames, 1, $0.baseAddress!, 1, real, 1, m, bins, k) }
-        Self.sinBasis.withUnsafeBufferPointer { vDSP_mmul(frames, 1, $0.baseAddress!, 1, imaginary, 1, m, bins, k) }
+        vDSP_mmul(frames, 1, Self.cosBasis, 1, real, 1, m, bins, k)
+        vDSP_mmul(frames, 1, Self.sinBasis, 1, imaginary, 1, m, bins, k)
         let spectrumCount = vDSP_Length(Self.frameCount * Self.binCount)
         vDSP_vmma(real, 1, real, 1, imaginary, 1, imaginary, 1, real, 1, spectrumCount)
 
         // Mel projection, log10 with 1e-10 floor, global-max clamp, (x + 4) / 4.
         let mels = vDSP_Length(Self.melCount)
-        Self.melFilters.withUnsafeBufferPointer { vDSP_mmul(real, 1, $0.baseAddress!, 1, melFrames, 1, m, mels, bins) }
+        vDSP_mmul(real, 1, Self.melFilters, 1, melFrames, 1, m, mels, bins)
         let melCount = Self.frameCount * Self.melCount
         var floor: Float = 1e-10
         vDSP_vthr(melFrames, 1, &floor, melFrames, 1, vDSP_Length(melCount))

@@ -210,7 +210,7 @@ struct RealtimeSessionConfigTests {
             (turnDetection(["type": "semantic_vad"]), "turn_detection_unavailable", param, false, false),
             (["include": "yuwp.turn_detection.events"], "invalid_type", "session.include", true, true),
             (["include": [1]], "invalid_type", "session.include", true, true),
-            (["include": ["item.input_audio_transcription.logprobs"]], "invalid_value", "session.include", true, true),
+            (["include": ["item.input_audio_transcription.avg_logprob"]], "invalid_value", "session.include", true, true),
         ]
         for (session, code, expectedParam, vad, semantic) in cases {
             guard case .failure(let error) = apply(session, vad: vad, semantic: semantic) else {
@@ -271,6 +271,23 @@ struct RealtimeSessionConfigTests {
         #expect(!cleared.emitsTurnDetectionEvents)
         #expect(cleared.sessionJSON(id: "s")["include"] is NSNull)
         #expect(try apply(["include": []]).get().sessionJSON(id: "s")["include"] as? [String] == [])
+    }
+
+    @Test func openAILogprobsIncludeIsAcceptedNotEchoedAndTheRestApplies() throws {
+        let config = try apply([
+            "include": ["item.input_audio_transcription.logprobs", RealtimeSessionConfig.turnDetectionEventsInclude],
+            "audio": ["input": [
+                "format": ["type": "audio/pcm", "rate": 16_000],
+                "turn_detection": ["type": "semantic_vad", "eagerness": "low"],
+            ]],
+        ]).get()
+        #expect(config.sampleRate == 16_000)
+        #expect(config.turnDetection?.kind == .semanticVAD(eagerness: .low))
+        #expect(config.sessionJSON(id: "s")["include"] as? [String] == [RealtimeSessionConfig.turnDetectionEventsInclude])
+
+        let logprobsOnly = try apply(["include": ["item.input_audio_transcription.logprobs"]]).get()
+        #expect(logprobsOnly.sessionJSON(id: "s")["include"] as? [String] == [])
+        #expect(!logprobsOnly.emitsTurnDetectionEvents)
     }
 
     @Test func serverVADEchoKeepsItsFields() throws {
@@ -833,6 +850,28 @@ struct RealtimeSemanticVADSessionTests {
             == ["input_audio_buffer.speech_stopped", "input_audio_buffer.committed"])
         #expect(audioEndMs(log) == 900 + onGrid(policy.maxSilenceMs))
         #expect(log.first("input_audio_buffer.turn_resumed") == nil)
+    }
+
+    @Test func manualCommitDuringAPendingTurnSendsOnlyCommitted() {
+        let backend = FakeRealtimeBackend(finalText: "Wait.")
+        let (session, log) = makeSession(backend: backend, turnScorer: FakeTurnScorer([0.1]))
+        session.handle(text: sessionUpdate(
+            turnDetection: ["type": "semantic_vad"],
+            include: [RealtimeSessionConfig.turnDetectionEventsInclude]
+        ))
+        session.handle(text: append(ms: 500, loud: false))
+        session.handle(text: append(ms: 400, loud: true))
+        session.handle(text: append(ms: 400, loud: false))
+        session.handle(text: json(["type": "input_audio_buffer.commit"]))
+        session.handle(text: append(ms: 5_000, loud: false))
+        session.waitUntilIdle()
+
+        #expect(log.types.filter { $0.hasPrefix("input_audio_buffer.") } == [
+            "input_audio_buffer.speech_started",
+            "input_audio_buffer.turn_pending",
+            "input_audio_buffer.committed",
+        ])
+        #expect(backend.stopped == ["s0"])
     }
 
     @Test func optedInResumedSpeechEndsThePendingState() {

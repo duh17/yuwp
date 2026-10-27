@@ -123,12 +123,14 @@ Provenance:
    log-mel front end is reimplemented in Swift (`SmartTurn.swift`) to match the upstream
    `inference.py` preprocessing.
 
-The Whisper-tiny encoder architecture and initialization come from OpenAI Whisper (MIT); Smart
-Turn's published weights are fine-tuned from it.
+The Whisper-tiny encoder architecture and initialization come from OpenAI Whisper
+(<https://github.com/openai/whisper>, MIT, Copyright (c) 2022 OpenAI); Smart Turn's published
+weights are fine-tuned from it.
 
 Vendored license text:
 
 - `third_party/licenses/smart-turn-LICENSE.txt`
+- `third_party/licenses/whisper-LICENSE.txt`
 
 ## Runtime-Downloaded Models (Not Bundled In The Repo Or DMG)
 
