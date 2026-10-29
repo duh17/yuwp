@@ -60,21 +60,17 @@ public struct StreamConfig: Sendable {
 
     public var isStablePrefix: Bool { decodeMode == .stablePrefix }
 
-    public static func isR2T2Model(at directory: URL) -> Bool {
-        let path = directory.path
-        let name = directory.lastPathComponent
-        return path.range(of: "r2t2", options: .caseInsensitive) != nil
-            || name.range(of: "r2t2", options: .caseInsensitive) != nil
-    }
-
+    /// Live decode loop for a model's declared streaming mode.
     public static func forModel(
-        at directory: URL,
+        _ descriptor: ASRModelDescriptor,
         batchRetranscribe: Bool = true
     ) -> StreamConfig {
-        if isR2T2Model(at: directory) {
+        switch descriptor.capabilities.streaming {
+        case .stablePrefix:
             return .stablePrefix()
+        case .rollback, .none:
+            return StreamConfig(batchRetranscribe: batchRetranscribe)
         }
-        return StreamConfig(batchRetranscribe: batchRetranscribe)
     }
 }
 
@@ -219,7 +215,7 @@ struct SessionASRContext: Equatable, Sendable {
 
 public final class StreamingSession: @unchecked Sendable {
     private let transcriber: Qwen3ASRTranscriber
-    private let batchTranscriber: Qwen3ASRTranscriber?
+    private let batchTranscriber: (any BatchASRTranscriber)?
     private let config: StreamConfig
     private let asrContext: SessionASRContext
     private var audioBuffer: [Float] = []
@@ -289,7 +285,7 @@ public final class StreamingSession: @unchecked Sendable {
 
     public init(
         transcriber: Qwen3ASRTranscriber,
-        batchTranscriber: Qwen3ASRTranscriber? = nil,
+        batchTranscriber: (any BatchASRTranscriber)? = nil,
         config: StreamConfig = StreamConfig(),
         language: String? = nil,
         vocabularyHints: [String] = [],
@@ -1308,14 +1304,13 @@ public final class StreamingSession: @unchecked Sendable {
     private func transcribeWithSessionContext(
         _ audio: [Float], draftText: String
     ) throws -> TranscriptionResult {
-        let batcher = batchTranscriber ?? transcriber
-        return try batcher.transcribe(
-            audio: audio,
+        let batcher: any BatchASRTranscriber = batchTranscriber ?? transcriber
+        return try batcher.transcribe(audio: audio, request: BatchASRRequest(
             language: asrContext.language,
             vocabularyHints: asrContext.vocabularyHints,
             systemContext: asrContext.systemContext,
             draftText: draftText
-        )
+        ))
     }
 
     /// Decode with double-buffer asyncEval pattern:

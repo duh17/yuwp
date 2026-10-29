@@ -11,9 +11,9 @@ public func runASRServer(arguments: [String]) -> Int32 {
             return 1
         }
 
-        let transcriber = try Qwen3ASRTranscriber.load(from: modelURL)
+        let transcriber = try loadLiveTranscriber(at: modelURL)
 
-        let batchTranscriber: Qwen3ASRTranscriber?
+        let batchTranscriber: (any BatchASRTranscriber)?
         if config.batchRetranscribeEnabled, let batchModelPath = config.batchModelPath {
             let batchURL = URL(fileURLWithPath: batchModelPath).standardizedFileURL
             guard FileManager.default.fileExists(atPath: batchURL.path) else {
@@ -22,10 +22,11 @@ public func runASRServer(arguments: [String]) -> Int32 {
             }
             batchTranscriber = batchURL == modelURL.standardizedFileURL
                 ? transcriber
-                : try Qwen3ASRTranscriber.load(from: batchURL)
+                : try loadBatchTranscriber(at: batchURL)
         } else {
             batchTranscriber = nil
         }
+        let roles = ASRModelRoles(live: transcriber.descriptor, batch: batchTranscriber?.descriptor)
 
         let aligner: ForcedAligner?
         if let alignerSpec = config.alignerModelPath {
@@ -122,9 +123,8 @@ public func runASRServer(arguments: [String]) -> Int32 {
                 smartTurn: smartTurn,
                 batchVAD: batchVAD,
                 batchChunking: config.batchChunking,
-                streamingModelName: modelURL.lastPathComponent,
+                roles: roles,
                 activeModelID: YuwpModelSupport.publicModelID(for: config.modelSpec ?? YuwpModelSupport.defaultYuwpModelSpec() ?? modelURL.path),
-                batchModelName: batchTranscriber?.modelDirectory.lastPathComponent,
                 batchRetranscribeEnabled: config.batchRetranscribeEnabled,
                 parentPID: config.parentPID
             )

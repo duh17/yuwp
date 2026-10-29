@@ -1,4 +1,5 @@
 import Foundation
+import NativeASR
 
 public enum YuwpTranscribeSupport {
     public static func runCLI(arguments: [String], programName: String = "yuwp-asr transcribe") -> Int32 {
@@ -219,19 +220,22 @@ private func loadDefaultVAD() -> SileroVAD? {
 }
 
 private final class LocalBatchTranscriptionService: BatchTranscriptionServing, @unchecked Sendable {
-    private let transcriber: Qwen3ASRTranscriber
+    private let transcriber: any BatchASRTranscriber
     private let inferenceLock = NSLock()
 
-    init(transcriber: Qwen3ASRTranscriber) {
+    init(transcriber: any BatchASRTranscriber) {
         self.transcriber = transcriber
     }
 
-    var hasR2T2BatchDelimiter: Bool { StreamConfig.isR2T2Model(at: transcriber.modelDirectory) }
+    var hasR2T2BatchDelimiter: Bool { transcriber.descriptor.family == .confucius4R2T2 }
 
-    func transcribeChunk(audio: [Float], language: String?, temperature: Float) throws -> TranscriptionResult {
+    func transcribeChunk(audio: [Float], language: String?, temperature: Float, task: BatchASRTask) throws -> TranscriptionResult {
         inferenceLock.lock()
         defer { inferenceLock.unlock() }
-        return try transcriber.transcribe(audio: audio, language: language, temperature: temperature)
+        return try transcriber.transcribe(
+            audio: audio,
+            request: BatchASRRequest(language: language, temperature: temperature, task: task)
+        )
     }
 
     func subtitleItems(
@@ -252,7 +256,9 @@ private final class LocalBatchTranscriptionService: BatchTranscriptionServing, @
             resolvedTranscript = trimmedTranscript
             resolvedLanguage = language ?? "English"
         } else {
-            let result = try transcriber.transcribe(audio: audio, language: language, temperature: temperature)
+            let result = try transcriber.transcribe(
+                audio: audio, request: BatchASRRequest(language: language, temperature: temperature)
+            )
             resolvedTranscript = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
             resolvedLanguage = language ?? result.language ?? "English"
         }
@@ -272,7 +278,7 @@ private func run(config: CLIConfig) throws {
         throw CLIError.missingModel
     }
 
-    let transcriber = try Qwen3ASRTranscriber.load(from: modelURL)
+    let transcriber = try loadBatchTranscriber(at: modelURL)
     let aligner = try loadDefaultAligner()
     let vad = loadDefaultVAD()
     let service = LocalBatchTranscriptionService(transcriber: transcriber)

@@ -57,7 +57,7 @@ public enum BatchTranscriptionDefaults {
 
 public protocol BatchTranscriptionServing: AnyObject, Sendable {
     var hasR2T2BatchDelimiter: Bool { get }
-    func transcribeChunk(audio: [Float], language: String?, temperature: Float) throws -> TranscriptionResult
+    func transcribeChunk(audio: [Float], language: String?, temperature: Float, task: BatchASRTask) throws -> TranscriptionResult
     func subtitleItems(
         audio: [Float],
         transcript: String?,
@@ -148,6 +148,7 @@ public enum BatchTranscriptionPipeline {
         audio: [Float],
         language: String?,
         temperature: Float,
+        task: BatchASRTask = .transcribe,
         vad: SileroVAD?,
         chunking: BatchChunkingMode = .automatic,
         log: @Sendable (String) -> Void = { _ in }
@@ -163,7 +164,9 @@ public enum BatchTranscriptionPipeline {
         var texts: [String] = []
         var resolvedLanguage = language
         for chunk in chunks {
-            let chunkResult = try service.transcribeChunk(audio: chunk.audio, language: language, temperature: temperature)
+            let chunkResult = try service.transcribeChunk(
+                audio: chunk.audio, language: language, temperature: temperature, task: task
+            )
             let trimmed = chunkResult.text.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty { texts.append(trimmed) }
             if resolvedLanguage == nil { resolvedLanguage = chunkResult.language }
@@ -241,7 +244,9 @@ public enum BatchTranscriptionPipeline {
                 text = suppliedParts[index]
                 alignmentLanguage = resolvedLanguage
             } else {
-                let recognized = try service.transcribeChunk(audio: chunk.audio, language: language, temperature: temperature)
+                let recognized = try service.transcribeChunk(
+                    audio: chunk.audio, language: language, temperature: temperature, task: .transcribe
+                )
                 let raw = recognized.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 text = service.hasR2T2BatchDelimiter
                     ? StablePrefixCommitter.pipeCut(StablePrefixCommitter.stripMeta(raw)).trimmingCharacters(in: .whitespacesAndNewlines)

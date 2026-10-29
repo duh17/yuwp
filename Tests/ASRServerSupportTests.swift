@@ -321,8 +321,7 @@ struct ASRServerSupportTests {
             manager: manager,
             aligner: nil,
             vad: nil,
-            streamingModelName: "streaming-model",
-            batchModelName: "batch-model",
+            roles: testRoles(live: "streaming-model", batch: "batch-model"),
             batchRetranscribeEnabled: true,
             loadAudio: { _ in [] }
         )
@@ -353,8 +352,7 @@ struct ASRServerSupportTests {
             vad: nil,
             batchVAD: nil,
             batchChunking: .vad,
-            streamingModelName: "streaming-model",
-            batchModelName: nil,
+            roles: testRoles(live: "streaming-model"),
             batchRetranscribeEnabled: false,
             loadAudio: { _ in [] }
         )
@@ -396,8 +394,7 @@ struct ASRServerSupportTests {
             vad: nil,
             batchVAD: nil,
             batchChunking: .vad,
-            streamingModelName: "stream",
-            batchModelName: nil,
+            roles: testRoles(live: "stream"),
             batchRetranscribeEnabled: true,
             loadAudio: { _ in Array(repeating: 0, count: totalSamples) }
         )
@@ -439,9 +436,8 @@ struct ASRServerSupportTests {
             manager: manager,
             aligner: nil,
             vad: nil,
-            streamingModelName: "stream",
+            roles: testRoles(live: "stream"),
             activeModelID: "qwen3-asr-0.6b",
-            batchModelName: nil,
             batchRetranscribeEnabled: true,
             loadAudio: { _ in Array(repeating: 0, count: 16_000) }
         )
@@ -477,9 +473,8 @@ struct ASRServerSupportTests {
             manager: manager,
             aligner: nil,
             vad: nil,
-            streamingModelName: "stream",
+            roles: testRoles(live: "stream"),
             activeModelID: "qwen3-asr-0.6b",
-            batchModelName: nil,
             batchRetranscribeEnabled: true,
             loadAudio: { _ in [] }
         )
@@ -499,8 +494,7 @@ struct ASRServerSupportTests {
             manager: manager,
             aligner: nil,
             vad: nil,
-            streamingModelName: "stream",
-            batchModelName: nil,
+            roles: testRoles(live: "stream"),
             batchRetranscribeEnabled: true,
             loadAudio: { _ in [] }
         )
@@ -530,8 +524,7 @@ struct ASRServerSupportTests {
             manager: manager,
             aligner: nil,
             vad: nil,
-            streamingModelName: "stream",
-            batchModelName: nil,
+            roles: testRoles(live: "stream"),
             batchRetranscribeEnabled: true,
             loadAudio: { _ in [] }
         )
@@ -557,8 +550,7 @@ struct ASRServerSupportTests {
             manager: manager,
             aligner: nil,
             vad: nil,
-            streamingModelName: "stream",
-            batchModelName: nil,
+            roles: testRoles(live: "stream"),
             batchRetranscribeEnabled: true,
             loadAudio: { _ in [] }
         )
@@ -603,8 +595,7 @@ struct ASRServerSupportTests {
             manager: manager,
             aligner: nil,
             vad: nil,
-            streamingModelName: "stream",
-            batchModelName: nil,
+            roles: testRoles(live: "stream"),
             batchRetranscribeEnabled: true,
             loadAudio: { _ in Array(repeating: 0, count: totalSamples) }
         )
@@ -688,7 +679,7 @@ private final class FakeManager: ASRServing, @unchecked Sendable {
         return transcribeResult
     }
 
-    func transcribeChunk(audio: [Float], language: String?, temperature: Float) throws -> TranscriptionResult {
+    func transcribeChunk(audio: [Float], language: String?, temperature: Float, task: BatchASRTask) throws -> TranscriptionResult {
         transcribeCallCount += 1
         lastLanguage = language
         lastTemperature = temperature

@@ -181,7 +181,7 @@ private final class ManagedStreamingSession: @unchecked Sendable {
 
 final class StreamingSessionManager: @unchecked Sendable {
     private let transcriber: Qwen3ASRTranscriber
-    private let batchTranscriber: Qwen3ASRTranscriber?
+    private let batchTranscriber: (any BatchASRTranscriber)?
     private let batchRetranscribeEnabled: Bool
     private var sessions: [String: ManagedStreamingSession] = [:]
     private let stateLock = NSLock()
@@ -199,7 +199,7 @@ final class StreamingSessionManager: @unchecked Sendable {
 
     init(
         transcriber: Qwen3ASRTranscriber,
-        batchTranscriber: Qwen3ASRTranscriber? = nil,
+        batchTranscriber: (any BatchASRTranscriber)? = nil,
         batchRetranscribeEnabled: Bool = true,
         vad: SileroVAD? = nil,
         batchVAD: SileroVAD? = nil,
@@ -217,7 +217,7 @@ final class StreamingSessionManager: @unchecked Sendable {
         self.batchVAD = batchVAD
         self.batchChunking = batchChunking
         var streamConfig = StreamConfig.forModel(
-            at: transcriber.modelDirectory,
+            transcriber.descriptor,
             batchRetranscribe: batchRetranscribeEnabled
         )
         if let chunkSec {
@@ -561,19 +561,24 @@ final class StreamingSessionManager: @unchecked Sendable {
         )
     }
 
-    public var hasR2T2BatchDelimiter: Bool {
-        StreamConfig.isR2T2Model(at: (batchTranscriber ?? transcriber).modelDirectory)
-    }
+    /// The batch role: the separate batch model, or the live model when none is loaded.
+    var batchModel: any BatchASRTranscriber { batchTranscriber ?? transcriber }
+
+    public var hasR2T2BatchDelimiter: Bool { batchModel.descriptor.family == .confucius4R2T2 }
 
     func transcribeChunk(
         audio: [Float],
-        language: String? = nil,
-        temperature: Float = 0.0
+        language: String?,
+        temperature: Float,
+        task: BatchASRTask
     ) throws -> TranscriptionResult {
-        let transcriber = batchTranscriber ?? self.transcriber
+        let transcriber = batchModel
         inferenceLock.lock()
         defer { inferenceLock.unlock() }
-        return try transcriber.transcribe(audio: audio, language: language, temperature: temperature)
+        return try transcriber.transcribe(
+            audio: audio,
+            request: BatchASRRequest(language: language, temperature: temperature, task: task)
+        )
     }
 
     func subtitleItems(
@@ -594,8 +599,9 @@ final class StreamingSessionManager: @unchecked Sendable {
             resolvedTranscript = trimmedTranscript
             resolvedLanguage = language ?? "English"
         } else {
-            let transcriber = batchTranscriber ?? self.transcriber
-            let result = try transcriber.transcribe(audio: audio, language: language, temperature: temperature)
+            let result = try batchModel.transcribe(
+                audio: audio, request: BatchASRRequest(language: language, temperature: temperature)
+            )
             resolvedTranscript = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
             resolvedLanguage = language ?? result.language ?? "English"
         }
@@ -972,9 +978,8 @@ func startServer(
     smartTurn: SmartTurn?,
     batchVAD: SileroVAD?,
     batchChunking: BatchChunkingMode,
-    streamingModelName: String,
+    roles: ASRModelRoles,
     activeModelID: String?,
-    batchModelName: String?,
     batchRetranscribeEnabled: Bool,
     parentPID: Int32?
 ) {
@@ -1009,9 +1014,8 @@ func startServer(
         vad: vad,
         batchVAD: batchVAD,
         batchChunking: batchChunking,
-        streamingModelName: streamingModelName,
+        roles: roles,
         activeModelID: activeModelID,
-        batchModelName: batchModelName,
         batchRetranscribeEnabled: batchRetranscribeEnabled,
         chunkSec: mgr.chunkSec,
         decodeMode: mgr.decodeMode.rawValue,

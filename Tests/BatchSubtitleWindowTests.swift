@@ -221,7 +221,7 @@ private final class WindowService: BatchTranscriptionServing, @unchecked Sendabl
         self.detectedLanguages = detectedLanguages
     }
 
-    func transcribeChunk(audio: [Float], language: String?, temperature: Float) throws -> TranscriptionResult {
+    func transcribeChunk(audio: [Float], language: String?, temperature: Float, task: BatchASRTask) throws -> TranscriptionResult {
         let index = transcribeLengths.count
         transcribeLengths.append(audio.count)
         let detected = detectedLanguages.flatMap { index < $0.count ? $0[index] : nil } ?? self.language

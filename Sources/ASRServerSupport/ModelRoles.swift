@@ -1,0 +1,53 @@
+import Foundation
+import NativeASR
+
+/// The two model slots of one `yuwp-asr` process.
+public struct ASRModelRoles: Sendable, Equatable {
+    /// Streaming dictation and realtime items.
+    public let live: ASRModelDescriptor
+    /// File transcription, subtitles and the stop-time final pass. Same as
+    /// `live` when no separate batch model is loaded.
+    public let batch: ASRModelDescriptor
+
+    public init(live: ASRModelDescriptor, batch: ASRModelDescriptor? = nil) {
+        self.live = live
+        self.batch = batch ?? live
+    }
+
+    public var hasSeparateBatchModel: Bool { batch.directory != live.directory }
+}
+
+public enum ASRModelRoleError: LocalizedError, Equatable {
+    case notStreamingCapable(ASRModelDescriptor)
+    case notBatchCapable(ASRModelDescriptor)
+
+    public var errorDescription: String? {
+        switch self {
+        case .notStreamingCapable(let model):
+            return "\(model.name) (\(model.family.rawValue)) cannot stream, so it cannot be the live model; pass it as --batch-model"
+        case .notBatchCapable(let model):
+            return "\(model.name) (\(model.family.rawValue)) cannot serve batch transcription"
+        }
+    }
+}
+
+/// Load the live role. Live dictation runs the Qwen3-ASR streaming session.
+public func loadLiveTranscriber(at directory: URL) throws -> Qwen3ASRTranscriber {
+    let descriptor = try ASRModelDescriptor.resolve(at: directory)
+    guard descriptor.capabilities.streaming != .none else {
+        throw ASRModelRoleError.notStreamingCapable(descriptor)
+    }
+    return try Qwen3ASRTranscriber.load(descriptor)
+}
+
+/// Load the batch role for any batch-capable family.
+public func loadBatchTranscriber(at directory: URL) throws -> any BatchASRTranscriber {
+    let descriptor = try ASRModelDescriptor.resolve(at: directory)
+    guard descriptor.capabilities.batch else {
+        throw ASRModelRoleError.notBatchCapable(descriptor)
+    }
+    switch descriptor.family {
+    case .qwen3ASR, .confucius4R2T2:
+        return try Qwen3ASRTranscriber.load(descriptor)
+    }
+}

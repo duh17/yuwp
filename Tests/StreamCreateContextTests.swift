@@ -423,8 +423,7 @@ private func makeContext(_ manager: ContextFakeManager, vad: SileroVAD? = nil) -
         manager: manager,
         aligner: nil,
         vad: vad,
-        streamingModelName: "stream",
-        batchModelName: nil,
+        roles: testRoles(live: "stream"),
         batchRetranscribeEnabled: true,
         loadAudio: { _ in [] }
     )
@@ -460,7 +459,7 @@ private final class ContextFakeManager: ASRServing, @unchecked Sendable {
         TranscriptionResult(text: "", language: language, audioDuration: 0, processingTime: 0)
     }
 
-    func transcribeChunk(audio: [Float], language: String?, temperature: Float) throws -> TranscriptionResult {
+    func transcribeChunk(audio: [Float], language: String?, temperature: Float, task: BatchASRTask) throws -> TranscriptionResult {
         try transcribeAudio(audio: audio, language: language, temperature: temperature)
     }
 

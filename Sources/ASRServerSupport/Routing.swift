@@ -26,9 +26,8 @@ public struct ASRRouteContext: Sendable {
     public let batchVAD: SileroVAD?
     /// Requested batch policy. Automatic mode resolves per decoded input.
     public let batchChunking: BatchChunkingMode
-    public let streamingModelName: String
+    public let roles: ASRModelRoles
     public let activeModelID: String?
-    public let batchModelName: String?
     public let batchRetranscribeEnabled: Bool
     public let chunkSec: Double
     public let decodeMode: String
@@ -41,9 +40,8 @@ public struct ASRRouteContext: Sendable {
         vad: SileroVAD?,
         batchVAD: SileroVAD? = nil,
         batchChunking: BatchChunkingMode = .automatic,
-        streamingModelName: String,
+        roles: ASRModelRoles,
         activeModelID: String? = nil,
-        batchModelName: String?,
         batchRetranscribeEnabled: Bool,
         chunkSec: Double = 1.75,
         decodeMode: String = StreamDecodeMode.rollbackBatch.rawValue,
@@ -55,9 +53,8 @@ public struct ASRRouteContext: Sendable {
         self.vad = vad
         self.batchVAD = batchVAD
         self.batchChunking = batchChunking
-        self.streamingModelName = streamingModelName
+        self.roles = roles
         self.activeModelID = activeModelID
-        self.batchModelName = batchModelName
         self.batchRetranscribeEnabled = batchRetranscribeEnabled
         self.chunkSec = chunkSec
         self.decodeMode = decodeMode
@@ -108,7 +105,7 @@ private func handleInfoRoute(_ req: HTTPRequest, context: ASRRouteContext) -> HT
     guard req.method == "GET" else { return jsonResponse(status: 405, ["error": "method not allowed"]) }
 
     var info: [String: Any] = [
-        "model": context.streamingModelName,
+        "model": context.roles.live.name,
         "sample_rate": ASRAudio.sampleRate,
         "chunk_sec": context.chunkSec,
         "decode_mode": context.decodeMode,
@@ -119,10 +116,13 @@ private func handleInfoRoute(_ req: HTTPRequest, context: ASRRouteContext) -> HT
     if let activeModelID = context.activeModelID {
         info["model_id"] = activeModelID
     }
-    if let batchModelName = context.batchModelName,
-       batchModelName != context.streamingModelName {
-        info["final_accuracy_pass_model"] = batchModelName
+    if context.roles.hasSeparateBatchModel {
+        info["final_accuracy_pass_model"] = context.roles.batch.name
     }
+    info["roles"] = [
+        "live": roleInfo(context.roles.live),
+        "batch": roleInfo(context.roles.batch),
+    ]
     info["aligner"] = context.aligner != nil
     info["vad"] = context.vad != nil
     // Keep batch_chunking as the requested mode for compatibility. Report the
@@ -151,6 +151,12 @@ private func handleStreamRoute(_ req: HTTPRequest, path: String, context: ASRRou
             .flatMap { $0.isEmpty ? nil : $0 }
         switch parseStreamCreateBody(req.body) {
         case .success(let createBody):
+            if createBody.contextApplied, !context.roles.live.capabilities.contextHints {
+                return missingCapabilityResponse(
+                    param: "stream_config.contextual_strings", capability: "context hints",
+                    role: "live", model: context.roles.live
+                )
+            }
             let sid = context.manager.create(
                 language: requestedLanguage,
                 contextualStrings: createBody.contextualStrings,
@@ -232,6 +238,11 @@ private func handleBatchTranscriptionRequest(_ req: HTTPRequest, context: ASRRou
     }
     let temperature = Float(fields["temperature"] ?? "0") ?? 0
     let includeDebug = parseDebugFlag(fields["debug"])
+    let task: BatchASRTask
+    switch parseBatchTask(fields, format: requestedFormat, batchModel: context.roles.batch) {
+    case .success(let parsed): task = parsed
+    case .failure(let rejection): return rejection.response
+    }
 
     do {
         let audio = try loadAudio(filePart: filePart, using: context.loadAudio)
@@ -243,6 +254,7 @@ private func handleBatchTranscriptionRequest(_ req: HTTPRequest, context: ASRRou
                 audio: audio,
                 language: language,
                 temperature: temperature,
+                task: task,
                 vad: context.batchVAD,
                 chunking: context.batchChunking,
                 log: context.log
@@ -269,7 +281,8 @@ private func handleBatchTranscriptionRequest(_ req: HTTPRequest, context: ASRRou
                 includeDebug: includeDebug
             )
         default:
-            if let aligner = context.aligner {
+            // Translations and speaker-tagged text cannot be force-aligned to the audio.
+            if let aligner = context.aligner, task == .transcribe {
                 let subtitleResult = try BatchTranscriptionPipeline.subtitle(
                     using: context.manager,
                     audio: audio,
@@ -293,6 +306,7 @@ private func handleBatchTranscriptionRequest(_ req: HTTPRequest, context: ASRRou
                 audio: audio,
                 language: language,
                 temperature: temperature,
+                task: task,
                 vad: context.batchVAD,
                 chunking: context.batchChunking,
                 log: context.log
@@ -309,6 +323,81 @@ private func handleBatchTranscriptionRequest(_ req: HTTPRequest, context: ASRRou
     } catch {
         return jsonResponse(status: 422, ["error": error.localizedDescription])
     }
+}
+
+// MARK: - Model Capabilities
+
+private func roleInfo(_ model: ASRModelDescriptor) -> [String: Any] {
+    let capabilities = model.capabilities
+    return [
+        "model": model.name,
+        "family": model.family.rawValue,
+        "capabilities": [
+            "streaming": capabilities.streaming.rawValue,
+            "batch": capabilities.batch,
+            "context_hints": capabilities.contextHints,
+            "speaker_labels": capabilities.speakerLabels,
+            "translation": capabilities.translation,
+            "native_timestamps": capabilities.nativeTimestamps,
+            "approx_memory_gb": (Double(capabilities.approximateMemoryBytes) / 1e8).rounded() / 10,
+        ] as [String: Any],
+    ]
+}
+
+private func missingCapabilityResponse(
+    param: String, capability: String, role: String, model: ASRModelDescriptor
+) -> HTTPResponse {
+    invalidRequestResponse(
+        "\(param) needs \(capability), which the \(role) model \(model.name) (\(model.family.rawValue)) does not support.",
+        param: param
+    )
+}
+
+private struct BatchTaskRejection: Error {
+    let response: HTTPResponse
+}
+
+/// `speaker_labels` and `translate_to` select a batch task the batch model must declare.
+/// Neither output can be force-aligned, so subtitle formats reject them.
+private func parseBatchTask(
+    _ fields: [String: String],
+    format: String,
+    batchModel: ASRModelDescriptor
+) -> Result<BatchASRTask, BatchTaskRejection> {
+    let speakerLabels = parseDebugFlag(fields["speaker_labels"])
+    let target = fields["translate_to"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let reject: (HTTPResponse) -> Result<BatchASRTask, BatchTaskRejection> = { .failure(BatchTaskRejection(response: $0)) }
+
+    if speakerLabels, !target.isEmpty {
+        return reject(invalidRequestResponse("speaker_labels cannot be combined with translate_to.", param: "speaker_labels"))
+    }
+    if speakerLabels {
+        guard batchModel.capabilities.speakerLabels else {
+            return reject(missingCapabilityResponse(
+                param: "speaker_labels", capability: "speaker labels", role: "batch", model: batchModel
+            ))
+        }
+        guard format == "json" || format == "text" else {
+            return reject(invalidRequestResponse(
+                "speaker_labels supports response_format json or text, not \(format).", param: "speaker_labels"
+            ))
+        }
+        return .success(.speakerLabels)
+    }
+    if !target.isEmpty {
+        guard batchModel.capabilities.translation else {
+            return reject(missingCapabilityResponse(
+                param: "translate_to", capability: "translation", role: "batch", model: batchModel
+            ))
+        }
+        guard format == "json" || format == "text" else {
+            return reject(invalidRequestResponse(
+                "translate_to supports response_format json or text, not \(format).", param: "translate_to"
+            ))
+        }
+        return .success(.translate(to: target))
+    }
+    return .success(.transcribe)
 }
 
 private enum MultipartUploadParseResult {

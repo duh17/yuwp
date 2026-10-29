@@ -631,30 +631,6 @@ struct StablePrefixCommitterTests {
         #expect(result.committedDelta.isEmpty)
     }
 
-    @Test func r2t2ModelPathsSelectStablePrefixAndQwenKeepsRollback() {
-        let r2t2 = URL(fileURLWithPath: "/tmp/mlx-community--Confucius4-R2T2-bf16")
-        let eightBit = URL(fileURLWithPath: "/models/Confucius4-R2T2-8bit")
-        let qwen = URL(fileURLWithPath: "/tmp/mlx-community--Qwen3-ASR-1.7B-bf16")
-
-        #expect(StreamConfig.isR2T2Model(at: r2t2))
-        #expect(StreamConfig.isR2T2Model(at: eightBit))
-        #expect(!StreamConfig.isR2T2Model(at: qwen))
-
-        let r2t2Config = StreamConfig.forModel(at: r2t2)
-        #expect(r2t2Config.decodeMode == .stablePrefix)
-        #expect(r2t2Config.chunkSec == 0.16)
-        #expect(r2t2Config.batchRetranscribe == false)
-
-        let qwenConfig = StreamConfig.forModel(at: qwen, batchRetranscribe: true)
-        #expect(qwenConfig.decodeMode == .rollbackBatch)
-        #expect(qwenConfig.chunkSec == 1.75)
-        #expect(qwenConfig.rollback == 5)
-        #expect(qwenConfig.unfixedChunks == 2)
-        #expect(qwenConfig.maxPrefixTokens == 20)
-        #expect(qwenConfig.repetitionPenalty == 1.3)
-        #expect(qwenConfig.batchRetranscribe == true)
-    }
-
     @Test func stablePrefixConfigDisablesLiveRewriteKnobs() {
         let config = StreamConfig.stablePrefix(chunkSec: 0.16)
 

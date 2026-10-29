@@ -627,7 +627,7 @@ private func runMain() throws {
             finalizationPass: parsed.finalizationPass
         )
     case nil:
-        if StreamConfig.isR2T2Model(at: modelURL) {
+        if transcriber.descriptor.capabilities.streaming == .stablePrefix {
             config = .stablePrefix(
                 chunkSec: parsed.chunkSecExplicit ? parsed.chunkSec : 0.16,
                 finalizationPass: parsed.finalizationPass

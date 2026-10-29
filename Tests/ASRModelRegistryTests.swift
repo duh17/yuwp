@@ -1,0 +1,189 @@
+import Foundation
+import Testing
+@testable import ASRServerSupport
+@testable import NativeASR
+
+@Suite("ASR model registry")
+struct ASRModelRegistryTests {
+    // Qwen3-ASR and its R2T2 fine-tune ship the same config.json; only the
+    // model card's lineage tells them apart, whatever the directory is called.
+    @Test func r2t2IsResolvedFromModelCardLineageNotPath() throws {
+        let r2t2 = try modelDirectory(
+            named: "plain-name", config: qwen3ASRConfig,
+            readme: "---\nlicense: other\nbase_model: netease-youdao/Confucius4-R2T2\nbase_model_relation: quantized\n---\n# R2T2"
+        )
+        let misleadingName = try modelDirectory(named: "Confucius4-R2T2-8bit", config: qwen3ASRConfig, readme: nil)
+        let listedLineage = try modelDirectory(
+            named: "listed", config: qwen3ASRConfig,
+            readme: "---\nbase_model:\n  - \"netease-youdao/Confucius4-R2T2\"\n---\n"
+        )
+
+        #expect(try ASRModelDescriptor.resolve(at: r2t2).family == .confucius4R2T2)
+        #expect(try ASRModelDescriptor.resolve(at: listedLineage).family == .confucius4R2T2)
+        #expect(try ASRModelDescriptor.resolve(at: misleadingName).family == .qwen3ASR)
+    }
+
+    @Test func streamingModeFollowsTheResolvedFamily() throws {
+        let r2t2 = try ASRModelDescriptor.resolve(at: modelDirectory(
+            named: "r2t2", config: qwen3ASRConfig, readme: "---\nbase_model: netease-youdao/Confucius4-R2T2\n---\n"
+        ))
+        let qwen = try ASRModelDescriptor.resolve(at: modelDirectory(named: "qwen", config: qwen3ASRConfig, readme: nil))
+
+        let r2t2Config = StreamConfig.forModel(r2t2)
+        #expect(r2t2.capabilities.streaming == .stablePrefix)
+        #expect(r2t2Config.decodeMode == .stablePrefix)
+        #expect(r2t2Config.chunkSec == 0.16)
+        #expect(r2t2Config.batchRetranscribe == false)
+
+        let qwenConfig = StreamConfig.forModel(qwen, batchRetranscribe: true)
+        #expect(qwen.capabilities.streaming == .rollback)
+        #expect(qwenConfig.decodeMode == .rollbackBatch)
+        #expect(qwenConfig.chunkSec == 1.75)
+        #expect(qwenConfig.batchRetranscribe == true)
+    }
+
+    @Test func alignerAndUnknownCheckpointsAreNotTranscriptionModels() throws {
+        let aligner = try modelDirectory(
+            named: "aligner",
+            config: ["model_type": "qwen3_asr", "thinker_config": ["classify_num": 5000]],
+            readme: nil
+        )
+        let unknown = try modelDirectory(named: "whisper", config: ["model_type": "whisper"], readme: nil)
+
+        #expect(throws: ASRModelDescriptorError.forcedAligner(aligner)) {
+            try ASRModelDescriptor.resolve(at: aligner)
+        }
+        #expect(throws: ASRModelDescriptorError.unsupportedModelType("whisper", unknown)) {
+            try ASRModelDescriptor.resolve(at: unknown)
+        }
+    }
+
+    @Test func memoryEstimateCountsShardedWeightsBehindSymlinks() throws {
+        let directory = try modelDirectory(named: "sharded", config: qwen3ASRConfig, readme: nil)
+        let blob = directory.appendingPathComponent("blob")
+        try Data(count: 3_000).write(to: blob)
+        try Data(count: 2_000).write(to: directory.appendingPathComponent("model-00002-of-00002.safetensors"))
+        try FileManager.default.createSymbolicLink(
+            at: directory.appendingPathComponent("model-00001-of-00002.safetensors"), withDestinationURL: blob
+        )
+
+        #expect(try ASRModelDescriptor.resolve(at: directory).capabilities.approximateMemoryBytes == 5_000)
+    }
+
+    @Test func infoReportsEachRoleWithItsCapabilities() throws {
+        let context = routeContext(roles: testRoles(live: "r2t2", liveFamily: .confucius4R2T2, batch: "qwen"))
+        let response = routeRequest(HTTPRequest(method: "GET", path: "/v1/info", headers: [:], body: Data()), context: context)
+        let json = try #require(try JSONSerialization.jsonObject(with: response.body) as? [String: Any])
+        let roles = try #require(json["roles"] as? [String: [String: Any]])
+        let live = try #require(roles["live"])
+        let batch = try #require(roles["batch"])
+        let liveCapabilities = try #require(live["capabilities"] as? [String: Any])
+
+        #expect(live["model"] as? String == "r2t2")
+        #expect(live["family"] as? String == "confucius4-r2t2")
+        #expect(liveCapabilities["streaming"] as? String == "stable_prefix")
+        #expect(liveCapabilities["speaker_labels"] as? Bool == false)
+        #expect(batch["model"] as? String == "qwen")
+        #expect(batch["family"] as? String == "qwen3-asr")
+        #expect(json["final_accuracy_pass_model"] as? String == "qwen")
+    }
+
+    @Test(arguments: [("speaker_labels", "true"), ("translate_to", "German")])
+    func batchRequestForMissingCapabilityIsRejectedNamingTheParameter(field: String, value: String) throws {
+        let manager = RecordingBatchManager()
+        let response = routeRequest(
+            batchRequest(fields: [field: value]),
+            context: routeContext(roles: testRoles(live: "qwen"), manager: manager)
+        )
+        let json = try #require(try JSONSerialization.jsonObject(with: response.body) as? [String: Any])
+        let error = try #require(json["error"] as? [String: Any])
+
+        #expect(response.status == 400)
+        #expect(error["param"] as? String == field)
+        #expect((error["message"] as? String)?.contains("qwen3-asr") == true)
+        #expect(manager.tasks.isEmpty)
+    }
+}
+
+// MARK: - Helpers shared with other route tests
+
+func testRoles(
+    live: String,
+    liveFamily: ASRModelFamily = .qwen3ASR,
+    batch: String? = nil,
+    batchFamily: ASRModelFamily = .qwen3ASR
+) -> ASRModelRoles {
+    ASRModelRoles(
+        live: ASRModelDescriptor(family: liveFamily, directory: URL(fileURLWithPath: "/models/\(live)"), weightBytes: 0),
+        batch: batch.map {
+            ASRModelDescriptor(family: batchFamily, directory: URL(fileURLWithPath: "/models/\($0)"), weightBytes: 0)
+        }
+    )
+}
+
+private nonisolated(unsafe) let qwen3ASRConfig: [String: Any] = [
+    "model_type": "qwen3_asr",
+    "thinker_config": ["model_type": "qwen3_asr", "text_config": ["model_type": "qwen3"]],
+]
+
+private func modelDirectory(named name: String, config: [String: Any], readme: String?) throws -> URL {
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("yuwp-registry-\(UUID().uuidString)", isDirectory: true)
+        .appendingPathComponent(name, isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    try JSONSerialization.data(withJSONObject: config).write(to: directory.appendingPathComponent("config.json"))
+    if let readme {
+        try Data(readme.utf8).write(to: directory.appendingPathComponent("README.md"))
+    }
+    return directory
+}
+
+private func routeContext(roles: ASRModelRoles, manager: RecordingBatchManager = RecordingBatchManager()) -> ASRRouteContext {
+    ASRRouteContext(
+        manager: manager,
+        aligner: nil,
+        vad: nil,
+        roles: roles,
+        batchRetranscribeEnabled: true,
+        loadAudio: { _ in Array(repeating: 0, count: 16_000) }
+    )
+}
+
+private func batchRequest(fields: [String: String]) -> HTTPRequest {
+    let boundary = "Boundary-\(UUID().uuidString)"
+    var body = ""
+    for (name, value) in fields.sorted(by: { $0.key < $1.key }) {
+        body += "--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n"
+    }
+    body += "--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"clip.wav\"\r\n"
+    body += "Content-Type: audio/wav\r\n\r\n\u{0}\r\n--\(boundary)--\r\n"
+    return HTTPRequest(
+        method: "POST",
+        path: "/v1/audio/transcriptions",
+        headers: ["content-type": "multipart/form-data; boundary=\(boundary)"],
+        body: Data(body.utf8)
+    )
+}
+
+final class RecordingBatchManager: ASRServing, @unchecked Sendable {
+    var tasks: [BatchASRTask] = []
+
+    func create(language: String?, contextualStrings: [String], endpointingMs: Int?) -> String { "sid" }
+    func feed(_ sid: String, pcmData: Data) -> [String: Any]? { nil }
+    func stop(_ sid: String) -> [String: Any]? { nil }
+
+    func transcribeAudio(audio: [Float], language: String?, temperature: Float) throws -> TranscriptionResult {
+        TranscriptionResult(text: "", language: language, audioDuration: 0, processingTime: 0)
+    }
+
+    func transcribeChunk(audio: [Float], language: String?, temperature: Float, task: BatchASRTask) throws -> TranscriptionResult {
+        tasks.append(task)
+        return TranscriptionResult(text: "text", language: language, audioDuration: 1, processingTime: 0)
+    }
+
+    func subtitleItems(
+        audio: [Float], transcript: String?, language: String?, temperature: Float, aligner: ForcedAligner
+    ) throws -> (transcript: String, language: String, items: [ForcedAlignItem]) {
+        ("", language ?? "English", [])
+    }
+}

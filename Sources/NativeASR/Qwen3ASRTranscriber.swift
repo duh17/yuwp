@@ -49,15 +49,15 @@ private final class TokenizerLoadBox: @unchecked Sendable {
     }
 }
 
-public final class Qwen3ASRTranscriber: @unchecked Sendable {
+public final class Qwen3ASRTranscriber: BatchASRTranscriber, @unchecked Sendable {
     public let model: Qwen3ASRModel
     public let tokenizer: Qwen3ASRTokenizer
-    public let modelDirectory: URL
+    public let descriptor: ASRModelDescriptor
 
-    private init(model: Qwen3ASRModel, tokenizer: Qwen3ASRTokenizer, modelDirectory: URL) {
+    private init(model: Qwen3ASRModel, tokenizer: Qwen3ASRTokenizer, descriptor: ASRModelDescriptor) {
         self.model = model
         self.tokenizer = tokenizer
-        self.modelDirectory = modelDirectory
+        self.descriptor = descriptor
     }
 
 #if YUWP_INTERNAL_DIAGNOSTICS
@@ -67,7 +67,10 @@ public final class Qwen3ASRTranscriber: @unchecked Sendable {
         tokenizer: Qwen3ASRTokenizer,
         modelDirectory: URL = URL(fileURLWithPath: "/tmp/yuwp-stop-tail-test", isDirectory: true)
     ) -> Qwen3ASRTranscriber {
-        Qwen3ASRTranscriber(model: model, tokenizer: tokenizer, modelDirectory: modelDirectory)
+        Qwen3ASRTranscriber(
+            model: model, tokenizer: tokenizer,
+            descriptor: ASRModelDescriptor(family: .qwen3ASR, directory: modelDirectory, weightBytes: 0)
+        )
     }
 #endif
 
@@ -76,6 +79,12 @@ public final class Qwen3ASRTranscriber: @unchecked Sendable {
     /// Load model and tokenizer from a local directory.
     /// - Parameter directory: Path to directory with config.json, model.safetensors, vocab.json, merges.txt
     public static func load(from directory: URL) throws -> Qwen3ASRTranscriber {
+        try load(ASRModelDescriptor.resolve(at: directory))
+    }
+
+    /// Load a Qwen3-ASR-architecture checkpoint (Qwen3-ASR or its R2T2 fine-tune).
+    public static func load(_ descriptor: ASRModelDescriptor) throws -> Qwen3ASRTranscriber {
+        let directory = descriptor.directory
         fputs("[NativeASR] Loading model from \(directory.path)...\n", stderr)
         let t0 = Date()
 
@@ -97,7 +106,7 @@ public final class Qwen3ASRTranscriber: @unchecked Sendable {
         let elapsed = Date().timeIntervalSince(t0)
         fputs("[NativeASR] Model loaded in \(String(format: "%.1f", elapsed))s\n", stderr)
 
-        return Qwen3ASRTranscriber(model: model, tokenizer: tokenizer, modelDirectory: directory)
+        return Qwen3ASRTranscriber(model: model, tokenizer: tokenizer, descriptor: descriptor)
     }
 
     // MARK: - Metal Warmup
@@ -117,6 +126,20 @@ public final class Qwen3ASRTranscriber: @unchecked Sendable {
     }
 
     // MARK: - Transcription
+
+    public func transcribe(audio: [Float], request: BatchASRRequest) throws -> TranscriptionResult {
+        guard request.task == .transcribe else {
+            throw BatchASRError.unsupportedTask(family: descriptor.family)
+        }
+        return try transcribe(
+            audio: audio,
+            language: request.language,
+            temperature: request.temperature,
+            vocabularyHints: request.vocabularyHints,
+            systemContext: request.systemContext,
+            draftText: request.draftText
+        )
+    }
 
     /// Transcribe audio from a WAV file.
     public func transcribe(

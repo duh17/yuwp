@@ -1,0 +1,219 @@
+import Foundation
+
+/// Model families Yuwp can load. A family fixes the architecture, the prompt
+/// format and the capabilities below; it is resolved from the checkpoint's own
+/// metadata, never from its path.
+public enum ASRModelFamily: String, Sendable, CaseIterable {
+    case qwen3ASR = "qwen3-asr"
+    /// NetEase Youdao's append-only streaming fine-tune of Qwen3-ASR-1.7B.
+    case confucius4R2T2 = "confucius4-r2t2"
+}
+
+/// How a model can serve live dictation.
+public enum ASRStreamingMode: String, Sendable {
+    /// Re-decode with token rollback and batch correction (Qwen3-ASR).
+    case rollback
+    /// Append-only longest stable prefix (R2T2).
+    case stablePrefix = "stable_prefix"
+    /// Offline only: the model cannot serve the live role.
+    case none
+}
+
+public struct ASRModelCapabilities: Sendable, Equatable {
+    public let streaming: ASRStreamingMode
+    /// File transcription, subtitles and the stop-time final pass.
+    public let batch: Bool
+    /// Vocabulary / contextual-string hints in the prompt.
+    public let contextHints: Bool
+    public let speakerLabels: Bool
+    public let translation: Bool
+    /// Word timestamps from the model itself (subtitles otherwise use the forced aligner).
+    public let nativeTimestamps: Bool
+    /// Rough resident size: the checkpoint's weight bytes.
+    public let approximateMemoryBytes: Int64
+}
+
+public extension ASRModelFamily {
+    func capabilities(weightBytes: Int64) -> ASRModelCapabilities {
+        switch self {
+        case .qwen3ASR:
+            return ASRModelCapabilities(
+                streaming: .rollback, batch: true, contextHints: true, speakerLabels: false,
+                translation: false, nativeTimestamps: false, approximateMemoryBytes: weightBytes
+            )
+        case .confucius4R2T2:
+            return ASRModelCapabilities(
+                streaming: .stablePrefix, batch: true, contextHints: true, speakerLabels: false,
+                translation: false, nativeTimestamps: false, approximateMemoryBytes: weightBytes
+            )
+        }
+    }
+}
+
+/// One loaded (or loadable) ASR checkpoint: its family and what it can do.
+public struct ASRModelDescriptor: Sendable, Equatable {
+    public let family: ASRModelFamily
+    public let directory: URL
+    public let weightBytes: Int64
+
+    public init(family: ASRModelFamily, directory: URL, weightBytes: Int64) {
+        self.family = family
+        self.directory = directory
+        self.weightBytes = weightBytes
+    }
+
+    public var name: String { directory.lastPathComponent }
+    public var capabilities: ASRModelCapabilities { family.capabilities(weightBytes: weightBytes) }
+
+    /// Resolve the family from `config.json`. Qwen3-ASR and its R2T2 fine-tune
+    /// ship byte-identical configs, so the R2T2 variant is read from the model
+    /// card's declared lineage (`base_model` in README.md front matter).
+    public static func resolve(at directory: URL) throws -> ASRModelDescriptor {
+        let configURL = directory.appendingPathComponent("config.json")
+        guard let data = FileManager.default.contents(atPath: configURL.path) else {
+            throw ASRModelDescriptorError.missingConfig(directory)
+        }
+        guard let config = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            throw ASRModelDescriptorError.unreadableConfig(directory)
+        }
+        let modelType = config["model_type"] as? String ?? ""
+        let family: ASRModelFamily
+        switch modelType {
+        case "qwen3_asr":
+            if let thinker = config["thinker_config"] as? [String: Any], thinker["classify_num"] != nil {
+                throw ASRModelDescriptorError.forcedAligner(directory)
+            }
+            family = declaresR2T2Lineage(directory) ? .confucius4R2T2 : .qwen3ASR
+        default:
+            throw ASRModelDescriptorError.unsupportedModelType(modelType, directory)
+        }
+        return ASRModelDescriptor(family: family, directory: directory, weightBytes: weightBytes(in: directory))
+    }
+
+    static let r2t2BaseModel = "netease-youdao/confucius4-r2t2"
+
+    static func declaresR2T2Lineage(_ directory: URL) -> Bool {
+        guard let card = try? String(contentsOf: directory.appendingPathComponent("README.md"), encoding: .utf8) else {
+            return false
+        }
+        return modelCardBaseModels(card).contains { $0.lowercased() == r2t2BaseModel }
+    }
+
+    /// `base_model` entries from a Hugging Face model card's YAML front matter,
+    /// as a scalar (`base_model: org/name`) or a block list.
+    static func modelCardBaseModels(_ card: String) -> [String] {
+        let lines = card.split(separator: "\n", omittingEmptySubsequences: false).map {
+            $0.trimmingCharacters(in: .whitespaces)
+        }
+        guard lines.first == "---", let end = lines.dropFirst().firstIndex(of: "---") else { return [] }
+        let unquote: (Substring) -> String = {
+            $0.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+        }
+        var result: [String] = []
+        var inList = false
+        for line in lines[1 ..< end] {
+            if inList, line.hasPrefix("- ") {
+                result.append(unquote(line.dropFirst(2)))
+                continue
+            }
+            inList = false
+            guard line.hasPrefix("base_model:") else { continue }
+            let value = unquote(line.dropFirst("base_model:".count))
+            if value.isEmpty { inList = true } else { result.append(value) }
+        }
+        return result
+    }
+
+    static func weightBytes(in directory: URL) -> Int64 {
+        let files = (try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
+        )) ?? []
+        return files.filter { $0.pathExtension == "safetensors" }.reduce(0) { total, file in
+            // Hugging Face snapshots are symlinks into blobs/.
+            let size = (try? FileManager.default.attributesOfItem(atPath: file.resolvingSymlinksInPath().path)[.size])
+                as? NSNumber
+            return total + (size?.int64Value ?? 0)
+        }
+    }
+}
+
+public enum ASRModelDescriptorError: LocalizedError, Equatable {
+    case missingConfig(URL)
+    case unreadableConfig(URL)
+    case unsupportedModelType(String, URL)
+    case forcedAligner(URL)
+
+    public var errorDescription: String? {
+        switch self {
+        case .missingConfig(let url):
+            return "No config.json in \(url.path)"
+        case .unreadableConfig(let url):
+            return "config.json in \(url.path) is not a JSON object"
+        case .unsupportedModelType(let type, let url):
+            return "Unsupported ASR model_type '\(type.isEmpty ? "(none)" : type)' in \(url.path)"
+        case .forcedAligner(let url):
+            return "\(url.path) is a forced aligner, not a transcription model; pass it as --aligner-model"
+        }
+    }
+}
+
+// MARK: - Batch role
+
+/// What a batch request asks the model to produce.
+public enum BatchASRTask: Sendable, Equatable {
+    case transcribe
+    /// Speech translation into the named target language.
+    case translate(to: String)
+    /// Transcript with the model's own speaker tags.
+    case speakerLabels
+}
+
+public struct BatchASRRequest: Sendable {
+    public var language: String?
+    public var temperature: Float
+    public var vocabularyHints: [String]
+    /// Verbatim system context (realtime `prompt`).
+    public var systemContext: String?
+    /// Acceleration hint only; families without draft verification ignore it.
+    public var draftText: String?
+    public var task: BatchASRTask
+
+    public init(
+        language: String? = nil,
+        temperature: Float = 0,
+        vocabularyHints: [String] = [],
+        systemContext: String? = nil,
+        draftText: String? = nil,
+        task: BatchASRTask = .transcribe
+    ) {
+        self.language = language
+        self.temperature = temperature
+        self.vocabularyHints = vocabularyHints
+        self.systemContext = systemContext
+        self.draftText = draftText
+        self.task = task
+    }
+}
+
+/// The batch slot: file transcription, subtitles and the stop-time final pass.
+/// Implementations are not thread-safe; callers serialize through their inference lock.
+public protocol BatchASRTranscriber: AnyObject, Sendable {
+    var descriptor: ASRModelDescriptor { get }
+    func transcribe(audio: [Float], request: BatchASRRequest) throws -> TranscriptionResult
+    func warmup() throws
+}
+
+public extension BatchASRTranscriber {
+    var modelDirectory: URL { descriptor.directory }
+}
+
+public enum BatchASRError: LocalizedError, Equatable {
+    case unsupportedTask(family: ASRModelFamily)
+
+    public var errorDescription: String? {
+        switch self {
+        case .unsupportedTask(let family):
+            return "The \(family.rawValue) family only transcribes"
+        }
+    }
+}
