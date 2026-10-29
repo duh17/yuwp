@@ -5,8 +5,8 @@ import Foundation
 /// This is intentionally a display-layer joiner, not semantic normalization.
 /// It decides whether adjacent token fragments should be concatenated or
 /// separated by a space based on script and punctuation boundaries.
-enum ScriptClassifier {
-    static func isCJK(_ scalar: Unicode.Scalar) -> Bool {
+public enum ScriptClassifier {
+    public static func isCJK(_ scalar: Unicode.Scalar) -> Bool {
         let c = scalar.value
         return (0x4E00 ... 0x9FFF).contains(c)
             || (0x3400 ... 0x4DBF).contains(c)
@@ -17,7 +17,7 @@ enum ScriptClassifier {
             || (0xF900 ... 0xFAFF).contains(c)
     }
 
-    static func isCompactScript(_ scalar: Unicode.Scalar) -> Bool {
+    public static func isCompactScript(_ scalar: Unicode.Scalar) -> Bool {
         if isCJK(scalar) { return true }
         let c = scalar.value
         return (0x3040 ... 0x309F).contains(c)   // Hiragana
@@ -26,7 +26,7 @@ enum ScriptClassifier {
             || (0xFF66 ... 0xFF9D).contains(c)   // Half-width Katakana
     }
 
-    static func isCompactScript(_ character: Character) -> Bool {
+    public static func isCompactScript(_ character: Character) -> Bool {
         character.unicodeScalars.contains(where: isCompactScript)
     }
 }

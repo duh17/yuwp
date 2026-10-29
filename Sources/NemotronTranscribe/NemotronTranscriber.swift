@@ -26,19 +26,23 @@ public final class NemotronTranscriber: BatchASRTranscriber, @unchecked Sendable
     private let language: NemotronHLanguageModel
     private let tokenizer: any Tokenizer
     private let audioTokenID: Int
+    /// Loaded when the checkpoint has the `ctc_timestamp/` sidecar.
+    private let timestampHead: NemotronTimestampHead?
 
     private init(
         descriptor: ASRModelDescriptor,
         config: NemotronTranscribeConfig,
         perception: NemotronPerception,
         language: NemotronHLanguageModel,
-        tokenizer: any Tokenizer
+        tokenizer: any Tokenizer,
+        timestampHead: NemotronTimestampHead?
     ) throws {
         self.descriptor = descriptor
         self.config = config
         self.perception = perception
         self.language = language
         self.tokenizer = tokenizer
+        self.timestampHead = timestampHead
         let ids = tokenizer.encode(text: config.audioLocatorTag, addSpecialTokens: false)
         guard ids.count == 1 else {
             throw NemotronTranscribeError.tokenizer("\(config.audioLocatorTag) must be a single token")
@@ -58,13 +62,20 @@ public final class NemotronTranscriber: BatchASRTranscriber, @unchecked Sendable
         let perception = try NemotronPerception(config: config, weights: weights)
         let language = try NemotronHLanguageModel(config: config.language, weights: weights)
         eval(weights.all)
-        fputs("[Nemotron] Model loaded in \(String(format: "%.1f", Date().timeIntervalSince(started)))s\n", stderr)
+        var timestampHead: NemotronTimestampHead?
+        if descriptor.hasTimestampHead {
+            let head = directory.appendingPathComponent(ASRModelDescriptor.timestampHeadDirectory)
+            timestampHead = try NemotronTimestampHead(directory: head, tokenizer: try loadTokenizer(head))
+        }
+        fputs("[Nemotron] Model loaded in \(String(format: "%.1f", Date().timeIntervalSince(started)))s"
+            + (timestampHead == nil ? "" : " with its CTC timestamp head") + "\n", stderr)
         return try NemotronTranscriber(
-            descriptor: descriptor, config: config, perception: perception, language: language, tokenizer: tokenizer
+            descriptor: descriptor, config: config, perception: perception, language: language, tokenizer: tokenizer,
+            timestampHead: timestampHead
         )
     }
 
-    private static func loadTokenizer(_ directory: URL) throws -> any Tokenizer {
+    static func loadTokenizer(_ directory: URL) throws -> any Tokenizer {
         final class Box: @unchecked Sendable { var result: Result<any Tokenizer, Error>? }
         let box = Box()
         let done = DispatchSemaphore(value: 0)
@@ -100,19 +111,53 @@ public final class NemotronTranscriber: BatchASRTranscriber, @unchecked Sendable
         guard audio.count >= config.mel.hopLength * config.asrEncoder.subsampling else {
             return TranscriptionResult(text: "", language: resultLanguage, audioDuration: duration, processingTime: 0)
         }
-        let tokens = generate(
-            audio: MLXArray(audio),
-            prompt: Self.userPrompt(for: request),
-            maxTokens: maxTokens ?? Self.tokenBudget(duration: duration),
-            temperature: request.temperature
+        let text = transcript(
+            audioEmbeddings: perception.encode(MLXArray(audio)).embeddings, request: request,
+            maxTokens: maxTokens ?? Self.tokenBudget(duration: duration)
         )
-        let text = Self.cleanupGenerationLoops(
-            tokenizer.decode(tokens: tokens, skipSpecialTokens: false)
-        ).trimmingCharacters(in: .whitespacesAndNewlines)
         return TranscriptionResult(
             text: text, language: resultLanguage, audioDuration: duration,
             processingTime: Date().timeIntervalSince(started)
         )
+    }
+
+    private func transcript(audioEmbeddings: MLXArray, request: BatchASRRequest, maxTokens: Int) -> String {
+        let tokens = generate(
+            audioEmbeddings: audioEmbeddings,
+            prompt: Self.userPrompt(for: request),
+            maxTokens: maxTokens,
+            temperature: request.temperature
+        )
+        return Self.cleanupGenerationLoops(
+            tokenizer.decode(tokens: tokens, skipSpecialTokens: false)
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    // MARK: - Native timestamps
+
+    public func timedTranscription(
+        audio: [Float], request: BatchASRRequest, transcript supplied: String?
+    ) throws -> TimedTranscription {
+        guard let timestampHead else { throw BatchASRError.noNativeTimestamps(family: descriptor.family) }
+        guard request.task == .transcribe else { throw BatchASRError.unsupportedTask(family: descriptor.family) }
+        let started = Date()
+        let duration = Double(audio.count) / Double(ASRAudio.sampleRate)
+        func result(_ text: String) -> TranscriptionResult {
+            TranscriptionResult(
+                text: text, language: request.language, audioDuration: duration,
+                processingTime: Date().timeIntervalSince(started)
+            )
+        }
+        guard audio.count >= config.mel.hopLength * config.asrEncoder.subsampling else {
+            return TimedTranscription(result: result(supplied ?? ""), items: [])
+        }
+        let encoded = perception.encode(MLXArray(audio))
+        let text = supplied?.trimmingCharacters(in: .whitespacesAndNewlines)
+            ?? transcript(audioEmbeddings: encoded.embeddings, request: request,
+                          maxTokens: Self.tokenBudget(duration: duration))
+        let items = NemotronWordTimestamps(head: timestampHead, fusion: config.fusion)
+            .items(transcript: text, encoded: encoded, duration: duration)
+        return TimedTranscription(result: result(text), items: items)
     }
 
     /// Room for dense speech and speaker tags; a looping decode stops here.
@@ -169,8 +214,8 @@ public final class NemotronTranscriber: BatchASRTranscriber, @unchecked Sendable
 
     // MARK: - Generation
 
-    private func generate(audio: MLXArray, prompt: String, maxTokens: Int, temperature: Float) -> [Int] {
-        let embeddings = inputEmbeddings(audioEmbeddings: perception(audio), userPrompt: prompt)
+    private func generate(audioEmbeddings: MLXArray, prompt: String, maxTokens: Int, temperature: Float) -> [Int] {
+        let embeddings = inputEmbeddings(audioEmbeddings: audioEmbeddings, userPrompt: prompt)
         let (logprobs, cache) = prefill(embeddings)
         return decode(
             first: sample(logprobs, temperature: temperature), cache: cache, maxTokens: maxTokens, temperature: temperature

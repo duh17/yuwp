@@ -27,6 +27,12 @@ final class NemotronWeights: @unchecked Sendable {
         self.bits = bits
     }
 
+    init(arrays: [String: MLXArray], groupSize: Int = 64, bits: Int = 4) {
+        self.arrays = arrays
+        self.groupSize = groupSize
+        self.bits = bits
+    }
+
     var all: [MLXArray] { Array(arrays.values) }
 
     func callAsFunction(_ key: String) throws -> MLXArray {

@@ -29,14 +29,17 @@ public struct ASRModelCapabilities: Sendable, Equatable {
     public let contextHints: Bool
     public let speakerLabels: Bool
     public let translation: Bool
-    /// Word timestamps from the model itself (subtitles otherwise use the forced aligner).
+    /// Word timestamps from the model's own head; subtitles default to them
+    /// and otherwise use the forced aligner.
     public let nativeTimestamps: Bool
     /// Rough resident size: the checkpoint's weight bytes.
     public let approximateMemoryBytes: Int64
 }
 
 public extension ASRModelFamily {
-    func capabilities(weightBytes: Int64) -> ASRModelCapabilities {
+    /// `timestampHead`: the checkpoint ships the optional timestamp head the
+    /// family needs for native timestamps.
+    func capabilities(weightBytes: Int64, timestampHead: Bool) -> ASRModelCapabilities {
         switch self {
         case .qwen3ASR:
             return ASRModelCapabilities(
@@ -49,10 +52,10 @@ public extension ASRModelFamily {
                 translation: false, nativeTimestamps: false, approximateMemoryBytes: weightBytes
             )
         case .nemotronTranscribe:
-            // The checkpoint's CTC timestamp head is not loaded; subtitles use the forced aligner.
+            // The CTC timestamp head is a sidecar: quantized exports drop it.
             return ASRModelCapabilities(
                 streaming: .none, batch: true, contextHints: true, speakerLabels: true,
-                translation: true, nativeTimestamps: false, approximateMemoryBytes: weightBytes
+                translation: true, nativeTimestamps: timestampHead, approximateMemoryBytes: weightBytes
             )
         }
     }
@@ -63,11 +66,16 @@ public struct ASRModelDescriptor: Sendable, Equatable {
     public let family: ASRModelFamily
     public let directory: URL
     public let weightBytes: Int64
+    /// Nemotron's CTC timestamp head sits in `ctc_timestamp/` next to the weights.
+    public let hasTimestampHead: Bool
 
-    public init(family: ASRModelFamily, directory: URL, weightBytes: Int64) {
+    public static let timestampHeadDirectory = "ctc_timestamp"
+
+    public init(family: ASRModelFamily, directory: URL, weightBytes: Int64, hasTimestampHead: Bool = false) {
         self.family = family
         self.directory = directory
         self.weightBytes = weightBytes
+        self.hasTimestampHead = hasTimestampHead
     }
 
     /// Directory name; for a Hugging Face cache snapshot, the repo folder
@@ -80,7 +88,9 @@ public struct ASRModelDescriptor: Sendable, Equatable {
         }
         return directory.lastPathComponent
     }
-    public var capabilities: ASRModelCapabilities { family.capabilities(weightBytes: weightBytes) }
+    public var capabilities: ASRModelCapabilities {
+        family.capabilities(weightBytes: weightBytes, timestampHead: hasTimestampHead)
+    }
 
     /// Resolve the family from `config.json`. Qwen3-ASR and its R2T2 fine-tune
     /// ship byte-identical configs, so the R2T2 variant is read from the model
@@ -106,7 +116,15 @@ public struct ASRModelDescriptor: Sendable, Equatable {
         default:
             throw ASRModelDescriptorError.unsupportedModelType(modelType, directory)
         }
-        return ASRModelDescriptor(family: family, directory: directory, weightBytes: weightBytes(in: directory))
+        let head = directory.appendingPathComponent(timestampHeadDirectory)
+        let hasTimestampHead = family == .nemotronTranscribe
+            && ["ctc_timestamp.safetensors", "tokenizer.json"].allSatisfy {
+                FileManager.default.fileExists(atPath: head.appendingPathComponent($0).path)
+            }
+        return ASRModelDescriptor(
+            family: family, directory: directory, weightBytes: weightBytes(in: directory),
+            hasTimestampHead: hasTimestampHead
+        )
     }
 
     static let r2t2BaseModel = "netease-youdao/confucius4-r2t2"
@@ -219,19 +237,40 @@ public struct BatchASRRequest: Sendable {
 public protocol BatchASRTranscriber: AnyObject, Sendable {
     var descriptor: ASRModelDescriptor { get }
     func transcribe(audio: [Float], request: BatchASRRequest) throws -> TranscriptionResult
+    /// Words timed by the model's own timestamp head (`nativeTimestamps`), in
+    /// seconds from the start of `audio`. A nil `transcript` transcribes the
+    /// audio first and reuses its encoder pass; otherwise `transcript` is aligned.
+    func timedTranscription(audio: [Float], request: BatchASRRequest, transcript: String?) throws -> TimedTranscription
     func warmup() throws
+}
+
+public struct TimedTranscription: Sendable {
+    public let result: TranscriptionResult
+    public let items: [ForcedAlignItem]
+
+    public init(result: TranscriptionResult, items: [ForcedAlignItem]) {
+        self.result = result
+        self.items = items
+    }
 }
 
 public extension BatchASRTranscriber {
     var modelDirectory: URL { descriptor.directory }
+
+    func timedTranscription(audio: [Float], request: BatchASRRequest, transcript: String?) throws -> TimedTranscription {
+        throw BatchASRError.noNativeTimestamps(family: descriptor.family)
+    }
 }
 
 public enum BatchASRError: LocalizedError, Equatable {
     case unsupportedTask(family: ASRModelFamily)
     case wrongFamily(expected: String, got: ASRModelFamily)
+    case noNativeTimestamps(family: ASRModelFamily)
 
     public var errorDescription: String? {
         switch self {
+        case .noNativeTimestamps(let family):
+            return "The \(family.rawValue) batch model has no timestamp head of its own"
         case .unsupportedTask(let family):
             return "The \(family.rawValue) family only transcribes"
         case .wrongFamily(let expected, let got):

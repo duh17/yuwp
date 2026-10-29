@@ -41,8 +41,16 @@ struct NemotronPerception {
         speakerKernel = stacked([sin(angles), cos(angles)], axis: -1).reshaped(-1, width)
     }
 
-    /// Audio embeddings for the language model: (1, ceil(frames / 8), hidden).
-    func callAsFunction(_ audio: MLXArray) -> MLXArray {
+    struct Output {
+        /// Audio embeddings for the language model: (1, encoderFrames, hidden).
+        let embeddings: MLXArray
+        /// Speech-encoder states before `asr_norm` and speaker fusion: (1, encoderFrames, d_model).
+        let asrStates: MLXArray
+    }
+
+    /// Both experts over 40 s windows; the language model reads `embeddings`,
+    /// the CTC timestamp head `asrStates`.
+    func encode(_ audio: MLXArray) -> Output {
         let features = frontEnd.features(audio)
         let factor = asrEncoder.config.subsampling
         let size = fusion.chunkFrames * factor
@@ -51,6 +59,7 @@ struct NemotronPerception {
         let normalized = NemotronAudioFrontEnd.normalize(features).asType(asrNorm.weight.dtype)
         var state = speakers.initialState()
         var outputs: [MLXArray] = []
+        var states: [MLXArray] = []
         let total = features.dim(-1)
         for start in stride(from: 0, to: total, by: size) {
             let end = min(start + size, total)
@@ -74,8 +83,12 @@ struct NemotronPerception {
             let output = fuse(encoded, probabilities)
             eval(output)
             outputs.append(output)
+            states.append(encoded)
         }
-        return projection(concatenated(outputs, axis: 1))
+        return Output(
+            embeddings: projection(concatenated(outputs, axis: 1)),
+            asrStates: concatenated(states, axis: 1)
+        )
     }
 
     private func fuse(_ states: MLXArray, _ probabilities: MLXArray) -> MLXArray {
