@@ -134,7 +134,7 @@ let package = Package(
         ),
         .target(
             name: "ASRServerSupport",
-            dependencies: ["NativeASR", "ASRIPC"],
+            dependencies: ["NativeASR", "NemotronTranscribe", "ASRIPC"],
             path: "Sources/ASRServerSupport"
         ),
         .executableTarget(

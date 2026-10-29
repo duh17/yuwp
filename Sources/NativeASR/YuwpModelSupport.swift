@@ -111,8 +111,11 @@ public enum YuwpModelSupport {
         return nil
     }
 
+    /// config.json, single-file or sharded safetensors, and a BPE vocabulary or tokenizer.json.
     private static func isValidModelDirectory(_ directory: URL) -> Bool {
-        let requiredFiles = ["config.json", "model.safetensors", "vocab.json", "merges.txt"]
-        return requiredFiles.allSatisfy { FileManager.default.fileExists(atPath: directory.appendingPathComponent($0).path) }
+        let exists: (String) -> Bool = { FileManager.default.fileExists(atPath: directory.appendingPathComponent($0).path) }
+        return exists("config.json")
+            && (exists("model.safetensors") || exists("model.safetensors.index.json"))
+            && ((exists("vocab.json") && exists("merges.txt")) || exists("tokenizer.json"))
     }
 }

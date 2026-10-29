@@ -88,6 +88,57 @@ struct ASRModelRegistryTests {
         #expect(json["final_accuracy_pass_model"] as? String == "qwen")
     }
 
+    @Test func nemotronIsAnOfflineBatchFamilyThatCannotBeTheLiveModel() throws {
+        let directory = try modelDirectory(named: "nemotron", config: ["model_type": "nemotron_transcribe"], readme: nil)
+        let descriptor = try ASRModelDescriptor.resolve(at: directory)
+
+        #expect(descriptor.family == .nemotronTranscribe)
+        #expect(descriptor.capabilities.streaming == .none)
+        #expect(descriptor.capabilities.batch)
+        #expect(descriptor.capabilities.speakerLabels && descriptor.capabilities.translation)
+        // Rejected from the config alone, before any weights load.
+        #expect(throws: ASRModelRoleError.notStreamingCapable(descriptor)) {
+            try loadLiveTranscriber(at: directory)
+        }
+    }
+
+    @Test func hfSnapshotIsNamedByRepoNotRevision() {
+        let snapshot = URL(fileURLWithPath: "/hub/models--nativ-community--Nemotron-4bit/snapshots/c47153ca")
+        #expect(ASRModelDescriptor(family: .nemotronTranscribe, directory: snapshot, weightBytes: 0).name
+            == "nativ-community--Nemotron-4bit")
+    }
+
+    @Test func batchModelWithTheCapabilityReceivesTheTask() throws {
+        let manager = RecordingBatchManager()
+        let context = routeContext(
+            roles: testRoles(live: "qwen", batch: "nemotron", batchFamily: .nemotronTranscribe), manager: manager
+        )
+
+        let labels = routeRequest(batchRequest(fields: ["speaker_labels": "true"]), context: context)
+        let translation = routeRequest(
+            batchRequest(fields: ["translate_to": "German", "response_format": "text"]), context: context
+        )
+
+        #expect(labels.status == 200)
+        #expect(translation.status == 200)
+        #expect(manager.tasks == [.speakerLabels, .translate(to: "German")])
+    }
+
+    @Test func speakerLabelsAndTranslationCannotBeSubtitled() throws {
+        let manager = RecordingBatchManager()
+        let context = routeContext(
+            roles: testRoles(live: "qwen", batch: "nemotron", batchFamily: .nemotronTranscribe), manager: manager
+        )
+        for (field, value) in [("speaker_labels", "true"), ("translate_to", "German")] {
+            let response = routeRequest(batchRequest(fields: [field: value, "response_format": "srt"]), context: context)
+            let json = try #require(try JSONSerialization.jsonObject(with: response.body) as? [String: Any])
+            let error = try #require(json["error"] as? [String: Any])
+            #expect(response.status == 400)
+            #expect(error["param"] as? String == field)
+        }
+        #expect(manager.tasks.isEmpty)
+    }
+
     @Test(arguments: [("speaker_labels", "true"), ("translate_to", "German")])
     func batchRequestForMissingCapabilityIsRejectedNamingTheParameter(field: String, value: String) throws {
         let manager = RecordingBatchManager()

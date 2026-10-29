@@ -1,5 +1,6 @@
 import Foundation
 import NativeASR
+import NemotronTranscribe
 
 /// The two model slots of one `yuwp-asr` process.
 public struct ASRModelRoles: Sendable, Equatable {
@@ -49,5 +50,7 @@ public func loadBatchTranscriber(at directory: URL) throws -> any BatchASRTransc
     switch descriptor.family {
     case .qwen3ASR, .confucius4R2T2:
         return try Qwen3ASRTranscriber.load(descriptor)
+    case .nemotronTranscribe:
+        return try NemotronTranscriber.load(descriptor)
     }
 }

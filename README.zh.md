@@ -75,6 +75,19 @@ curl -sf http://127.0.0.1:7936/v1/info | jq .
 - 不接受空字符串、仅含空白的字符串或含控制字符的字符串。
 - 客户端不能设置 `system_prompt`；Yuwp 自行生成简短的词汇提示头。
 
+### 批量模型与 Nemotron 3.5 Transcribe
+
+服务器有两个模型角色。`--model` 是实时模型，负责听写和 realtime 会话，必须支持流式（Qwen3-ASR 或 R2T2）。`--batch-model`（默认与实时模型相同）负责 `/v1/audio/transcriptions`、字幕，以及听写结束时的最终校正。它可以是任何支持批量转写的模型族，包括 NVIDIA 的离线模型 [Nemotron 3.5 Transcribe](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B)（30B-A4B 语音大模型：语音和 Sortformer 说话人两个专家编码器，Nemotron-H Mamba/注意力/MoE 解码器），由 Swift/MLX 原生运行。Yuwp 加载的是 MLX 4-bit 版本 [`nativ-community/Nemotron-3.5-Transcribe-30B-A4B-EA-4bit`](https://huggingface.co/nativ-community/Nemotron-3.5-Transcribe-30B-A4B-EA-4bit)（磁盘约 19 GB，峰值内存 20–23 GB）：
+
+```bash
+hf download nativ-community/Nemotron-3.5-Transcribe-30B-A4B-EA-4bit
+yuwp-asr transcribe meeting.m4a --model nativ-community/Nemotron-3.5-Transcribe-30B-A4B-EA-4bit
+yuwp-asr serve --transport http --port 7940 \
+  --model <qwen3-asr-dir> --batch-model <nemotron-dir> --aligner-model <forced-aligner-dir>
+```
+
+Nemotron 使用 NVIDIA 推荐的逐字转写提示词，贪心解码，关闭 thinking，并应用模型卡中的生成循环防护。流式会话的 `contextual_strings` 和 realtime 的 `prompt` 会以 NVIDIA 的 “Context terms:” 提示词进入最终校正。`language` 只影响强制对齐器，Nemotron 按实际语言转写。它没有自己的词级时间戳，所以字幕仍由强制对齐器生成。批量请求还可以设置 `speaker_labels=true`（带 `<spk:N>` 标签的转写，编号仅在每个分块内有效）或 `translate_to=<语言>`，`response_format` 须为 `json` 或 `text`。批量模型不支持该能力时返回 400，`param` 字段指明对应参数。`GET /v1/info` 会在 `roles.live` 和 `roles.batch` 中报告各模型的模型族和能力。
+
 批量转写会自动分块：短文件使用 VAD，超过 120 秒的文件按能量边界分块。`--batch-chunking automatic|vad|energy` 只影响批量转写，不影响实时流式转写。显式选择 `vad` 时，如果批量 VAD 无法加载，则回退到能量分块。旧的 `--disable-vad` 参数还会关闭流式 VAD。`GET /v1/info` 会报告请求的批量分块模式、实际采用的模式，以及批量 VAD 是否可用。
 
 启动 TTS HTTP 服务器：
@@ -209,6 +222,20 @@ R2T2 每 160 ms 提交一次已确认文本，并扣住最后一个 token，所�
 
 官方 [Confucius4-R2T2](https://github.com/netease-youdao/Confucius4-R2T2) 公布了数据集 WER/CER，以及 CUDA vLLM / llama.cpp 上 200–600 ms 的平均流式延迟（retrospective chunk-wise mean fuzzy latency）。没有 Apple Silicon 数字。那条 Python 路径需要 NVIDIA CUDA，这台 Mac 跑不了。上表是 Yuwp 的 MLX Swift 移植，不是同一硬件上与 vLLM 的对比。
 
+### Nemotron 3.5 Transcribe（批量）
+
+M3U，`--batch-model` 加载 4-bit 版本。开发集共 27 段：12 段 LibriSpeech test-clean、9 段 AMI、6 段诊断音频。实时比为热启动 HTTP 请求的中位数。mlx-audio 是 Python 参考实现（commit `92decb7`），使用相同的逐字提示词。Qwen3 和 R2T2 行使用默认分块。
+
+| 系统 | LibriSpeech WER | AMI WER | 耗时/音频时长 |
+| --- | ---: | ---: | ---: |
+| Nemotron，整段（`--batch-chunking energy`） | 3.05% | 5.46% | 0.045 |
+| Nemotron，默认分块 | 2.15% | 6.40% | 0.051 |
+| mlx-audio Nemotron，整段 | 2.69% | 5.65% | 0.043 |
+| Qwen3-ASR 1.7B bf16 | 1.97% | 12.99% | 0.036 |
+| R2T2 8-bit | 3.23% | 15.07% | 0.025 |
+
+在输入完全相同的 log-mel、并使用 MLX 官方 `mlx.metallib` 的条件下，Swift 移植与 mlx-audio 的每个中间阶段和每个生成 token 都逐位一致，包括一段 180 秒、跨 5 个编码窗口并触发说话人缓存压缩的音频。Yuwp 用 SwiftPM 编译的 Metal kernel 与官方 metallib 有 bf16 末位级差异，因此 27 段整段转写中有 9 段在接近并列的词或标点上不同。权重已在页缓存中时，模型加载需 1.5–4.5 秒。
+
 更多场景见 [`benchmarks/`](benchmarks/README.md)。
 
 ## 隐私
@@ -219,6 +246,7 @@ R2T2 每 160 ms 提交一次已确认文本，并扣住最后一个 token，所�
 
 - [Qwen3-ASR](https://huggingface.co/Qwen/Qwen3-ASR-1.7B)
 - [Confucius4-R2T2](https://github.com/netease-youdao/Confucius4-R2T2)
+- [NVIDIA Nemotron 3.5 Transcribe](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B)、[NeMo Speech](https://github.com/NVIDIA-NeMo/Speech)、[mlx-audio](https://github.com/Blaizzy/mlx-audio) 和 [mlx-lm](https://github.com/ml-explore/mlx-lm)（Nemotron Transcribe 推理参考）
 - [MLX](https://github.com/ml-explore/mlx) 和 [mlx-swift](https://github.com/ml-explore/mlx-swift)
 - [qwen-asr](https://github.com/antirez/qwen-asr)（流式处理的参考思路）
 - [Silero VAD](https://github.com/snakers4/silero-vad)

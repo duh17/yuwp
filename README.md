@@ -109,6 +109,19 @@ Streams without `endpointing_ms` keep the old response shape.
 
 Plain batch transcription uses VAD for short files and energy boundaries for files longer than 120 seconds. Subtitles use VAD boundaries at any length when available, then cut audio to at most 30 seconds **before** ASR. Each clip is transcribed and aligned with its own text. If VAD cannot load, subtitles use capped energy cuts. Supplying `text` with an HTTP subtitle request instead distributes that supplied text across clips approximately; it does not run ASR or guarantee word-level placement. Pass `language` for mixed-script text or all-Kanji Japanese, where the script alone does not identify the language.
 
+### Batch models and Nemotron 3.5 Transcribe
+
+A server has two model roles. `--model` is the live model for dictation and realtime sessions; it must stream (Qwen3-ASR or R2T2). `--batch-model` (default: the live model) serves `/v1/audio/transcriptions`, subtitles, and the stop-time final pass of dictation sessions. It can be any batch-capable family, including NVIDIA's offline [Nemotron 3.5 Transcribe](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B) (30B-A4B speech LM: speech and Sortformer speaker experts, Nemotron-H Mamba/attention/MoE decoder), run natively in Swift/MLX. Yuwp loads the MLX 4-bit export [`nativ-community/Nemotron-3.5-Transcribe-30B-A4B-EA-4bit`](https://huggingface.co/nativ-community/Nemotron-3.5-Transcribe-30B-A4B-EA-4bit) (about 19 GB on disk, 20–23 GB peak):
+
+```bash
+hf download nativ-community/Nemotron-3.5-Transcribe-30B-A4B-EA-4bit
+yuwp-asr transcribe meeting.m4a --model nativ-community/Nemotron-3.5-Transcribe-30B-A4B-EA-4bit
+yuwp-asr serve --transport http --port 7940 \
+  --model <qwen3-asr-dir> --batch-model <nemotron-dir> --aligner-model <forced-aligner-dir>
+```
+
+Nemotron uses NVIDIA's verbatim ASR prompt with greedy decoding, thinking off, and the model card's generation-loop guardrail. Stream `contextual_strings` and the realtime `prompt` reach its final pass as NVIDIA's "Context terms:" prompt. `language` steers only the forced aligner; Nemotron transcribes the spoken language. It has no word timestamps of its own, so subtitles still go through the forced aligner. Batch requests can also set `speaker_labels=true` (transcript with `<spk:N>` tags, IDs local to each chunk) or `translate_to=<language>`, with `response_format` `json` or `text`. A batch model that lacks the capability returns a 400 whose `param` names the field. `GET /v1/info` reports `roles.live` and `roles.batch` with each model's family and capabilities.
+
 `--batch-chunking automatic|vad|energy` affects batch jobs, not live streaming. Explicit `vad` falls back to energy if batch VAD cannot load. The legacy `--disable-vad` flag also turns off streaming VAD. `GET /v1/info` reports the requested batch mode, the plain-transcription resolution, and whether batch VAD is available. Subtitle JSON with `debug=true` shows the actual subtitle chunk boundaries.
 
 TTS HTTP server:
@@ -275,6 +288,20 @@ R2T2 commits append-only text every 160 ms and holds one trailing token, so this
 
 Official [Confucius4-R2T2](https://github.com/netease-youdao/Confucius4-R2T2) publishes dataset WER/CER and 200–600 ms average streaming latency (retrospective chunk-wise mean fuzzy latency) for CUDA vLLM / llama.cpp. They do not publish Apple Silicon numbers. That Python path needs NVIDIA CUDA and does not run on this Mac. The table above is Yuwp's MLX Swift port, not a same-hardware comparison with vLLM.
 
+### Nemotron 3.5 Transcribe (batch)
+
+M3U, `--batch-model` with the 4-bit export. The dev set has 27 clips: 12 LibriSpeech test-clean, 9 AMI, and 6 diagnostics. Wall/audio is the median over warm HTTP requests. mlx-audio is the Python reference at commit `92decb7` with the same verbatim prompt. The Qwen3 and R2T2 rows use the default chunking.
+
+| System | LibriSpeech WER | AMI WER | Wall/audio |
+| --- | ---: | ---: | ---: |
+| Nemotron, whole clip (`--batch-chunking energy`) | 3.05% | 5.46% | 0.045 |
+| Nemotron, default chunking | 2.15% | 6.40% | 0.051 |
+| mlx-audio Nemotron, whole clip | 2.69% | 5.65% | 0.043 |
+| Qwen3-ASR 1.7B bf16 | 1.97% | 12.99% | 0.036 |
+| R2T2 8-bit | 3.23% | 15.07% | 0.025 |
+
+Given identical log-mels and MLX's own `mlx.metallib`, the Swift port matches mlx-audio bit for bit through every stage and every generated token, including a 180 s clip with five encoder windows and speaker-cache compression. Yuwp's SwiftPM-built Metal kernels differ from the wheel's at bf16-ulp level, so 9 of 27 whole-clip transcripts change a near-tied word or punctuation mark. With the weights in page cache, the model loads in 1.5–4.5 s.
+
 More scenarios: [`benchmarks/`](benchmarks/README.md).
 
 ## Privacy
@@ -285,6 +312,7 @@ Audio is processed on the Mac. Recording is off unless you enable **Save Recordi
 
 - [Qwen3-ASR](https://huggingface.co/Qwen/Qwen3-ASR-1.7B)
 - [Confucius4-R2T2](https://github.com/netease-youdao/Confucius4-R2T2)
+- [NVIDIA Nemotron 3.5 Transcribe](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B), [NeMo Speech](https://github.com/NVIDIA-NeMo/Speech), [mlx-audio](https://github.com/Blaizzy/mlx-audio) and [mlx-lm](https://github.com/ml-explore/mlx-lm) (Nemotron Transcribe inference references)
 - [AuK](https://github.com/Tencent-Hunyuan/AuK) (AuK-Flash and AuK Base MLX architecture reference)
 - [Fish Audio Drama 3](https://huggingface.co/fishaudio/drama-3) and [SGLang-Omni](https://github.com/sgl-project/sglang-omni) (Drama 3 inference reference)
 - [YuE2](https://github.com/multimodal-art-projection/YuE), [mlx-Yue](https://github.com/vanch007/mlx-Yue) and [mlx-serve](https://github.com/ddalcu/mlx-serve) (YuE2 inference references)

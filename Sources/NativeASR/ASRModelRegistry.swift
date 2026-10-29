@@ -7,6 +7,8 @@ public enum ASRModelFamily: String, Sendable, CaseIterable {
     case qwen3ASR = "qwen3-asr"
     /// NetEase Youdao's append-only streaming fine-tune of Qwen3-ASR-1.7B.
     case confucius4R2T2 = "confucius4-r2t2"
+    /// NVIDIA's offline speech LM: speech and Sortformer experts with a Nemotron-H decoder.
+    case nemotronTranscribe = "nemotron-transcribe"
 }
 
 /// How a model can serve live dictation.
@@ -46,6 +48,12 @@ public extension ASRModelFamily {
                 streaming: .stablePrefix, batch: true, contextHints: true, speakerLabels: false,
                 translation: false, nativeTimestamps: false, approximateMemoryBytes: weightBytes
             )
+        case .nemotronTranscribe:
+            // The checkpoint's CTC timestamp head is not loaded; subtitles use the forced aligner.
+            return ASRModelCapabilities(
+                streaming: .none, batch: true, contextHints: true, speakerLabels: true,
+                translation: true, nativeTimestamps: false, approximateMemoryBytes: weightBytes
+            )
         }
     }
 }
@@ -62,7 +70,16 @@ public struct ASRModelDescriptor: Sendable, Equatable {
         self.weightBytes = weightBytes
     }
 
-    public var name: String { directory.lastPathComponent }
+    /// Directory name; for a Hugging Face cache snapshot, the repo folder
+    /// (`org--name`, as Yuwp names managed models) instead of the revision hash.
+    public var name: String {
+        let components = directory.pathComponents
+        if components.count >= 3, components[components.count - 2] == "snapshots",
+           components[components.count - 3].hasPrefix("models--") {
+            return String(components[components.count - 3].dropFirst("models--".count))
+        }
+        return directory.lastPathComponent
+    }
     public var capabilities: ASRModelCapabilities { family.capabilities(weightBytes: weightBytes) }
 
     /// Resolve the family from `config.json`. Qwen3-ASR and its R2T2 fine-tune
@@ -84,6 +101,8 @@ public struct ASRModelDescriptor: Sendable, Equatable {
                 throw ASRModelDescriptorError.forcedAligner(directory)
             }
             family = declaresR2T2Lineage(directory) ? .confucius4R2T2 : .qwen3ASR
+        case "nemotron_transcribe":
+            family = .nemotronTranscribe
         default:
             throw ASRModelDescriptorError.unsupportedModelType(modelType, directory)
         }
@@ -209,11 +228,14 @@ public extension BatchASRTranscriber {
 
 public enum BatchASRError: LocalizedError, Equatable {
     case unsupportedTask(family: ASRModelFamily)
+    case wrongFamily(expected: String, got: ASRModelFamily)
 
     public var errorDescription: String? {
         switch self {
         case .unsupportedTask(let family):
             return "The \(family.rawValue) family only transcribes"
+        case .wrongFamily(let expected, let got):
+            return "Expected a \(expected) checkpoint, got \(got.rawValue)"
         }
     }
 }

@@ -68,6 +68,9 @@ Add `--debug` to JSON output for per-chunk confidence scores and alignment detai
 # Specific model
 yuwp-asr transcribe clip.m4a --model ~/models/Qwen3-ASR-0.6B-4bit
 
+# Most accurate on meetings and long-form (~20 GB, offline batch model)
+yuwp-asr transcribe meeting.m4a --model nativ-community/Nemotron-3.5-Transcribe-30B-A4B-EA-4bit
+
 # Language hint (ISO 639-1)
 yuwp-asr transcribe interview.wav --language en
 

@@ -84,6 +84,9 @@ public final class Qwen3ASRTranscriber: BatchASRTranscriber, @unchecked Sendable
 
     /// Load a Qwen3-ASR-architecture checkpoint (Qwen3-ASR or its R2T2 fine-tune).
     public static func load(_ descriptor: ASRModelDescriptor) throws -> Qwen3ASRTranscriber {
+        guard descriptor.family == .qwen3ASR || descriptor.family == .confucius4R2T2 else {
+            throw BatchASRError.wrongFamily(expected: "Qwen3-ASR", got: descriptor.family)
+        }
         let directory = descriptor.directory
         fputs("[NativeASR] Loading model from \(directory.path)...\n", stderr)
         let t0 = Date()

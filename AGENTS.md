@@ -6,6 +6,13 @@ Instructions for AI coding agents working on this codebase.
 
 Dictation flows from hotkey → AudioCapture → NativeASRProvider → `yuwp-asr serve` → text injection. StreamingSession owns encoder caching, KV reuse, and prefix rollback.
 
+`yuwp-asr` has two model roles. The live role (`--model`) runs dictation and realtime items and must be a
+streaming family (Qwen3-ASR or R2T2). The batch role (`--batch-model`, default: the live model) serves file
+transcription, subtitles and the stop-time final pass, and accepts any batch-capable family, including the
+offline Nemotron 3.5 Transcribe. `ASRModelDescriptor` resolves a checkpoint's family from `config.json`
+(R2T2 from its model card's `base_model`, since its config matches Qwen3-ASR) and each family declares its
+capabilities; never sniff model paths.
+
 The native `yuwp-asr serve` process loads the MLX model once and serves either
 stdio IPC (default) or HTTP.
 Yuwp.app launches it as a child process and usually talks via stdio.
@@ -71,8 +78,11 @@ appcast URL or public key with `YUWP_SPARKLE_FEED_URL` or
 | TypewriterAnimator.swift | Character-by-character text reveal |
 | Config.swift | UserDefaults-based preferences |
 | yuwp-asr/main.swift | ASR CLI entrypoint: transcribe and serve |
-| ASRServerSupport/ | ASR server runtime, CLI parsing, HTTP/stdin routing |
+| ASRServerSupport/ | ASR server runtime, CLI parsing, HTTP/stdin routing, `transcribe` command |
+| ASRServerSupport/ModelRoles.swift | Live/batch role loading and role errors |
 | NativeASR/ | MLX model loading, inference, streaming session |
+| NativeASR/ASRModelRegistry.swift | Model families, declared capabilities, `BatchASRTranscriber` (batch role API) |
+| NemotronTranscribe/ | Nemotron 3.5 Transcribe batch family: NeMo mel, speech + Sortformer experts, Nemotron-H decoder |
 | NativeASR/SmartTurn.swift | Smart Turn v3.2 end-of-turn scorer (Accelerate log-mel + Core ML on the Neural Engine) for `semantic_vad` |
 | NativeMusic/ | YuE2 music: tokenizer, AR score/semantic decode, NAR flow matching, Oobleck VAE |
 | yuwp-music/main.swift | Music CLI: generate, render (re-solve saved tokens), decode |
@@ -111,6 +121,10 @@ server start) synchronously on the socket's reader thread, on the audio timeline
 `session.include: ["yuwp.turn_detection.events"]` adds the Yuwp-only `turn_pending` /
 `turn_resumed` events (README); without it the wire is plain OpenAI.
 
+`/v1/info` adds `roles.{live,batch}` with `model`, `family` and `capabilities`. Batch requests may ask for
+`speaker_labels=true` or `translate_to=<language>` (json/text only); a batch model without that capability
+gets a 400 whose `param` names the field.
+
 Override host/port with `--host` / `--port` flags.
 
 ## Code Quality
@@ -138,6 +152,11 @@ Keep the app small. Split files around coherent responsibilities, not line-count
   and verifies the graph on every op (Drama 3 decode ran ~3× slower on mlx main). Always
   build release with `-Xcc -DNDEBUG -Xcxx -DNDEBUG` (`scripts/build.sh` does);
   `scripts/check_ndebug.sh` fails the build if debug-only mlx symbols are linked.
+- **SwiftPM-compiled Metal kernels are not bit-identical to the MLX wheel.** Swift Build compiles
+  mlx-swift's `.metal` sources with Metal's default fast math (MLX's CMake passes `-fno-fast-math`), so `default.metallib` drifts from Python's
+  `mlx.metallib` at bf16-ulp level, and the mel FFT differs by ~2e-6. For bit-exact parity against an
+  mlx-audio reference, swap the wheel's `mlx.metallib` into `mlx-swift_Cmlx.bundle` and feed identical
+  features; the Nemotron port is bit-exact that way.
 - **Accessibility permission is tied to the code signing hash**, not the bundle ID.
   Every `swift build` produces a new binary hash. Use `scripts/build.sh` to
   codesign with a stable identifier.
