@@ -312,6 +312,22 @@ M3U, `--batch-model` with the 4-bit export. The dev set has 27 clips: 12 LibriSp
 
 Given identical log-mels and MLX's own `mlx.metallib`, the Swift port matches mlx-audio bit for bit through every stage and every generated token, including a 180 s clip with five encoder windows and speaker-cache compression. Yuwp's SwiftPM-built Metal kernels differ from the wheel's at bf16-ulp level, so 9 of 27 whole-clip transcripts change a near-tied word or punctuation mark. With the weights in page cache, the model loads in 1.5–4.5 s.
 
+### Long-form subtitles: en, zh, ja
+
+M3U. The test set has twelve CC BY YouTube recordings of 15 to 38 minutes, four per language: lectures, conversations, podcasts, panels. Each is scored against its human subtitle track; the dataset and scoring are described in [`benchmarks/fixtures/subtitle-multilingual`](benchmarks/fixtures/subtitle-multilingual/README.md). Every system uses default subtitle chunking (≤30 s clips) and no `language` hint. "In cue" is the share of matched words or characters whose start lies within 0.25 s of their human cue. Human cues are coarse and edited, so compare the rows with each other rather than treating the numbers as absolute accuracy.
+
+| System | en WER | zh CER | ja CER | In cue en / zh / ja | Wall/audio | Peak |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Nemotron + native timestamps | 9.9% | 88.2% | 18.1% | 98.9 / 94.7 / 87.6% | 0.054–0.064 | 24 GiB |
+| Nemotron + forced aligner | 9.9% | 88.2% | 18.1% | 98.8 / 94.9 / 87.4% | 0.063–0.084 | 26 GiB |
+| Qwen3-ASR 1.7B bf16 + aligner | 6.4% | 20.3% | 16.1% | 98.6 / 97.3 / 87.5% | 0.044–0.048 | 10.5 GiB |
+| R2T2 8-bit + aligner | 5.3% | 20.5% | 34.8% | 98.5 / 97.3 / 86.6% | 0.043–0.055 | 9–18 GiB |
+
+Native timestamps time words as well as the forced aligner, with one model pass instead of two. Nemotron's error rates come from its transcripts, not the timing:
+
+- **English:** it keeps the fillers that edited subtitles drop (191 of them against 1 for Qwen). NVIDIA's readable-text prompt brings its WER to 7.1%.
+- **Chinese:** on two of four recordings, roughly half of the clips come back as English translations. On the other two it is within 1.6 points of Qwen.
+
 More scenarios: [`benchmarks/`](benchmarks/README.md).
 
 ## Privacy

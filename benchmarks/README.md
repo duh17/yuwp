@@ -36,6 +36,12 @@ uv run benchmarks/cli.py asr subtitles --file sample.wav
 
 # Materialize pinned local-only long-form dev/heldout data
 uv run benchmarks/cli.py asr prepare-long-form earnings21
+
+# Long-form en/zh/ja subtitles vs human tracks: Nemotron (native timestamps or
+# aligner), Qwen3-ASR 1.7B, R2T2, each on a scratch `yuwp-asr serve`
+uv run benchmarks/cli.py asr multilingual-subtitles prepare
+uv run benchmarks/cli.py asr multilingual-subtitles run --run-id <id>
+uv run benchmarks/cli.py asr multilingual-subtitles score --run-id <id>
 ```
 
 README clocks (do not mix with cloud “time to final after end of speech”):
@@ -204,6 +210,8 @@ benchmarks/
   lib/subtitles.py          # implementation for `asr subtitles`
   lib/external_benchmark_data.py # local-only long-form dataset materializer
   fixtures/subtitle-external/    # pinned plans and data-handling documentation
+  lib/multilingual_subtitles.py  # implementation for `asr multilingual-subtitles`
+  fixtures/subtitle-multilingual/ # pinned CC BY YouTube manifest, scoring rules, caveats
   lib/plot_native.py        # implementation for `plot`
   lib/turn*.py              # `turn` area: sources, build-set, replay, sim, metrics, report
   fixtures/semantic-turn/   # coding-agent instructions + voice descriptions for the turn eval

@@ -1,0 +1,359 @@
+{
+  "schema_version": 1,
+  "data_root": "benchmarks/data/subtitle-multilingual",
+  "policy": {
+    "commit_corpus_data": false,
+    "redistribute_audio": false,
+    "subtitles": "human (uploader) tracks only; never automatic_captions"
+  },
+  "recordings": [
+    {
+      "id": "en-yale-dawn-of-freedom",
+      "language": "en",
+      "style": "lecture",
+      "url": "https://www.youtube.com/watch?v=Fp6mjKumW2g",
+      "video_id": "Fp6mjKumW2g",
+      "title": "Lecture 1. Dawn of Freedom",
+      "channel": "YaleCourses",
+      "channel_url": "https://www.youtube.com/channel/UC4EY_qnSeAP1xGsh61eOoJA",
+      "upload_date": "20121207",
+      "license": "Creative Commons Attribution license (reuse allowed)",
+      "duration_sec": 2092,
+      "audio": {
+        "format_id": "140",
+        "ext": "m4a",
+        "codec": "mp4a.40.2",
+        "sha256": "1d2c0a1fdce4f94f757d4f80ee6408a420ac6b31a44dbb24c7b72042d698014c"
+      },
+      "reference": {
+        "track": "en",
+        "kind": "manual",
+        "format": "vtt",
+        "auto_captions_available": true,
+        "sha256": "e07879e35f382bbda9282c09d620e69dade173faa969ed0a8bee75bc69901c1a",
+        "verbatim": "TODO",
+        "notes": ""
+      },
+      "attribution": "\"Lecture 1. Dawn of Freedom\" by YaleCourses (https://www.youtube.com/watch?v=Fp6mjKumW2g), CC BY 3.0"
+    },
+    {
+      "id": "en-engineerguy-candle-4",
+      "language": "en",
+      "style": "lecture",
+      "url": "https://www.youtube.com/watch?v=v1DWHeouJYM",
+      "video_id": "v1DWHeouJYM",
+      "title": "Lecture Four: The Chemical History of a Candle - The Nature of the Atmosphere (5/6)",
+      "channel": "engineerguy",
+      "channel_url": "https://www.youtube.com/channel/UC2bkHVIDjXS7sgrgjFtzOXQ",
+      "upload_date": "20160628",
+      "license": "Creative Commons Attribution license (reuse allowed)",
+      "duration_sec": 1200,
+      "audio": {
+        "format_id": "140-5",
+        "ext": "m4a",
+        "codec": "mp4a.40.2",
+        "sha256": "dc5f3805531f048cf9dadbe325ecd742c81e2ac6efcceda786845c9240ec7719"
+      },
+      "reference": {
+        "track": "en",
+        "kind": "manual",
+        "format": "vtt",
+        "auto_captions_available": true,
+        "sha256": "a9d83ebc4d51491def9f36982306a50983bc580b51ba3ec67ec5f502314dc7b1",
+        "verbatim": "TODO",
+        "notes": ""
+      },
+      "attribution": "\"Lecture Four: The Chemical History of a Candle - The Nature of the Atmosphere (5/6)\" by engineerguy (https://www.youtube.com/watch?v=v1DWHeouJYM), CC BY 3.0"
+    },
+    {
+      "id": "en-nhgri-gwas-panel",
+      "language": "en",
+      "style": "panel",
+      "url": "https://www.youtube.com/watch?v=v8dHKFmeIl4",
+      "video_id": "v8dHKFmeIl4",
+      "title": "Genome-Wide Association Studies for the Rest of Us: Final Panel Discussion",
+      "channel": "National Human Genome Research Institute",
+      "channel_url": "https://www.youtube.com/channel/UCUp6Pd9fx8_UX7S38Ih_JqA",
+      "upload_date": "20100114",
+      "license": "Creative Commons Attribution license (reuse allowed)",
+      "duration_sec": 2262,
+      "audio": {
+        "format_id": "140",
+        "ext": "m4a",
+        "codec": "mp4a.40.2",
+        "sha256": "146bbb28e64008e8e840a53c2048238f0ccf1d45e9a8ea636fc97e4ba5053c18"
+      },
+      "reference": {
+        "track": "en",
+        "kind": "manual",
+        "format": "vtt",
+        "auto_captions_available": true,
+        "sha256": "a4e47ac173c9fa1336a5d6352ac359bdf46fa4332f8dce3f43a3a3bc0398a581",
+        "verbatim": "TODO",
+        "notes": ""
+      },
+      "attribution": "\"Genome-Wide Association Studies for the Rest of Us: Final Panel Discussion\" by National Human Genome Research Institute (https://www.youtube.com/watch?v=v8dHKFmeIl4), CC BY 3.0"
+    },
+    {
+      "id": "en-sanders-mamdani",
+      "language": "en",
+      "style": "conversation",
+      "url": "https://www.youtube.com/watch?v=Qe1VXVABW3o",
+      "video_id": "Qe1VXVABW3o",
+      "title": "Mayor to Mayor: a conversation between Bernie Sanders and Zohran Mamdani",
+      "channel": "Zohran Mamdani for NYC",
+      "channel_url": "https://www.youtube.com/channel/UCkIS8hii93hF2q0TQFD-sEQ",
+      "upload_date": "20250919",
+      "license": "Creative Commons Attribution license (reuse allowed)",
+      "duration_sec": 874,
+      "audio": {
+        "format_id": "140",
+        "ext": "m4a",
+        "codec": "mp4a.40.2",
+        "sha256": "462f50ae07041bc728ceb05e4b71bab46ad85b51e979c8d3fb7bf68726fbc392"
+      },
+      "reference": {
+        "track": "en-US",
+        "kind": "manual",
+        "format": "vtt",
+        "auto_captions_available": true,
+        "sha256": "f86fc4864039d35f09752056a1b3817976851bbf2ded7446abc8ff6d4538cb6d",
+        "verbatim": "TODO",
+        "notes": ""
+      },
+      "attribution": "\"Mayor to Mayor: a conversation between Bernie Sanders and Zohran Mamdani\" by Zohran Mamdani for NYC (https://www.youtube.com/watch?v=Qe1VXVABW3o), CC BY 3.0"
+    },
+    {
+      "id": "ja-jwac-accessibility-seminar",
+      "language": "ja",
+      "style": "lecture",
+      "url": "https://www.youtube.com/watch?v=Licmi0jaVZ0",
+      "video_id": "Licmi0jaVZ0",
+      "title": "アクセシビリティセミナー2019 Webアクセシビリティセミナー2：なぜ企業はWebアクセシビリティに取り組むのか？ 伊原 力也 氏",
+      "channel": "ウェブアクセシビリティ基盤委員会",
+      "channel_url": "https://www.youtube.com/channel/UCsBIF4ZTXbBSK37VC8XQEWQ",
+      "upload_date": "20191228",
+      "license": "Creative Commons Attribution license (reuse allowed)",
+      "duration_sec": 1017,
+      "audio": {
+        "format_id": "140",
+        "ext": "m4a",
+        "codec": "mp4a.40.2",
+        "sha256": "e8b98bc1c9733e2645d0bc1d1634b6cd31be4a4b21d64a093e477c60201e1023"
+      },
+      "reference": {
+        "track": "ja",
+        "kind": "manual",
+        "format": "vtt",
+        "auto_captions_available": true,
+        "sha256": "e8e1fc4be6dbed39a0a2715c5fde818936797520014bebe34569837804f9ebe0",
+        "verbatim": "TODO",
+        "notes": ""
+      },
+      "attribution": "\"アクセシビリティセミナー2019 Webアクセシビリティセミナー2：なぜ企業はWebアクセシビリティに取り組むのか？ 伊原 力也 氏\" by ウェブアクセシビリティ基盤委員会 (https://www.youtube.com/watch?v=Licmi0jaVZ0), CC BY 3.0"
+    },
+    {
+      "id": "ja-gmo-horie-kumagai",
+      "language": "ja",
+      "style": "conversation",
+      "url": "https://www.youtube.com/watch?v=0LFCdAuvcTc",
+      "video_id": "0LFCdAuvcTc",
+      "title": "対談 【堀江貴文・熊谷正寿】事業成長とセキュリティ投資のバランス  |【日本最大級】GMOサイバーセキュリティ大会議＆表彰式2025",
+      "channel": "GMOインターネットグループ",
+      "channel_url": "https://www.youtube.com/channel/UCnPNgfrgBGSTABg6XqmEbSQ",
+      "upload_date": "20250311",
+      "license": "Creative Commons Attribution license (reuse allowed)",
+      "duration_sec": 1430,
+      "audio": {
+        "format_id": "140-1",
+        "ext": "m4a",
+        "codec": "mp4a.40.2",
+        "sha256": "986e3e8f02bbe4db8e350bc8e8e64493409a170fe02602628cf68dd6e5a65500"
+      },
+      "reference": {
+        "track": "ja",
+        "kind": "manual",
+        "format": "vtt",
+        "auto_captions_available": true,
+        "sha256": "9822c109914b39ec1a94a3f6024f03bcae5b7480c28039a5b148aeadd7028755",
+        "verbatim": "TODO",
+        "notes": ""
+      },
+      "attribution": "\"対談 【堀江貴文・熊谷正寿】事業成長とセキュリティ投資のバランス  |【日本最大級】GMOサイバーセキュリティ大会議＆表彰式2025\" by GMOインターネットグループ (https://www.youtube.com/watch?v=0LFCdAuvcTc), CC BY 3.0"
+    },
+    {
+      "id": "ja-niwashi-taidan",
+      "language": "ja",
+      "style": "conversation",
+      "url": "https://www.youtube.com/watch?v=1h9Q9jH00Dk",
+      "video_id": "1h9Q9jH00Dk",
+      "title": "No.266_ 庭師のオフ対談 （前編）260309-1",
+      "channel": "Yokohama Meister: Pruning Course by Toru Kinoshita",
+      "channel_url": "https://www.youtube.com/channel/UCTX633OHl8rM8u9EanHpp-Q",
+      "upload_date": "20260319",
+      "license": "Creative Commons Attribution license (reuse allowed)",
+      "duration_sec": 2097,
+      "audio": {
+        "format_id": "140-1",
+        "ext": "m4a",
+        "codec": "mp4a.40.2",
+        "sha256": "42c550a7d5552495a02034de8bb7e58600fead8b5a02cff4553addd0502266e0"
+      },
+      "reference": {
+        "track": "ja",
+        "kind": "manual",
+        "format": "vtt",
+        "auto_captions_available": true,
+        "sha256": "62834ee500e67406e9ceead49659d2b6b2820525a45885317054145597c579cb",
+        "verbatim": "TODO",
+        "notes": ""
+      },
+      "attribution": "\"No.266_ 庭師のオフ対談 （前編）260309-1\" by Yokohama Meister: Pruning Course by Toru Kinoshita (https://www.youtube.com/watch?v=1h9Q9jH00Dk), CC BY 3.0"
+    },
+    {
+      "id": "ja-pekopeko-podcast-24",
+      "language": "ja",
+      "style": "podcast",
+      "url": "https://www.youtube.com/watch?v=dR-fYAYk5MI",
+      "video_id": "dR-fYAYk5MI",
+      "title": "【Japanese Podcast #24】心理テスト受けてみた / 自分についてよく知ろう",
+      "channel": "peko peko vlog",
+      "channel_url": "https://www.youtube.com/channel/UCc8dYnHr_xJsZGndDz1vTig",
+      "upload_date": "20251025",
+      "license": "Creative Commons Attribution license (reuse allowed)",
+      "duration_sec": 2299,
+      "audio": {
+        "format_id": "140",
+        "ext": "m4a",
+        "codec": "mp4a.40.2",
+        "sha256": "2a27c66010b14072a5113560b574c4afb8c17862accc4fa4a2d73950b5bb2f6f"
+      },
+      "reference": {
+        "track": "ja",
+        "kind": "manual",
+        "format": "vtt",
+        "auto_captions_available": true,
+        "sha256": "2a278ef61272e539f76ad99a1cff7ca2ca446c51130902f173c08740e80433cb",
+        "verbatim": "TODO",
+        "notes": ""
+      },
+      "attribution": "\"【Japanese Podcast #24】心理テスト受けてみた / 自分についてよく知ろう\" by peko peko vlog (https://www.youtube.com/watch?v=dR-fYAYk5MI), CC BY 3.0"
+    },
+    {
+      "id": "zh-beijing-girls-podcast-68",
+      "language": "zh",
+      "style": "podcast",
+      "url": "https://www.youtube.com/watch?v=owBKh0E6h7E",
+      "video_id": "owBKh0E6h7E",
+      "title": "68: 战胜拖延症 / Overcoming Procrastination （B2)中高级中文播客",
+      "channel": "听俩北京姑娘闲聊",
+      "channel_url": "https://www.youtube.com/channel/UCVBf2Zflj4WabkdCvEAFWew",
+      "upload_date": "20260501",
+      "license": "Creative Commons Attribution license (reuse allowed)",
+      "duration_sec": 1610,
+      "audio": {
+        "format_id": "140",
+        "ext": "m4a",
+        "codec": "mp4a.40.2",
+        "sha256": "4ab2be5b554a7aba33a4d41efbaf4566f0c35d30266282975b2e6e143ab3eca0"
+      },
+      "reference": {
+        "track": "zh-CN",
+        "kind": "manual",
+        "format": "vtt",
+        "auto_captions_available": true,
+        "sha256": "2906186c17abb035cb9df65611f8819a51ae462cfaa630e91fd12a7ff41cfff3",
+        "verbatim": "TODO",
+        "notes": ""
+      },
+      "attribution": "\"68: 战胜拖延症 / Overcoming Procrastination （B2)中高级中文播客\" by 听俩北京姑娘闲聊 (https://www.youtube.com/watch?v=owBKh0E6h7E), CC BY 3.0"
+    },
+    {
+      "id": "zh-animal-thought-roundtable-1",
+      "language": "zh",
+      "style": "panel",
+      "url": "https://www.youtube.com/watch?v=HPAC4lC0nRw",
+      "video_id": "HPAC4lC0nRw",
+      "title": "圓桌會議上半場：01",
+      "channel": "動物當代思潮",
+      "channel_url": "https://www.youtube.com/channel/UC6w2P8Wz8aJ0_3oAxai5EIA",
+      "upload_date": "20201014",
+      "license": "Creative Commons Attribution license (reuse allowed)",
+      "duration_sec": 1415,
+      "audio": {
+        "format_id": "140",
+        "ext": "m4a",
+        "codec": "mp4a.40.2",
+        "sha256": "84a41131bd24b6a651d9dc20e9848c127f40a2b317dff2600731aa3274ffd4ed"
+      },
+      "reference": {
+        "track": "zh-TW",
+        "kind": "manual",
+        "format": "vtt",
+        "auto_captions_available": true,
+        "sha256": "3a93dca888ca61b27235145bcf17ab8ff9aac4bbfb77a5118427894ffaf8485f",
+        "verbatim": "TODO",
+        "notes": ""
+      },
+      "attribution": "\"圓桌會議上半場：01\" by 動物當代思潮 (https://www.youtube.com/watch?v=HPAC4lC0nRw), CC BY 3.0"
+    },
+    {
+      "id": "zh-lazy-chinese-marriage",
+      "language": "zh",
+      "style": "podcast",
+      "url": "https://www.youtube.com/watch?v=gqt-bpMkeKY",
+      "video_id": "gqt-bpMkeKY",
+      "title": "Easy Chinese podcast: how marriage failed these people | Comprehensible input | intermediate",
+      "channel": "Lazy Chinese - Comprehensible Input",
+      "channel_url": "https://www.youtube.com/channel/UCjSFDgRCzh_1ZPhxChVgK7Q",
+      "upload_date": "20260623",
+      "license": "Creative Commons Attribution license (reuse allowed)",
+      "duration_sec": 1169,
+      "audio": {
+        "format_id": "140",
+        "ext": "m4a",
+        "codec": "mp4a.40.2",
+        "sha256": "27e7f6633704aaeeae2b0671ea38036f22e53700f4b9a5ffe1eab3ceffb78047"
+      },
+      "reference": {
+        "track": "zh-Hans",
+        "kind": "manual",
+        "format": "vtt",
+        "auto_captions_available": true,
+        "sha256": "e0f194475fa04fbeb91a3d1400759dc83c04fb7893faa7eae35bd142b66e4efb",
+        "verbatim": "TODO",
+        "notes": ""
+      },
+      "attribution": "\"Easy Chinese podcast: how marriage failed these people | Comprehensible input | intermediate\" by Lazy Chinese - Comprehensible Input (https://www.youtube.com/watch?v=gqt-bpMkeKY), CC BY 3.0"
+    },
+    {
+      "id": "zh-geekerwan-ai-paimon",
+      "language": "zh",
+      "style": "talk",
+      "url": "https://www.youtube.com/watch?v=8gd_WtBPxaw",
+      "video_id": "8gd_WtBPxaw",
+      "title": "我们做了个能对话的AI派蒙，免费给大家玩！",
+      "channel": "极客湾Geekerwan",
+      "channel_url": "https://www.youtube.com/channel/UCeUJO1H3TEXu2syfAAPjYKQ",
+      "upload_date": "20230430",
+      "license": "Creative Commons Attribution license (reuse allowed)",
+      "duration_sec": 1225,
+      "audio": {
+        "format_id": "140",
+        "ext": "m4a",
+        "codec": "mp4a.40.2",
+        "sha256": "abcfc2c65f43d53eb0e2a4bf86687bb5cf6230228d112ab4a0e7f426ac6239ea"
+      },
+      "reference": {
+        "track": "zh-CN",
+        "kind": "manual",
+        "format": "vtt",
+        "auto_captions_available": true,
+        "sha256": "e8b6e555ea230c97ee8882599f09e9c1f456ad0f1975a9868c92302f2018410b",
+        "verbatim": "TODO",
+        "notes": ""
+      },
+      "attribution": "\"我们做了个能对话的AI派蒙，免费给大家玩！\" by 极客湾Geekerwan (https://www.youtube.com/watch?v=8gd_WtBPxaw), CC BY 3.0"
+    }
+  ]
+}

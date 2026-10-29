@@ -3,6 +3,7 @@
 # dependencies = [
 #   "numpy", "psutil", "requests", "matplotlib",
 #   "onnxruntime", "transformers", "pyarrow", "soundfile", "soxr", "websockets",
+#   "opencc-python-reimplemented", "rapidfuzz",
 # ]
 # ///
 """Front door for repo-local benchmark tooling."""

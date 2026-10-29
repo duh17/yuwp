@@ -42,6 +42,11 @@ SCENARIOS: dict[str, tuple[str, str, str]] = {
         "lib.subtitles",
         "benchmarks/cli.py asr subtitles --file sample.wav",
     ),
+    "multilingual-subtitles": (
+        "Long-form en/zh/ja transcript error and word timing against human subtitles",
+        "lib.multilingual_subtitles",
+        "benchmarks/cli.py asr multilingual-subtitles score --run-id <id>",
+    ),
     "prepare-long-form": (
         "Materialize pinned local-only long-form evaluation data",
         "lib.external_benchmark_data",
