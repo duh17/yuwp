@@ -10,11 +10,16 @@ let package = Package(
         .executable(name: "yuwp-music", targets: ["yuwp_music"]),
     ],
     dependencies: [
+        // Tag 0.33.0 (vendors mlx v0.32.4).
         .package(
             url: "https://github.com/ml-explore/mlx-swift",
-            revision: "3b11207d4870fc2b703fc6c7931741aa196ec914"
+            revision: "7ede4fd6d05f63305c1c0ebf4f8c1909a637c574"
         ),
-        .package(url: "https://github.com/ml-explore/mlx-swift-lm", from: "3.31.3"),
+        // Move back to a tagged `from:` once a tagged mlx-swift-lm release supports mlx-swift 0.33.
+        .package(
+            url: "https://github.com/ml-explore/mlx-swift-lm",
+            revision: "f5b0677f6b52b81d068871611cfcb82d1e7a0005"
+        ),
         .package(url: "https://github.com/huggingface/swift-transformers", from: "1.1.6"),
         .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.8.0"),
     ],

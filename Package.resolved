@@ -1,5 +1,5 @@
 {
-  "originHash" : "74d80accb7f445fd55a95a5a2a9c379a17182632b1d162b28d5330fdce452637",
+  "originHash" : "696fe4ab8521c49d5454546c635655e3efcd804445e99dcf0e75d8780090a7e5",
   "pins" : [
     {
       "identity" : "eventsource",
@@ -15,7 +15,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ml-explore/mlx-swift",
       "state" : {
-        "revision" : "3b11207d4870fc2b703fc6c7931741aa196ec914"
+        "revision" : "7ede4fd6d05f63305c1c0ebf4f8c1909a637c574"
       }
     },
     {
@@ -23,8 +23,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ml-explore/mlx-swift-lm",
       "state" : {
-        "revision" : "1c05248bb0899e2a7a4962b84d319cf12f4e12aa",
-        "version" : "3.31.3"
+        "revision" : "f5b0677f6b52b81d068871611cfcb82d1e7a0005"
       }
     },
     {
@@ -113,8 +112,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/swiftlang/swift-syntax.git",
       "state" : {
-        "revision" : "0687f71944021d616d34d922343dcef086855920",
-        "version" : "600.0.1"
+        "revision" : "79e4b74a295b6eb74a8b585e3a39d29e70c1dbd1",
+        "version" : "603.0.2"
       }
     },
     {
