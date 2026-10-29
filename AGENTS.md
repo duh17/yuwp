@@ -19,8 +19,8 @@ External clients can use the same HTTP API when the server runs with
 # Swift 6.4 SwiftPM uses Swift Build; install Metal first on a fresh machine:
 #   xcodebuild -downloadComponent MetalToolchain
 swift build
-swift build -c release --product yuwp-asr
-scripts/build.sh release
+swift build -c release -Xcc -DNDEBUG -Xcxx -DNDEBUG --product yuwp-asr
+scripts/build.sh release   # adds the NDEBUG flags and checks them
 
 swift run Yuwp
 ```
@@ -132,6 +132,12 @@ Keep the app small. Split files around coherent responsibilities, not line-count
 
 ## Gotchas
 
+- **Release builds need NDEBUG.** SwiftPM release builds do not define `NDEBUG` for
+  C/C++ targets, so mlx's `#ifndef NDEBUG` code ships in mlx-swift. Since
+  [mlx#4711](https://github.com/ml-explore/mlx/pull/4711) that code tracks every allocation
+  and verifies the graph on every op (Drama 3 decode ran ~3× slower on mlx main). Always
+  build release with `-Xcc -DNDEBUG -Xcxx -DNDEBUG` (`scripts/build.sh` does);
+  `scripts/check_ndebug.sh` fails the build if debug-only mlx symbols are linked.
 - **Accessibility permission is tied to the code signing hash**, not the bundle ID.
   Every `swift build` produces a new binary hash. Use `scripts/build.sh` to
   codesign with a stable identifier.

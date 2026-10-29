@@ -43,8 +43,8 @@ scripts/run.sh
 构建 ASR 和 TTS 工具：
 
 ```bash
-swift build -c release --product yuwp-asr
-swift build -c release --product yuwp-tts
+swift build -c release -Xcc -DNDEBUG -Xcxx -DNDEBUG --product yuwp-asr
+swift build -c release -Xcc -DNDEBUG -Xcxx -DNDEBUG --product yuwp-tts
 ```
 
 DMG 和应用包均包含这两个工具：
@@ -142,7 +142,7 @@ hf download fishaudio/drama-3
 
 ```bash
 hf download vanch007/mlx-Yue2-3B --local-dir ~/models/mlx-Yue2-3B
-swift build -c release --product yuwp-music
+swift build -c release -Xcc -DNDEBUG -Xcxx -DNDEBUG --product yuwp-music
 
 .build/out/Products/Release/yuwp-music generate --model ~/models/mlx-Yue2-3B \
   --style "Mandarin, 1990s Hong Kong TVB wuxia theme, male tenor lead vocal, erhu, guzheng, strings" \

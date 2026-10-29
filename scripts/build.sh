@@ -15,19 +15,23 @@ else
     echo "[yuwp] Internal diagnostics: OFF"
 fi
 
-# Swift 6.4 SwiftPM defaults to Swift Build, which compiles mlx-swift Metal
-# into mlx-swift_Cmlx.bundle. Requires: xcodebuild -downloadComponent MetalToolchain
-if [ ${#SWIFT_FLAGS[@]} -gt 0 ]; then
-    swift build -c "$CONFIGURATION" "${SWIFT_FLAGS[@]}" --product Yuwp
-    swift build -c "$CONFIGURATION" "${SWIFT_FLAGS[@]}" --product yuwp-asr
-    swift build -c "$CONFIGURATION" "${SWIFT_FLAGS[@]}" --product yuwp-tts
-else
-    swift build -c "$CONFIGURATION" --product Yuwp
-    swift build -c "$CONFIGURATION" --product yuwp-asr
-    swift build -c "$CONFIGURATION" --product yuwp-tts
+# SwiftPM does not define NDEBUG for C/C++ in release, so mlx's debug-only checks would ship
+# (mlx#4711 verifies the graph on every op). scripts/check_ndebug.sh enforces this below.
+if [ "$CONFIGURATION" = "release" ]; then
+    SWIFT_FLAGS+=("-Xcc" "-DNDEBUG" "-Xcxx" "-DNDEBUG")
 fi
 
+# Swift 6.4 SwiftPM defaults to Swift Build, which compiles mlx-swift Metal
+# into mlx-swift_Cmlx.bundle. Requires: xcodebuild -downloadComponent MetalToolchain
+# ${SWIFT_FLAGS[@]+...} keeps an empty array safe under set -u on macOS bash 3.2.
+for product in Yuwp yuwp-asr yuwp-tts; do
+    swift build -c "$CONFIGURATION" ${SWIFT_FLAGS[@]+"${SWIFT_FLAGS[@]}"} --product "$product"
+done
+
 BIN_DIR=$(swift build --show-bin-path -c "$CONFIGURATION")
+if [ "$CONFIGURATION" = "release" ]; then
+    bash scripts/check_ndebug.sh "$BIN_DIR/Yuwp" "$BIN_DIR/yuwp-asr" "$BIN_DIR/yuwp-tts"
+fi
 SWIFTPM_METALLIB="$BIN_DIR/mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib"
 if [ -f "$SWIFTPM_METALLIB" ]; then
     cp -f "$SWIFTPM_METALLIB" "$BIN_DIR/mlx.metallib"

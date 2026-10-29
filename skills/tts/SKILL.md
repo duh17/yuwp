@@ -31,7 +31,7 @@ Build if missing:
 
 ```bash
 cd ~/workspace/yuwp
-swift build -c release --product yuwp-tts
+swift build -c release -Xcc -DNDEBUG -Xcxx -DNDEBUG --product yuwp-tts
 bash scripts/build_mlx_metallib.sh release
 ```
 

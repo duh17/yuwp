@@ -30,7 +30,7 @@ YUWP_MUSIC=~/workspace/yuwp/.build/out/Products/Release/yuwp-music
 YUE2=~/workspace/mlx-Yue/models/mlx-Yue2-3B   # or wherever vanch007/mlx-Yue2-3B was downloaded
 ```
 
-Build if missing: `cd ~/workspace/yuwp && swift build -c release --product yuwp-music`. Weights if missing: `hf download vanch007/mlx-Yue2-3B --local-dir ~/models/mlx-Yue2-3B` (~10 GB: `ar-8bit`, `ar-bf16`, `nar-bf16`, `qwen.tiktoken`, `vae/`).
+Build if missing: `cd ~/workspace/yuwp && swift build -c release -Xcc -DNDEBUG -Xcxx -DNDEBUG --product yuwp-music`. Weights if missing: `hf download vanch007/mlx-Yue2-3B --local-dir ~/models/mlx-Yue2-3B` (~10 GB: `ar-8bit`, `ar-bf16`, `nar-bf16`, `qwen.tiktoken`, `vae/`).
 
 One GPU job at a time. A 97 s song peaks near 28 GB unified memory; leave other large MLX jobs alone rather than killing them.
 

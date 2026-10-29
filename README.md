@@ -43,8 +43,8 @@ Use Settings to change the shortcut, model, server mode, recording, mic panel, a
 Build the ASR and TTS tools:
 
 ```bash
-swift build -c release --product yuwp-asr
-swift build -c release --product yuwp-tts
+swift build -c release -Xcc -DNDEBUG -Xcxx -DNDEBUG --product yuwp-asr
+swift build -c release -Xcc -DNDEBUG -Xcxx -DNDEBUG --product yuwp-tts
 ```
 
 DMGs and app bundles include both tools:
@@ -206,7 +206,7 @@ The weights use the Fish Audio Research License; check it before anything beyond
 
 ```bash
 hf download vanch007/mlx-Yue2-3B --local-dir ~/models/mlx-Yue2-3B
-swift build -c release --product yuwp-music
+swift build -c release -Xcc -DNDEBUG -Xcxx -DNDEBUG --product yuwp-music
 
 .build/out/Products/Release/yuwp-music generate --model ~/models/mlx-Yue2-3B \
   --style "Mandarin, 1990s Hong Kong TVB wuxia theme, male tenor lead vocal, erhu, guzheng, strings" \

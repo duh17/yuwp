@@ -193,7 +193,7 @@ def find_server_binary() -> Path:
     for candidate in candidates:
         if candidate.exists():
             return candidate.resolve()
-    raise FileNotFoundError("server binary not found — run: swift build -c release --product yuwp-asr")
+    raise FileNotFoundError("server binary not found — run: swift build -c release -Xcc -DNDEBUG -Xcxx -DNDEBUG --product yuwp-asr")
 
 
 def count_cjk(text: str) -> int:

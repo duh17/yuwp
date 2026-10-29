@@ -50,7 +50,7 @@ def repo_bin(name: str) -> Path:
     ):
         if path.exists():
             return path
-    raise HeadlineError(f"missing {name}; build with swift build -c release --product {name}")
+    raise HeadlineError(f"missing {name}; build with swift build -c release -Xcc -DNDEBUG -Xcxx -DNDEBUG --product {name}")
 
 
 def summarize(values: list[float]) -> dict[str, float]:
