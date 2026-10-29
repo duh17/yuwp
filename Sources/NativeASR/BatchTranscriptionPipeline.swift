@@ -65,10 +65,32 @@ public protocol BatchTranscriptionServing: AnyObject, Sendable {
         temperature: Float,
         aligner: ForcedAligner
     ) throws -> (transcript: String, language: String, items: [ForcedAlignItem])
+    /// One clip timed by the batch model's own timestamp head: a nil
+    /// `transcript` transcribes the clip in the same encoder pass.
+    func nativeTimedItems(
+        audio: [Float],
+        transcript: String?,
+        language: String?,
+        temperature: Float
+    ) throws -> TimedTranscription
 }
 
 public extension BatchTranscriptionServing {
     var hasR2T2BatchDelimiter: Bool { false }
+}
+
+/// What times subtitle words: the Qwen3 forced aligner, or the batch model's
+/// own timestamp head (`ASRModelCapabilities.nativeTimestamps`).
+public enum SubtitleTimestampSource: Sendable {
+    case aligner(ForcedAligner)
+    case native
+
+    public var name: String {
+        switch self {
+        case .aligner: return "aligner"
+        case .native: return "native"
+        }
+    }
 }
 
 public struct BatchAlignmentItemDebug: Sendable, Codable {
@@ -186,19 +208,36 @@ public enum BatchTranscriptionPipeline {
         transcript: String?,
         language: String?,
         temperature: Float,
-        aligner: ForcedAligner,
+        timestamps: SubtitleTimestampSource,
         vad: SileroVAD?,
         chunking: BatchChunkingMode = .automatic,
         log: @Sendable (String) -> Void = { _ in }
     ) throws -> BatchSubtitleResult {
-        try subtitle(
-            using: service, audio: audio, transcript: transcript, language: language,
-            temperature: temperature, vad: vad, chunking: chunking, log: log,
-            alignItems: { window, text, language, temperature in
+        let timer: ChunkTimer
+        switch timestamps {
+        case .aligner(let aligner):
+            timer = .align { window, text, language, temperature in
                 try service.subtitleItems(audio: window, transcript: text, language: language,
                                           temperature: temperature, aligner: aligner)
             }
+        case .native:
+            timer = .timed { window, text, language, temperature in
+                try service.nativeTimedItems(audio: window, transcript: text, language: language,
+                                             temperature: temperature)
+            }
+        }
+        return try subtitle(
+            using: service, audio: audio, transcript: transcript, language: language,
+            temperature: temperature, vad: vad, chunking: chunking, log: log, timer: timer
         )
+    }
+
+    /// How one clip gets its timed items.
+    enum ChunkTimer {
+        /// ASR on the clip, then forced alignment of its text (or supplied text).
+        case align(([Float], String, String?, Float) throws -> (transcript: String, language: String, items: [ForcedAlignItem]))
+        /// One model pass yields the text (unless supplied) and its timing.
+        case timed(([Float], String?, String?, Float) throws -> TimedTranscription)
     }
 
     // Inject only the alignment boundary so windowing and ASR granularity can be
@@ -212,11 +251,30 @@ public enum BatchTranscriptionPipeline {
         vad: SileroVAD?,
         chunking: BatchChunkingMode = .automatic,
         log: @Sendable (String) -> Void = { _ in },
-        alignItems: ([Float], String, String?, Float) throws -> (transcript: String, language: String, items: [ForcedAlignItem])
+        alignItems: @escaping ([Float], String, String?, Float) throws -> (transcript: String, language: String, items: [ForcedAlignItem])
+    ) throws -> BatchSubtitleResult {
+        try subtitle(
+            using: service, audio: audio, transcript: transcript, language: language, temperature: temperature,
+            vad: vad, chunking: chunking, log: log, timer: .align(alignItems)
+        )
+    }
+
+    static func subtitle(
+        using service: any BatchTranscriptionServing,
+        audio: [Float],
+        transcript: String?,
+        language: String?,
+        temperature: Float,
+        vad: SileroVAD?,
+        chunking: BatchChunkingMode = .automatic,
+        log: @Sendable (String) -> Void = { _ in },
+        timer: ChunkTimer
     ) throws -> BatchSubtitleResult {
         let startedAt = Date()
         let audioDuration = Double(audio.count) / Double(ASRAudio.sampleRate)
         let resolvedChunking = subtitleChunkingMode(chunking, audioDuration: audioDuration, hasVAD: vad != nil)
+        // Native timing keeps the 30 s clips too: longer windows let Nemotron drop
+        // and reorder text, which costs far more timing than the context gains.
         let asrChunks = try subtitleAudioChunks(audio, vad: vad, chunking: resolvedChunking)
         let chunkMode = chunkingLabel(resolvedChunking)
         log("\(chunkMode) pre-ASR subtitle chunks: \(asrChunks.count) from \(String(format: "%.1f", audioDuration))s")
@@ -238,6 +296,29 @@ public enum BatchTranscriptionPipeline {
             : []
 
         for (index, chunk) in asrChunks.enumerated() {
+            if case .timed(let timeChunk) = timer {
+                let supplied = hasSuppliedText ? suppliedParts[index] : nil
+                var items: [ForcedAlignItem] = []
+                var text = supplied ?? ""
+                // An empty supplied split has nothing to time; do not transcribe it.
+                if supplied == nil || !text.isEmpty {
+                    let timed = try timeChunk(chunk.audio, supplied, supplied == nil ? language : resolvedLanguage, temperature)
+                    text = timed.result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    items = boundedAlignmentItems(collapsePinnedItems(timed.items, duration: chunk.duration),
+                                                  duration: chunk.duration)
+                    if supplied == nil {
+                        if resolvedLanguage == nil {
+                            resolvedLanguage = language ?? timed.result.language ?? inferredSubtitleLanguage(text)
+                        }
+                        if !text.isEmpty { transcriptParts.append(text) }
+                    }
+                }
+                let offsetItems = offsetAlignmentItems(items, by: chunk.startTime)
+                allItems.append(contentsOf: offsetItems)
+                debugChunks.append(makeDebugChunk(index: index + 1, chunk: chunk, transcript: text, items: offsetItems))
+                continue
+            }
+            guard case .align(let alignItems) = timer else { continue }
             let text: String
             let alignmentLanguage: String?
             if hasSuppliedText {

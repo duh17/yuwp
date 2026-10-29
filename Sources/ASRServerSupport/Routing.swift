@@ -124,6 +124,12 @@ private func handleInfoRoute(_ req: HTTPRequest, context: ASRRouteContext) -> HT
         "batch": roleInfo(context.roles.batch),
     ]
     info["aligner"] = context.aligner != nil
+    // Default word timing for subtitles; requests override it with timestamp_source.
+    if context.roles.batch.capabilities.nativeTimestamps {
+        info["timestamp_source"] = "native"
+    } else {
+        info["timestamp_source"] = context.aligner != nil ? "aligner" : NSNull() as Any
+    }
     info["vad"] = context.vad != nil
     // Keep batch_chunking as the requested mode for compatibility. Report the
     // actual no-audio-specific resolution separately because automatic mode is
@@ -243,6 +249,11 @@ private func handleBatchTranscriptionRequest(_ req: HTTPRequest, context: ASRRou
     case .success(let parsed): task = parsed
     case .failure(let rejection): return rejection.response
     }
+    let timestamps: SubtitleTimestampSource?
+    switch parseTimestampSource(fields, format: requestedFormat, task: task, context: context) {
+    case .success(let parsed): timestamps = parsed
+    case .failure(let rejection): return rejection.response
+    }
 
     do {
         let audio = try loadAudio(filePart: filePart, using: context.loadAudio)
@@ -261,7 +272,7 @@ private func handleBatchTranscriptionRequest(_ req: HTTPRequest, context: ASRRou
             )
             return textResponse(status: 200, result.text)
         case "srt", "vtt":
-            guard let aligner = context.aligner else {
+            guard let timestamps else {
                 return jsonResponse(status: 501, ["error": "aligner model not loaded"])
             }
             let subtitleResult = try BatchTranscriptionPipeline.subtitle(
@@ -270,7 +281,7 @@ private func handleBatchTranscriptionRequest(_ req: HTTPRequest, context: ASRRou
                 transcript: transcript,
                 language: language,
                 temperature: temperature,
-                aligner: aligner,
+                timestamps: timestamps,
                 vad: context.batchVAD,
                 chunking: context.batchChunking,
                 log: context.log
@@ -282,14 +293,14 @@ private func handleBatchTranscriptionRequest(_ req: HTTPRequest, context: ASRRou
             )
         default:
             // Translations and speaker-tagged text cannot be force-aligned to the audio.
-            if let aligner = context.aligner, task == .transcribe {
+            if let timestamps, task == .transcribe {
                 let subtitleResult = try BatchTranscriptionPipeline.subtitle(
                     using: context.manager,
                     audio: audio,
                     transcript: transcript,
                     language: language,
                     temperature: temperature,
-                    aligner: aligner,
+                    timestamps: timestamps,
                     vad: context.batchVAD,
                     chunking: context.batchChunking,
                     log: context.log
@@ -398,6 +409,55 @@ private func parseBatchTask(
         return .success(.translate(to: target))
     }
     return .success(.transcribe)
+}
+
+/// `timestamp_source` (`native` or `aligner`) picks what times subtitle words.
+/// By default a batch model with its own timestamp head times them, otherwise
+/// the forced aligner when loaded; nil means no timing is available.
+private func parseTimestampSource(
+    _ fields: [String: String],
+    format: String,
+    task: BatchASRTask,
+    context: ASRRouteContext
+) -> Result<SubtitleTimestampSource?, BatchTaskRejection> {
+    let batchModel = context.roles.batch
+    let native = batchModel.capabilities.nativeTimestamps
+    let aligner = context.aligner.map { SubtitleTimestampSource.aligner($0) }
+    let raw = fields["timestamp_source"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+    let reject: (HTTPResponse) -> Result<SubtitleTimestampSource?, BatchTaskRejection> = {
+        .failure(BatchTaskRejection(response: $0))
+    }
+    guard !raw.isEmpty else { return .success(native ? .native : aligner) }
+    guard raw == "native" || raw == "aligner" else {
+        return reject(invalidRequestResponse(
+            "Unsupported timestamp_source '\(raw)'. Supported values: native, aligner.", param: "timestamp_source"
+        ))
+    }
+    guard task == .transcribe else {
+        return reject(invalidRequestResponse(
+            "timestamp_source cannot be combined with speaker_labels or translate_to.", param: "timestamp_source"
+        ))
+    }
+    guard format != "text" else {
+        return reject(invalidRequestResponse(
+            "timestamp_source needs response_format json, srt or vtt, not text.", param: "timestamp_source"
+        ))
+    }
+    if raw == "native" {
+        guard native else {
+            return reject(missingCapabilityResponse(
+                param: "timestamp_source", capability: "native timestamps", role: "batch", model: batchModel
+            ))
+        }
+        return .success(.native)
+    }
+    guard let aligner else {
+        return reject(invalidRequestResponse(
+            "timestamp_source=aligner needs the forced aligner, which this server did not load (--aligner-model).",
+            param: "timestamp_source"
+        ))
+    }
+    return .success(aligner)
 }
 
 private enum MultipartUploadParseResult {

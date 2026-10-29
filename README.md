@@ -54,7 +54,7 @@ DMGs and app bundles include both tools:
 /Applications/Yuwp.app/Contents/MacOS/yuwp-tts
 ```
 
-Transcribe a file or make subtitles (subtitles require a local forced aligner):
+Transcribe a file or make subtitles (subtitles need a local forced aligner, or a batch model with native timestamps):
 
 ```bash
 .build/out/Products/Release/yuwp-asr transcribe Tests/fixtures/jfk.wav
@@ -120,7 +120,17 @@ yuwp-asr serve --transport http --port 7940 \
   --model <qwen3-asr-dir> --batch-model <nemotron-dir> --aligner-model <forced-aligner-dir>
 ```
 
-Nemotron uses NVIDIA's verbatim ASR prompt with greedy decoding, thinking off, and the model card's generation-loop guardrail. Stream `contextual_strings` and the realtime `prompt` reach its final pass as NVIDIA's "Context terms:" prompt. `language` steers only the forced aligner; Nemotron transcribes the spoken language. It has no word timestamps of its own, so subtitles still go through the forced aligner. Batch requests can also set `speaker_labels=true` (transcript with `<spk:N>` tags, IDs local to each chunk) or `translate_to=<language>`, with `response_format` `json` or `text`. A batch model that lacks the capability returns a 400 whose `param` names the field. `GET /v1/info` reports `roles.live` and `roles.batch` with each model's family and capabilities.
+Nemotron uses NVIDIA's verbatim ASR prompt with greedy decoding, thinking off, and the model card's generation-loop guardrail. Stream `contextual_strings` and the realtime `prompt` reach its final pass as NVIDIA's "Context terms:" prompt. Without `language` the prompt says "Language: as spoken"; a request `language` (`zh`, `Japanese`, ...) names the language instead. That reduces, but does not stop, the 4-bit model's habit of answering some Mandarin clips with an English translation, so pass it for Chinese.
+
+Nemotron's own word timestamps come from its CTC timestamp head, which quantized exports drop. Fetch only the head from NVIDIA's BF16 checkpoint (HTTP range reads, about 200 MB, hashes pinned) into a `ctc_timestamp/` sidecar next to the weights:
+
+```bash
+scripts/fetch_nemotron_timestamp_head.py --model-dir <nemotron-dir>
+```
+
+With the sidecar, the batch role reports `native_timestamps: true`, and subtitles and word timings use the head by default. The head reuses the encoder pass that produced the transcript and force-aligns that transcript to its CTC frames (40 ms). Chinese and Japanese are timed per character, other languages per word. Alignment follows NeMo's `MultiSpeakerSOTWordTimestampAligner` in its no-speaker mode and matches it word for word. A request field `timestamp_source=native|aligner` picks the timing (json, srt and vtt only). `aligner` needs `--aligner-model`; `native` needs the sidecar, otherwise the 400 names `timestamp_source`. `GET /v1/info` reports the default as `timestamp_source`, and `yuwp-asr transcribe` takes `--timestamp-source`.
+
+Batch requests can also set `speaker_labels=true` (transcript with `<spk:N>` tags, IDs local to each chunk) or `translate_to=<language>`, with `response_format` `json` or `text`. A batch model that lacks the capability returns a 400 whose `param` names the field. `GET /v1/info` reports `roles.live` and `roles.batch` with each model's family and capabilities.
 
 `--batch-chunking automatic|vad|energy` affects batch jobs, not live streaming. Explicit `vad` falls back to energy if batch VAD cannot load. The legacy `--disable-vad` flag also turns off streaming VAD. `GET /v1/info` reports the requested batch mode, the plain-transcription resolution, and whether batch VAD is available. Subtitle JSON with `debug=true` shows the actual subtitle chunk boundaries.
 

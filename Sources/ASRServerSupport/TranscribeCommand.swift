@@ -38,6 +38,8 @@ private struct CLIConfig {
     let outputPath: String?
     let language: String?
     let debug: Bool
+    /// nil: the model's own timestamps when it has them, else the aligner.
+    let timestampSource: String?
 }
 
 private struct JSONSegment: Codable {
@@ -66,6 +68,8 @@ private enum CLIError: LocalizedError {
     case unknownOption(String)
     case alignerRequired(format: String)
     case debugRequiresJSON
+    case invalidTimestampSource
+    case noNativeTimestamps
 
     var errorDescription: String? {
         switch self {
@@ -83,6 +87,10 @@ private enum CLIError: LocalizedError {
             return "\(format) output requires the Qwen3 forced aligner model to be installed locally."
         case .debugRequiresJSON:
             return "--debug currently requires --format json"
+        case .invalidTimestampSource:
+            return "--timestamp-source must be native or aligner"
+        case .noNativeTimestamps:
+            return "--timestamp-source native needs a model with its own timestamp head (Nemotron Transcribe with ctc_timestamp/)."
         }
     }
 }
@@ -97,6 +105,9 @@ private func printUsage(programName: String) {
       --output <path>               Write output to a file instead of stdout
       --language <lang>             Language hint
       --debug                       Include chunk/alignment debug metadata in JSON output
+      --timestamp-source <native|aligner>
+                                    Word timing for json/srt/vtt (default: the model's own
+                                    timestamp head when it has one, else the forced aligner)
 
     Examples:
       \(programName) sample.m4a
@@ -122,6 +133,7 @@ private func parseCLI(arguments: [String]) throws -> CLIConfig {
     var outputPath: String?
     var language: String?
     var debug = false
+    var timestampSource: String?
 
     while !args.isEmpty {
         let flag = args.removeFirst()
@@ -143,6 +155,11 @@ private func parseCLI(arguments: [String]) throws -> CLIConfig {
             language = args.removeFirst()
         case "--debug":
             debug = true
+        case "--timestamp-source":
+            guard !args.isEmpty else { throw CLIError.missingValue(flag) }
+            let value = args.removeFirst().lowercased()
+            guard value == "native" || value == "aligner" else { throw CLIError.invalidTimestampSource }
+            timestampSource = value
         default:
             throw CLIError.unknownOption(flag)
         }
@@ -158,7 +175,8 @@ private func parseCLI(arguments: [String]) throws -> CLIConfig {
         format: format,
         outputPath: outputPath,
         language: language,
-        debug: debug
+        debug: debug,
+        timestampSource: timestampSource
     )
 }
 
@@ -270,6 +288,16 @@ private final class LocalBatchTranscriptionService: BatchTranscriptionServing, @
         let items = aligner.align(audio: audio, text: resolvedTranscript, language: resolvedLanguage)
         return (resolvedTranscript, resolvedLanguage, items)
     }
+
+    func nativeTimedItems(
+        audio: [Float], transcript: String?, language: String?, temperature: Float
+    ) throws -> TimedTranscription {
+        inferenceLock.lock()
+        defer { inferenceLock.unlock() }
+        return try transcriber.timedTranscription(
+            audio: audio, request: BatchASRRequest(language: language, temperature: temperature), transcript: transcript
+        )
+    }
 }
 
 private func run(config: CLIConfig) throws {
@@ -279,7 +307,12 @@ private func run(config: CLIConfig) throws {
     }
 
     let transcriber = try loadBatchTranscriber(at: modelURL)
-    let aligner = try loadDefaultAligner()
+    let hasNativeTimestamps = transcriber.descriptor.capabilities.nativeTimestamps
+    if config.timestampSource == "native", !hasNativeTimestamps { throw CLIError.noNativeTimestamps }
+    // The aligner loads only when it will time the words.
+    let useNative = config.timestampSource == "native" || (config.timestampSource == nil && hasNativeTimestamps)
+    let timestamps: SubtitleTimestampSource? = config.format == .text ? nil
+        : useNative ? .native : try loadDefaultAligner().map { .aligner($0) }
     let vad = loadDefaultVAD()
     let service = LocalBatchTranscriptionService(transcriber: transcriber)
 
@@ -297,14 +330,14 @@ private func run(config: CLIConfig) throws {
         )
         try writeOutput(result.text, to: config.outputPath)
     case .json:
-        if let aligner {
+        if let timestamps {
             let result = try BatchTranscriptionPipeline.subtitle(
                 using: service,
                 audio: audio,
                 transcript: nil,
                 language: config.language,
                 temperature: 0.0,
-                aligner: aligner,
+                timestamps: timestamps,
                 vad: vad
             )
             let subtitles = groupSubtitles(result.items, language: config.language ?? result.language)
@@ -336,7 +369,7 @@ private func run(config: CLIConfig) throws {
             try writeOutput(try encodeJSON(payload), to: config.outputPath)
         }
     case .srt, .vtt:
-        guard let aligner else {
+        guard let timestamps else {
             throw CLIError.alignerRequired(format: config.format.rawValue)
         }
         let result = try BatchTranscriptionPipeline.subtitle(
@@ -345,7 +378,7 @@ private func run(config: CLIConfig) throws {
             transcript: nil,
             language: config.language,
             temperature: 0.0,
-            aligner: aligner,
+            timestamps: timestamps,
             vad: vad
         )
         let subtitles = groupSubtitles(result.items, language: config.language ?? result.language)

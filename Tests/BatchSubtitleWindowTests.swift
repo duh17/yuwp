@@ -33,6 +33,53 @@ struct BatchSubtitleWindowTests {
         #expect(result.items.allSatisfy { $0.endTime > $0.startTime && $0.endTime <= 121 })
     }
 
+    @Test func nativeTimingTranscribesEachClipOnceAndPlacesWordsOnTheFileTimeline() throws {
+        let service = WindowService(text: "unused", language: nil)
+        var calls: [(Int, String?)] = []
+        let result = try BatchTranscriptionPipeline.subtitle(
+            using: service, audio: [Float](repeating: 0, count: 65 * rate), transcript: nil, language: nil,
+            temperature: 0, vad: nil, chunking: .energy,
+            timer: .timed { window, supplied, _, _ in
+                calls.append((window.count, supplied))
+                let duration = Double(window.count) / Double(rate)
+                return TimedTranscription(
+                    result: TranscriptionResult(text: "你好。", language: nil, audioDuration: duration, processingTime: 0),
+                    // A word past the clip end must be clamped to it.
+                    items: [ForcedAlignItem(text: "你", startTime: 0.5, endTime: 1),
+                            ForcedAlignItem(text: "好。", startTime: 1, endTime: duration + 3)]
+                )
+            }
+        )
+        let clips = try #require(result.debug?.chunks)
+        #expect(service.transcribeLengths.isEmpty)
+        #expect(calls.count == clips.count && calls.allSatisfy { $0.0 <= 30 * rate && $0.1 == nil })
+        #expect(result.items.count == 2 * clips.count)
+        #expect(zip(result.items, result.items.dropFirst()).allSatisfy { $0.startTime <= $1.startTime })
+        #expect(result.items.allSatisfy { $0.startTime >= 0 && $0.endTime >= $0.startTime && $0.endTime <= 65 })
+        for (clip, words) in zip(clips, clips.map(\.items)) {
+            #expect(words.first?.start == clip.start + 0.5)
+            #expect(abs((words.last?.end ?? 0) - clip.end) < 1e-6)
+        }
+        #expect(result.transcript == String(repeating: "你好。", count: clips.count))
+        #expect(result.language == "Chinese")
+
+        // Supplied text is timed, not transcribed; each clip gets its share.
+        calls.removeAll()
+        let supplied = try BatchTranscriptionPipeline.subtitle(
+            using: service, audio: [Float](repeating: 0, count: 65 * rate), transcript: "一二三四五六", language: "zh",
+            temperature: 0, vad: nil, chunking: .energy,
+            timer: .timed { window, text, _, _ in
+                calls.append((window.count, text))
+                return TimedTranscription(
+                    result: TranscriptionResult(text: text ?? "", language: nil, audioDuration: 0, processingTime: 0),
+                    items: []
+                )
+            }
+        )
+        #expect(calls.compactMap(\.1).joined() == "一二三四五六")
+        #expect(supplied.transcript == "一二三四五六")
+    }
+
     @Test func subtitleDefaultPrefersVADOnLongAudioButPlainTranscriptionDoesNot() throws {
         #expect(BatchTranscriptionPipeline.subtitleChunkingMode(.automatic, audioDuration: 3951, hasVAD: true) == .vad)
         #expect(BatchTranscriptionPipeline.subtitleChunkingMode(.automatic, audioDuration: 3951, hasVAD: false) == .energy)
@@ -233,5 +280,12 @@ private final class WindowService: BatchTranscriptionServing, @unchecked Sendabl
                        aligner: ForcedAligner) throws -> (transcript: String, language: String, items: [ForcedAlignItem]) {
         Issue.record("Use injected alignment closure")
         return ("", "", [])
+    }
+
+    func nativeTimedItems(audio: [Float], transcript: String?, language: String?,
+                          temperature: Float) throws -> TimedTranscription {
+        Issue.record("Use injected timing closure")
+        return TimedTranscription(result: TranscriptionResult(text: "", language: nil, audioDuration: 0, processingTime: 0),
+                                  items: [])
     }
 }

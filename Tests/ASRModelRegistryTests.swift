@@ -102,6 +102,69 @@ struct ASRModelRegistryTests {
         }
     }
 
+    @Test func nemotronHasNativeTimestampsOnlyWithItsTimestampHeadSidecar() throws {
+        let directory = try modelDirectory(named: "nemotron", config: ["model_type": "nemotron_transcribe"], readme: nil)
+        #expect(try ASRModelDescriptor.resolve(at: directory).capabilities.nativeTimestamps == false)
+
+        let head = directory.appendingPathComponent(ASRModelDescriptor.timestampHeadDirectory)
+        try FileManager.default.createDirectory(at: head, withIntermediateDirectories: true)
+        for file in ["ctc_timestamp.safetensors", "tokenizer.json"] {
+            try Data().write(to: head.appendingPathComponent(file))
+        }
+        #expect(try ASRModelDescriptor.resolve(at: directory).capabilities.nativeTimestamps)
+        // A Qwen3-ASR checkpoint never gains them from a stray directory.
+        let qwen = try modelDirectory(named: "qwen", config: qwen3ASRConfig, readme: nil)
+        try FileManager.default.createDirectory(
+            at: qwen.appendingPathComponent(ASRModelDescriptor.timestampHeadDirectory), withIntermediateDirectories: true
+        )
+        #expect(try ASRModelDescriptor.resolve(at: qwen).capabilities.nativeTimestamps == false)
+    }
+
+    @Test func nativeTimestampsTimeSubtitlesByDefaultAndTheRequestCanAskForTheAligner() throws {
+        let manager = RecordingBatchManager()
+        let context = routeContext(roles: testRoles(live: "qwen", batch: "nemotron", batchFamily: .nemotronTranscribe,
+                                                    batchTimestampHead: true), manager: manager)
+        let info = try #require(try JSONSerialization.jsonObject(
+            with: routeRequest(HTTPRequest(method: "GET", path: "/v1/info", headers: [:], body: Data()), context: context).body
+        ) as? [String: Any])
+        #expect(info["timestamp_source"] as? String == "native")
+
+        let srt = routeRequest(batchRequest(fields: ["response_format": "srt"]), context: context)
+        #expect(srt.status == 200)
+        #expect(String(decoding: srt.body, as: UTF8.self).contains("00:00:00,100 --> 00:00:00,600\ntimed text"))
+        #expect(manager.timedTranscripts == [nil])
+        #expect(manager.tasks.isEmpty)  // one native pass, no separate ASR call
+
+        // No aligner was loaded, so asking for it names the parameter.
+        let aligner = routeRequest(batchRequest(fields: ["response_format": "srt", "timestamp_source": "aligner"]),
+                                   context: context)
+        let error = try #require(
+            (try JSONSerialization.jsonObject(with: aligner.body) as? [String: Any])?["error"] as? [String: Any]
+        )
+        #expect(aligner.status == 400 && error["param"] as? String == "timestamp_source")
+    }
+
+    @Test(arguments: [
+        (["timestamp_source": "native"], "does not support"),
+        (["timestamp_source": "ctc"], "Supported values"),
+        (["timestamp_source": "native", "response_format": "text"], "response_format"),
+        (["timestamp_source": "aligner", "translate_to": "German"], "translate_to"),
+    ])
+    func timestampSourceErrorsNameTheParameter(fields: [String: String], message: String) throws {
+        let manager = RecordingBatchManager()
+        // A Nemotron checkpoint without its timestamp head has no native timestamps.
+        let context = routeContext(roles: testRoles(live: "qwen", batch: "nemotron", batchFamily: .nemotronTranscribe),
+                                   manager: manager)
+        let response = routeRequest(batchRequest(fields: fields), context: context)
+        let error = try #require(
+            (try JSONSerialization.jsonObject(with: response.body) as? [String: Any])?["error"] as? [String: Any]
+        )
+        #expect(response.status == 400)
+        #expect(error["param"] as? String == "timestamp_source")
+        #expect((error["message"] as? String)?.contains(message) == true)
+        #expect(manager.tasks.isEmpty && manager.timedTranscripts.isEmpty)
+    }
+
     @Test func hfSnapshotIsNamedByRepoNotRevision() {
         let snapshot = URL(fileURLWithPath: "/hub/models--nativ-community--Nemotron-4bit/snapshots/c47153ca")
         #expect(ASRModelDescriptor(family: .nemotronTranscribe, directory: snapshot, weightBytes: 0).name
@@ -162,12 +225,14 @@ func testRoles(
     live: String,
     liveFamily: ASRModelFamily = .qwen3ASR,
     batch: String? = nil,
-    batchFamily: ASRModelFamily = .qwen3ASR
+    batchFamily: ASRModelFamily = .qwen3ASR,
+    batchTimestampHead: Bool = false
 ) -> ASRModelRoles {
     ASRModelRoles(
         live: ASRModelDescriptor(family: liveFamily, directory: URL(fileURLWithPath: "/models/\(live)"), weightBytes: 0),
         batch: batch.map {
-            ASRModelDescriptor(family: batchFamily, directory: URL(fileURLWithPath: "/models/\($0)"), weightBytes: 0)
+            ASRModelDescriptor(family: batchFamily, directory: URL(fileURLWithPath: "/models/\($0)"), weightBytes: 0,
+                               hasTimestampHead: batchTimestampHead)
         }
     )
 }
@@ -236,5 +301,18 @@ final class RecordingBatchManager: ASRServing, @unchecked Sendable {
         audio: [Float], transcript: String?, language: String?, temperature: Float, aligner: ForcedAligner
     ) throws -> (transcript: String, language: String, items: [ForcedAlignItem]) {
         ("", language ?? "English", [])
+    }
+
+    var timedTranscripts: [String?] = []
+
+    func nativeTimedItems(
+        audio: [Float], transcript: String?, language: String?, temperature: Float
+    ) throws -> TimedTranscription {
+        timedTranscripts.append(transcript)
+        let text = transcript ?? "timed text"
+        return TimedTranscription(
+            result: TranscriptionResult(text: text, language: language, audioDuration: 1, processingTime: 0),
+            items: [ForcedAlignItem(text: text, startTime: 0.1, endTime: 0.6)]
+        )
     }
 }

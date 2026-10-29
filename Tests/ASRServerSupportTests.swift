@@ -695,6 +695,12 @@ private final class FakeManager: ASRServing, @unchecked Sendable {
     ) throws -> (transcript: String, language: String, items: [ForcedAlignItem]) {
         subtitleResult
     }
+
+    func nativeTimedItems(
+        audio: [Float], transcript: String?, language: String?, temperature: Float
+    ) throws -> TimedTranscription {
+        throw BatchASRError.noNativeTimestamps(family: .qwen3ASR)
+    }
 }
 
 private func makeMultipartRequest(

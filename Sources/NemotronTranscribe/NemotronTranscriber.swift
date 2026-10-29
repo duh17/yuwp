@@ -10,9 +10,21 @@ import NativeASR
 import Tokenizers
 
 public final class NemotronTranscriber: BatchASRTranscriber, @unchecked Sendable {
-    /// NVIDIA's recommended verbatim ASR instruction (model card, Prompt Guide).
-    static let verbatimPrompt = "Audio transcription. Language: as spoken. Wording: verbatim, including fillers "
-        + "and repetitions. Formatting: punctuation and capitalization. Output: transcript only."
+    /// NVIDIA's recommended verbatim ASR instruction (model card, Prompt Guide). Its
+    /// language clause is "as spoken", or the requested language by name. Naming
+    /// it reduces, but does not end, Nemotron's habit of translating some
+    /// Mandarin clips into English (benchmarks/fixtures/subtitle-multilingual).
+    static func verbatimPrompt(language: String?) -> String {
+        "Audio transcription. Language: \(languageName(language) ?? "as spoken"). Wording: verbatim, including "
+            + "fillers and repetitions. Formatting: punctuation and capitalization. Output: transcript only."
+    }
+
+    /// English name of a request language ("zh", "Chinese", "ja-JP"), nil for none or auto.
+    static func languageName(_ language: String?) -> String? {
+        guard let code = normalizeLanguageCode(language), code != "auto" else { return nil }
+        let base = code.split(separator: "-").first.map(String.init) ?? code
+        return Locale(identifier: "en").localizedString(forLanguageCode: base)
+    }
     static let contextPrompt = "Transcribe with punctuation and capitalization."
     static let speakerPrompt = "Transcribe this audio with punctuation and capitalization. Include all "
         + "spoken words and verbal fillers. Write numbers in their standard written form. "
@@ -176,7 +188,7 @@ public final class NemotronTranscriber: BatchASRTranscriber, @unchecked Sendable
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
             let context = request.systemContext?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if terms.isEmpty, context.isEmpty { return verbatimPrompt }
+            if terms.isEmpty, context.isEmpty { return verbatimPrompt(language: request.language) }
             var prompt = contextPrompt
             if !terms.isEmpty { prompt += " Context terms: \(terms.joined(separator: ", "))." }
             if !context.isEmpty { prompt += " \(context)" }

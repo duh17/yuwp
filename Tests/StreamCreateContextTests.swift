@@ -472,4 +472,10 @@ private final class ContextFakeManager: ASRServing, @unchecked Sendable {
     ) throws -> (transcript: String, language: String, items: [ForcedAlignItem]) {
         ("", language ?? "English", [])
     }
+
+    func nativeTimedItems(
+        audio: [Float], transcript: String?, language: String?, temperature: Float
+    ) throws -> TimedTranscription {
+        throw BatchASRError.noNativeTimestamps(family: .qwen3ASR)
+    }
 }

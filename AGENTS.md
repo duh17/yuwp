@@ -82,7 +82,7 @@ appcast URL or public key with `YUWP_SPARKLE_FEED_URL` or
 | ASRServerSupport/ModelRoles.swift | Live/batch role loading and role errors |
 | NativeASR/ | MLX model loading, inference, streaming session |
 | NativeASR/ASRModelRegistry.swift | Model families, declared capabilities, `BatchASRTranscriber` (batch role API) |
-| NemotronTranscribe/ | Nemotron 3.5 Transcribe batch family: NeMo mel, speech + Sortformer experts, Nemotron-H decoder |
+| NemotronTranscribe/ | Nemotron 3.5 Transcribe batch family: NeMo mel, speech + Sortformer experts, Nemotron-H decoder, CTC timestamp head + NeMo-parity aligner |
 | NativeASR/SmartTurn.swift | Smart Turn v3.2 end-of-turn scorer (Accelerate log-mel + Core ML on the Neural Engine) for `semantic_vad` |
 | NativeMusic/ | YuE2 music: tokenizer, AR score/semantic decode, NAR flow matching, Oobleck VAE |
 | yuwp-music/main.swift | Music CLI: generate, render (re-solve saved tokens), decode |
@@ -123,7 +123,9 @@ server start) synchronously on the socket's reader thread, on the audio timeline
 
 `/v1/info` adds `roles.{live,batch}` with `model`, `family` and `capabilities`. Batch requests may ask for
 `speaker_labels=true` or `translate_to=<language>` (json/text only); a batch model without that capability
-gets a 400 whose `param` names the field.
+gets a 400 whose `param` names the field. `timestamp_source=native|aligner` picks subtitle word timing; the
+default is `native` when the batch model has `native_timestamps` (Nemotron with its `ctc_timestamp/` sidecar from
+`scripts/fetch_nemotron_timestamp_head.py`), else the forced aligner. `/v1/info` reports the default as `timestamp_source`.
 
 Override host/port with `--host` / `--port` flags.
 

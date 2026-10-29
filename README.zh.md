@@ -86,7 +86,17 @@ yuwp-asr serve --transport http --port 7940 \
   --model <qwen3-asr-dir> --batch-model <nemotron-dir> --aligner-model <forced-aligner-dir>
 ```
 
-Nemotron 使用 NVIDIA 推荐的逐字转写提示词，贪心解码，关闭 thinking，并应用模型卡中的生成循环防护。流式会话的 `contextual_strings` 和 realtime 的 `prompt` 会以 NVIDIA 的 “Context terms:” 提示词进入最终校正。`language` 只影响强制对齐器，Nemotron 按实际语言转写。它没有自己的词级时间戳，所以字幕仍由强制对齐器生成。批量请求还可以设置 `speaker_labels=true`（带 `<spk:N>` 标签的转写，编号仅在每个分块内有效）或 `translate_to=<语言>`，`response_format` 须为 `json` 或 `text`。批量模型不支持该能力时返回 400，`param` 字段指明对应参数。`GET /v1/info` 会在 `roles.live` 和 `roles.batch` 中报告各模型的模型族和能力。
+Nemotron 使用 NVIDIA 推荐的逐字转写提示词，贪心解码，关闭 thinking，并应用模型卡中的生成循环防护。流式会话的 `contextual_strings` 和 realtime 的 `prompt` 会以 NVIDIA 的 “Context terms:” 提示词进入最终校正。未设置 `language` 时提示词为 “Language: as spoken”；请求带 `language`（`zh`、`Japanese` 等）时改为写明该语言。这能减少、但不能杜绝 4-bit 模型把部分普通话片段直接译成英文的情况，所以中文请传 `language`。
+
+Nemotron 自己的词级时间戳来自它的 CTC 时间戳头，量化导出会丢掉这部分权重。可用 HTTP Range 只从 NVIDIA 的 BF16 检查点取回这个头（约 200 MB，哈希已固定），放在权重旁的 `ctc_timestamp/` 目录：
+
+```bash
+scripts/fetch_nemotron_timestamp_head.py --model-dir <nemotron-dir>
+```
+
+有了它，批量角色报告 `native_timestamps: true`，字幕和词级时间默认用这个头：复用生成转写的那次编码，把转写强制对齐到 40 ms 的 CTC 帧上；中文和日文按字计时，其他语言按词。对齐算法遵循 NeMo 的 `MultiSpeakerSOTWordTimestampAligner`（无说话人模式），结果逐词一致。请求字段 `timestamp_source=native|aligner` 选择计时方式（仅 json、srt、vtt）：`aligner` 需要 `--aligner-model`，`native` 需要上述目录，否则返回 400，`param` 为 `timestamp_source`。`GET /v1/info` 的 `timestamp_source` 报告默认值，`yuwp-asr transcribe` 对应 `--timestamp-source`。
+
+批量请求还可以设置 `speaker_labels=true`（带 `<spk:N>` 标签的转写，编号仅在每个分块内有效）或 `translate_to=<语言>`，`response_format` 须为 `json` 或 `text`。批量模型不支持该能力时返回 400，`param` 字段指明对应参数。`GET /v1/info` 会在 `roles.live` 和 `roles.batch` 中报告各模型的模型族和能力。
 
 批量转写会自动分块：短文件使用 VAD，超过 120 秒的文件按能量边界分块。`--batch-chunking automatic|vad|energy` 只影响批量转写，不影响实时流式转写。显式选择 `vad` 时，如果批量 VAD 无法加载，则回退到能量分块。旧的 `--disable-vad` 参数还会关闭流式 VAD。`GET /v1/info` 会报告请求的批量分块模式、实际采用的模式，以及批量 VAD 是否可用。
 

@@ -614,6 +614,20 @@ final class StreamingSessionManager: @unchecked Sendable {
         return (resolvedTranscript, resolvedLanguage, items)
     }
 
+    func nativeTimedItems(
+        audio: [Float],
+        transcript: String?,
+        language: String?,
+        temperature: Float
+    ) throws -> TimedTranscription {
+        let transcriber = batchModel
+        inferenceLock.lock()
+        defer { inferenceLock.unlock() }
+        return try transcriber.timedTranscription(
+            audio: audio, request: BatchASRRequest(language: language, temperature: temperature), transcript: transcript
+        )
+    }
+
     private func persistRecordingIfNeeded(
         sid: String,
         pcmData: Data?,
