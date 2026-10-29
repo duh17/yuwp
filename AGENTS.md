@@ -159,6 +159,10 @@ Keep the app small. Split files around coherent responsibilities, not line-count
   `mlx.metallib` at bf16-ulp level, and the mel FFT differs by ~2e-6. For bit-exact parity against an
   mlx-audio reference, swap the wheel's `mlx.metallib` into `mlx-swift_Cmlx.bundle` and feed identical
   features; the Nemotron port is bit-exact that way.
+- **MLX's buffer cache is effectively unbounded on large Macs.** Its default limit is 1.5× the GPU's
+  recommended working set. Freed buffers of one-off sizes (every variable-length prompt) pile up in the
+  footprint (vmmap "IOAccelerator (graphics)") while `Memory.activeMemory` stays flat. Long-lived servers
+  must cap or clear it: yuwp-tts `InferenceGate`, yuwp-asr `trimMLXCache`.
 - **Accessibility permission is tied to the code signing hash**, not the bundle ID.
   Every `swift build` produces a new binary hash. Use `scripts/build.sh` to
   codesign with a stable identifier.

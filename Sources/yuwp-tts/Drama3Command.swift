@@ -201,7 +201,7 @@ final class Drama3HTTPState: @unchecked Sendable {
     /// `--max-tokens` was given, so per-script frame budgets do not apply.
     let defaultMaxFramesIsExplicit: Bool
     let defaultStreamingInterval: Double
-    private let gate = AsyncGate()
+    private let gate = InferenceGate()
     private let cacheLock = NSLock()
     /// Encoded reference clips by voice ID, keyed to the record's `updatedAt` because another
     /// process (the Qwen server) can rewrite the shared library.
@@ -239,6 +239,7 @@ final class Drama3HTTPState: @unchecked Sendable {
                 "sample_rate": engine.sampleRate,
                 "load_seconds": loadSeconds,
                 "max_speakers": 16,
+                "memory": mlxMemoryInfo(),
             ]
             if let defaultVoice { info["default_voice"] = defaultVoice }
             return jsonResponse(status: 200, info)

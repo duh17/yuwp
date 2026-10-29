@@ -466,30 +466,6 @@ func lowLatencyTextChunks(_ text: String, targetCharacters: Int, hardCharacterLi
     return chunks
 }
 
-actor AsyncGate {
-    private var isOccupied = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
-
-    func enter() async {
-        if !isOccupied {
-            isOccupied = true
-            return
-        }
-        await withCheckedContinuation { continuation in
-            waiters.append(continuation)
-        }
-    }
-
-    func leave() {
-        if waiters.isEmpty {
-            isOccupied = false
-        } else {
-            let continuation = waiters.removeFirst()
-            continuation.resume()
-        }
-    }
-}
-
 final class TTSHTTPState: @unchecked Sendable {
     let model: Qwen3TTSModel
     let modelName: String
@@ -502,7 +478,7 @@ final class TTSHTTPState: @unchecked Sendable {
     let voiceLibrary: VoiceLibrary
     let defaultGenerationParameters: GenerateParameters
     let defaultStreamingInterval: Double
-    private let synthesisGate = AsyncGate()
+    private let synthesisGate = InferenceGate()
     private var voiceConditioningCache: [String: Qwen3TTSModel.Qwen3TTSReferenceConditioning] = [:]
 
     init(
@@ -539,6 +515,7 @@ final class TTSHTTPState: @unchecked Sendable {
             "sample_rate": model.sampleRate,
             "has_reference_conditioning": conditioning != nil,
             "load_seconds": loadSeconds,
+            "memory": mlxMemoryInfo(),
         ])
     }
 

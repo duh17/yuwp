@@ -128,7 +128,7 @@ func runAuKServe(options: TTSTestOptions) async throws {
     )
     let loadSeconds = Date().timeIntervalSince(loadStart)
     let modelName = URL(fileURLWithPath: modelPath).lastPathComponent
-    let gate = AsyncGate()
+    let gate = InferenceGate()
     let sampling = engine.defaultSampling
 
     if options.transport == "http" {
@@ -149,6 +149,7 @@ func runAuKServe(options: TTSTestOptions) async throws {
                         "load_seconds": loadSeconds,
                         "nfe": sampling.nfe,
                         "cfg": sampling.cfgStrength,
+                        "memory": mlxMemoryInfo(),
                     ]
                     if engine.variant == .base {
                         info["sway"] = sampling.sway as Any
@@ -398,7 +399,7 @@ private func aukSpeechResponse(
     engine: AuKEngine,
     request: OpenAISpeechRequest,
     options: TTSTestOptions,
-    gate: AsyncGate
+    gate: InferenceGate
 ) async -> HTTPResponse {
     let plan: AuKSpeechPlan
     switch aukPlanResult(from: request, options: options) {
@@ -448,7 +449,7 @@ private func writeAuKSpeechStream(
     engine: AuKEngine,
     request: OpenAISpeechRequest,
     options: TTSTestOptions,
-    gate: AsyncGate,
+    gate: InferenceGate,
     writer: HTTPStreamWriter
 ) async {
     func emit(_ object: [String: Any]) {
@@ -576,7 +577,7 @@ private func aukPCMSpeechResponse(
     request: OpenAISpeechRequest,
     options: TTSTestOptions,
     library: VoiceLibrary,
-    gate: AsyncGate
+    gate: InferenceGate
 ) -> HTTPResponse {
     if let rejection = pcmInputRejection(request) { return rejection.response }
     let mapped: OpenAISpeechRequest
