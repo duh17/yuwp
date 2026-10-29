@@ -50,6 +50,24 @@ The packaged macOS app also ships these notices plus the vendored license files 
 - License: MIT
 - Vendored license text: `third_party/licenses/mlx-audio-swift-LICENSE.txt`
 
+### mlx-audio and mlx-lm (Nemotron 3.5 Transcribe native port)
+
+- Upstreams:
+  - <https://github.com/Blaizzy/mlx-audio> (reference commit `92decb7577878ef8e9274c1a7e33084760be03aa`)
+  - <https://github.com/ml-explore/mlx-lm> (Nemotron-H and SSM code, as vendored by mlx-audio)
+- What Yuwp ships: a Swift/MLX port in `Sources/NemotronTranscribe` of mlx-audio's
+  `nemotron_transcribe` and `nemotron_diarization` models (NeMo mel front end, feature-stacking
+  Transformer encoder, Sortformer speaker cache, parallel expert fusion) and mlx-lm's Nemotron-H
+  decoder and Mamba-2 Metal kernels
+- License: MIT
+- Vendored license text:
+  - `third_party/licenses/mlx-audio-LICENSE.txt`
+  - `third_party/licenses/mlx-lm-LICENSE.txt`
+- mlx-audio's parallel expert encoder is adapted from NVIDIA NeMo Speech
+  (<https://github.com/NVIDIA-NeMo/Speech>, Apache License 2.0; `third_party/licenses/Apache-2.0.txt`).
+  The generation-loop guardrail follows the Nemotron model card, which adapts Qwen3-ASR's
+  repetition fix (Apache License 2.0).
+
 ### Swift Transformers / Hugging Face Swift
 
 - Upstreams:
@@ -166,9 +184,18 @@ party dependencies of the product.
 - MLX-community conversions Yuwp can download:
   - <https://huggingface.co/mlx-community/Confucius4-R2T2-8bit>
   - <https://huggingface.co/mlx-community/Confucius4-R2T2-bf16>
-- Role in Yuwp: optional runtime-downloaded streaming ASR weights. Same Qwen3-ASR graph; Yuwp selects the 160 ms longest-stable-prefix loop when the model path contains `r2t2`.
+- Role in Yuwp: optional runtime-downloaded streaming ASR weights. Same Qwen3-ASR graph; Yuwp selects the 160 ms longest-stable-prefix loop when the model card's `base_model` is `netease-youdao/Confucius4-R2T2`.
 - License: NetEase Youdao Model Use License (personal / small commercial use as published with the weights). Not Apache 2.0.
 - Weights are not bundled in the DMG; users download them from Hugging Face.
+
+### NVIDIA Nemotron 3.5 Transcribe
+
+- Upstream model card: <https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B>
+- MLX export Yuwp loads: <https://huggingface.co/nativ-community/Nemotron-3.5-Transcribe-30B-A4B-EA-4bit>
+- Role in Yuwp: optional batch-role ASR weights (`--batch-model`, `yuwp-asr transcribe --model`)
+- License: OpenMDW-1.1 for NVIDIA's release; the early-access export carries NVIDIA's model license
+  terms as published with the weights. Check them before use beyond evaluation.
+- Weights are not bundled in the repository or DMG; users download them from Hugging Face.
 
 ### Qwen3 Forced Aligner
 

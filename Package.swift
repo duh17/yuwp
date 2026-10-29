@@ -31,7 +31,7 @@ let package = Package(
                 "ASRIPC",
             ],
             path: "Sources",
-            exclude: ["NativeASR", "NativeTTS", "NativeMusic", "yuwp-music", "YuwpHTTPServerSupport", "ASRServerSupport", "ASRIPC", "asr-test", "tts-test", "yuwp-tts", "asr-bench", "asr-stream-test", "yuwp-asr", "align-test", "asr-stitch-debug", "qwen-asr-metal"]
+            exclude: ["NativeASR", "NativeTTS", "NativeMusic", "yuwp-music", "YuwpHTTPServerSupport", "ASRServerSupport", "ASRIPC", "asr-test", "tts-test", "yuwp-tts", "asr-bench", "asr-stream-test", "yuwp-asr", "align-test", "asr-stitch-debug", "qwen-asr-metal", "NemotronTranscribe"]
         ),
         .target(
             name: "YuwpHTTPServerSupport",
@@ -51,6 +51,19 @@ let package = Package(
                 .copy("Resources/silero_vad.mlmodelc"),
                 .copy("Resources/smart_turn_v3_2.mlmodelc"),
             ]
+        ),
+        .target(
+            name: "NemotronTranscribe",
+            dependencies: [
+                "NativeASR",
+                .product(name: "MLX", package: "mlx-swift"),
+                .product(name: "MLXNN", package: "mlx-swift"),
+                .product(name: "MLXFast", package: "mlx-swift"),
+                .product(name: "MLXFFT", package: "mlx-swift"),
+                .product(name: "MLXRandom", package: "mlx-swift"),
+                .product(name: "Transformers", package: "swift-transformers"),
+            ],
+            path: "Sources/NemotronTranscribe"
         ),
         .target(
             name: "NativeTTS",
@@ -141,7 +154,7 @@ let package = Package(
         ),
         .testTarget(
             name: "YuwpTests",
-            dependencies: ["Yuwp", "NativeASR", "NativeTTS", "NativeMusic", "ASRServerSupport", "ASRIPC", "YuwpHTTPServerSupport", "yuwp_tts"],
+            dependencies: ["Yuwp", "NativeASR", "NemotronTranscribe", "NativeTTS", "NativeMusic", "ASRServerSupport", "ASRIPC", "YuwpHTTPServerSupport", "yuwp_tts"],
             path: "Tests",
             exclude: ["fixtures"]
         ),
