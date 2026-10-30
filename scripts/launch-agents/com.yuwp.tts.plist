@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.yuwp.tts</string>
+  <!-- Launch through /bin/bash so launchd's LWCR/BTM check targets a stable Apple-signed
+       binary. Pointing ProgramArguments at a path that swift build rewrites invalidated the
+       cached code requirement, and the job then failed to spawn every 10 s for a day while
+       the unified log was the only place that said so. The exec target may be replaced
+       freely: launchd never validates it. -->
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>-c</string>
+    <string>exec /Applications/Yuwp.app/Contents/MacOS/yuwp-tts serve --transport http --model "$HOME/.cache/huggingface/hub/models--Qwen--Qwen3-TTS-12Hz-1.7B-VoiceDesign/snapshots/385f44a7d86fa76e503b8633f22a5196b999e53b" --host 127.0.0.1 --port 7937</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <!-- Retry slowly when the server cannot start: a broken install costs one log line every
+       30 s instead of one every 10 s. -->
+  <key>ThrottleInterval</key><integer>30</integer>
+  <key>StandardOutPath</key><string>__HOME__/Library/Logs/yuwp-tts.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/Library/Logs/yuwp-tts.log</string>
+</dict>
+</plist>

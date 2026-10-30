@@ -51,33 +51,44 @@ BIN_DIR=$(swift build --show-bin-path -c "$CONFIGURATION")
 source "$(dirname "$0")/sparkle_paths.sh"
 yuwp_resolve_sparkle_paths "$BIN_DIR" "$(pwd)"
 
+# :7937 belongs to launchd (com.yuwp.tts) when that agent is loaded. Then leave the port
+# alone during the install and hand the freshly installed binary over with kickstart at the end:
+# killing a supervised listener here only races the agent into respawning the old binary.
+TTS_AGENT="gui/$(id -u)/com.yuwp.tts"
+TTS_SUPERVISED=0
+if launchctl print "$TTS_AGENT" >/dev/null 2>&1; then
+    TTS_SUPERVISED=1
+fi
+KILL_PORTS="7936"
+if [ "$TTS_SUPERVISED" = "0" ]; then
+    KILL_PORTS="7936 7937"
+fi
+
 # Remember a live TTS sidecar so we can replace it after the new binary is installed.
 TTS_RESTART_CMD=""
-TTS_PIDS=$(lsof -tiTCP:7937 -sTCP:LISTEN || true)
-if [ -n "$TTS_PIDS" ]; then
-    TTS_PID=$(echo "$TTS_PIDS" | awk 'NR==1 { print; exit }')
-    TTS_CMD=$(ps -o command= -p "$TTS_PID" 2>/dev/null || true)
-    case "$TTS_CMD" in
-        *yuwp-tts*) TTS_RESTART_CMD=$TTS_CMD ;;
-    esac
+if [ "$TTS_SUPERVISED" = "0" ]; then
+    TTS_PIDS=$(lsof -tiTCP:7937 -sTCP:LISTEN || true)
+    if [ -n "$TTS_PIDS" ]; then
+        TTS_PID=$(echo "$TTS_PIDS" | awk 'NR==1 { print; exit }')
+        TTS_CMD=$(ps -o command= -p "$TTS_PID" 2>/dev/null || true)
+        case "$TTS_CMD" in
+            *yuwp-tts*) TTS_RESTART_CMD=$TTS_CMD ;;
+        esac
+    fi
 fi
 
 # Stop the previous app and helpers so a restart cannot leave stale HTTP servers.
 pkill -f "$APP/Contents/MacOS/Yuwp" >/dev/null 2>&1 || true
 pkill -f "$APP/Contents/MacOS/yuwp-asr" >/dev/null 2>&1 || true
-pkill -f "$APP/Contents/MacOS/yuwp-tts" >/dev/null 2>&1 || true
-for port in 7936 7937; do
+if [ "$TTS_SUPERVISED" = "0" ]; then
+    pkill -f "$APP/Contents/MacOS/yuwp-tts" >/dev/null 2>&1 || true
+fi
+for port in $KILL_PORTS; do
     OLD_SERVER_PIDS=$(lsof -tiTCP:$port -sTCP:LISTEN || true)
     if [ -n "$OLD_SERVER_PIDS" ]; then
         kill $OLD_SERVER_PIDS >/dev/null 2>&1 || true
     fi
 done
-
-# Rebuild replaces .build/release/yuwp-asr; bounce the LaunchAgent onto the new binary.
-if launchctl print "gui/$(id -u)/com.yuwp.asr" >/dev/null 2>&1; then
-    echo "[yuwp] Restarting LaunchAgent com.yuwp.asr"
-    launchctl kickstart -k "gui/$(id -u)/com.yuwp.asr" >/dev/null 2>&1 || true
-fi
 sleep 1
 
 # Update the app bundle in place to keep TCC identity stable across dev runs.
@@ -215,9 +226,60 @@ else
     open "$APP"
 fi
 
-if [ -n "$TTS_RESTART_CMD" ]; then
+if [ "$TTS_SUPERVISED" = "1" ]; then
+    # The agent execs $APP/Contents/MacOS/yuwp-tts, which was just replaced above. kickstart -k
+    # moves it onto the new inode, but it never re-reads the plist: if the repo copy drifted from
+    # the installed one, only bootout + bootstrap applies it.
+    if [ -f "$(pwd)/scripts/launch-agents/com.yuwp.tts.plist" ] \
+       && ! sed "s|__HOME__|$HOME|g" "$(pwd)/scripts/launch-agents/com.yuwp.tts.plist" \
+            | cmp -s - "$HOME/Library/LaunchAgents/com.yuwp.tts.plist"; then
+        echo "[yuwp] LaunchAgent plist differs from the repo copy; reinstalling it"
+        bash "$(pwd)/scripts/install_launch_agent.sh" --force
+    else
+        echo "[yuwp] Restarting LaunchAgent com.yuwp.tts onto the installed binary"
+        launchctl kickstart -k "$TTS_AGENT" >/dev/null 2>&1 || true
+    fi
+elif [ -n "$TTS_RESTART_CMD" ]; then
     echo "[yuwp] Relaunching yuwp-tts sidecar on :7937"
     # Command was captured from ps of the previous listener.
     nohup $TTS_RESTART_CMD >>/tmp/yuwp-tts.log 2>&1 &
     disown || true
+fi
+
+# A supervised TTS that cannot spawn is otherwise silent: launchd only logs
+# "Unable to get updated LWCR" to the unified log, and nothing fails the install.
+if [ "$TTS_SUPERVISED" = "1" ] && [ "${YUWP_SKIP_TTS_CHECK:-0}" != "1" ]; then
+    TTS_READY=0
+    TTS_TIMEOUT="${YUWP_TTS_READY_TIMEOUT:-90}"
+    # Count restart attempts from here: the kickstart above is one run, any further increase
+    # before the port answers means the server is crash-looping and waiting cannot help.
+    TTS_RUNS_START=$(launchctl print "$TTS_AGENT" 2>/dev/null | awk '/runs = /{print $3; exit}' || true)
+    for _ in $(seq 1 "$TTS_TIMEOUT"); do
+        # lsof exits 1 when nothing is listening yet, and `set -o pipefail` would turn that into
+        # an assignment failure that aborts the whole install, so it must not be fatal here.
+        TTS_LISTEN_PID=$(lsof -tiTCP:7937 -sTCP:LISTEN 2>/dev/null | head -1 || true)
+        TTS_JOB_PID=$(launchctl print "$TTS_AGENT" 2>/dev/null | awk '/pid = /{print $3; exit}' || true)
+        # Identity matters: any other process on :7937 would answer /v1/info while the agent is dead.
+        if [ -n "$TTS_LISTEN_PID" ] && [ "$TTS_LISTEN_PID" = "$TTS_JOB_PID" ] \
+           && curl -fsS --max-time 1 http://127.0.0.1:7937/v1/info >/dev/null 2>&1; then
+            TTS_READY=1
+            break
+        fi
+        TTS_RUNS_NOW=$(launchctl print "$TTS_AGENT" 2>/dev/null | awk '/runs = /{print $3; exit}' || true)
+        if [ -n "$TTS_RUNS_START" ] && [ -n "$TTS_RUNS_NOW" ] && [ "$TTS_RUNS_NOW" -gt "$TTS_RUNS_START" ]; then
+            echo "[yuwp] com.yuwp.tts restarted while starting (runs $TTS_RUNS_START -> $TTS_RUNS_NOW); not waiting further." >&2
+            break
+        fi
+        sleep 1
+    done
+    if [ "$TTS_READY" = "1" ]; then
+        echo "[yuwp] com.yuwp.tts serving on :7937 (pid $TTS_LISTEN_PID)"
+    else
+        echo "[yuwp] WARNING: com.yuwp.tts is loaded but :7937 is not answering as its own process." >&2
+        launchctl print "$TTS_AGENT" 2>&1 | grep -E 'state =|runs|last exit' >&2 || true
+        echo "[yuwp]   bash scripts/install_launch_agent.sh --force" >&2
+        echo "[yuwp]   tail -30 $HOME/Library/Logs/yuwp-tts.log" >&2
+        echo "[yuwp] Set YUWP_SKIP_TTS_CHECK=1 to install without waiting for TTS." >&2
+        exit 3
+    fi
 fi

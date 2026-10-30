@@ -1135,10 +1135,46 @@ func parseServeOptions(_ args: [String]) -> TTSTestOptions {
     return options
 }
 
+/// Fail fast when the port is already taken. Binding happens after the model load in the HTTP
+/// server, so without this a second `yuwp-tts serve` pays a full model load (up to ~40 GB for
+/// Drama 3) only to die on `bind()`. launchd restarts on a throttle, so that cost repeats.
+func requirePortAvailable(host: String, port: UInt16) throws {
+    let fd = socket(AF_INET, SOCK_STREAM, 0)
+    guard fd >= 0 else { return }
+    defer { close(fd) }
+    var addr = sockaddr_in()
+    addr.sin_family = sa_family_t(AF_INET)
+    addr.sin_port = port.bigEndian
+    // inet_addr() cannot fail distinguishably: a hostname or IPv6 literal maps to INADDR_NONE
+    // and the check would silently pass, then bind() dies after the model load. Be strict.
+    let parsed = withUnsafeMutablePointer(to: &addr.sin_addr) { inet_pton(AF_INET, host, $0) }
+    guard parsed == 1 else {
+        throw AudioGenerationError.invalidInput(
+            "--host must be a numeric IPv4 address for the port check, got \(host)"
+        )
+    }
+    let connected = withUnsafePointer(to: &addr) { pointer in
+        pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+            connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+        }
+    }
+    if connected == 0 {
+        throw AudioGenerationError.invalidInput(
+            "\(host):\(port) is already in use — something is listening there (leaving it alone)"
+        )
+    }
+}
+
 func runServe(_ args: [String]) async throws {
+    // Keep serve output visible while the process runs: the log is the only trace left when a
+    // launchd-supervised server dies, and a fully buffered stdout hid that until exit.
+    setvbuf(stdout, nil, _IOLBF, 0)
     let options = parseServeOptions(args)
     guard let modelPath = options.modelPath else {
         throw AudioGenerationError.invalidInput("serve requires --model <model-dir>")
+    }
+    if options.transport == "http" {
+        try requirePortAvailable(host: options.host, port: options.port)
     }
 
     let backend = detectTTSBackend(at: URL(fileURLWithPath: modelPath).standardizedFileURL)

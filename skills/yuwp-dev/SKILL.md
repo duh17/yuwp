@@ -155,6 +155,10 @@ Use for:
 - checking signing identities and runtime paths
 - release DMG assembly and notarization prep
 
+`scripts/run.sh` exits 3 when a loaded `com.yuwp.tts` LaunchAgent does not answer on
+`:7937` as its own process. Repair it with `bash scripts/install_launch_agent.sh --force`;
+for packaging-only runs where TTS does not matter, set `YUWP_SKIP_TTS_CHECK=1`.
+
 ## Fast ops checks
 
 ```bash
