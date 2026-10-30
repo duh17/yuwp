@@ -54,6 +54,34 @@ DMGs and app bundles include both tools:
 /Applications/Yuwp.app/Contents/MacOS/yuwp-tts
 ```
 
+### Local server lanes
+
+Every consumer (Yuwp itself, Oppi, Pi extensions) shares one server per lane. Do not start a
+second one; probe the port and reuse what is already there.
+
+| Port | Lane | Owner | Consumers |
+|------|------|-------|-----------|
+| 7936 | ASR, live + batch | the Yuwp app, which spawns `yuwp-asr serve` as its child | Oppi `asr.sttEndpoint`; Yuwp dictation |
+| 7937 | TTS, Qwen3-TTS | launchd `com.yuwp.tts`, installed from `scripts/launch-agents/` | Oppi `tts.endpoint`; `voice_create` with `source=qwen-design` |
+| 7938 | TTS, Fish Drama 3 | on demand, spawned by the Pi voice extension | `voice_speak`; `voice_create` with `source=drama3` |
+
+Rules that keep that table true:
+
+- `yuwp-tts serve` fails in milliseconds when the port is taken, before loading the model, so a
+  losing spawn costs nothing. Clients keep polling the port and reuse the winner.
+- Serving runs the `/Applications/Yuwp.app` copy, which only changes when the app is installed.
+  The repo `Release` binary is for CLI work, where a newer build matters.
+- Never kill a launchd-supervised listener: `launchctl kickstart -k gui/$(id -u)/com.yuwp.tts`
+  moves it onto the installed binary, and only `scripts/install_launch_agent.sh` should
+  `bootout`/`bootstrap` it.
+- Check the topology at any time; the script exits non-zero on a stale lane, a foreign process on
+  a Yuwp port, or a Yuwp server listening off-lane (e.g. a leftover `:7999`):
+
+```bash
+scripts/yuwp_servers.sh          # table
+scripts/yuwp_servers.sh --json   # one JSON object per lane
+```
+
 Transcribe a file or make subtitles (subtitles need a local forced aligner, or a batch model with native timestamps):
 
 ```bash

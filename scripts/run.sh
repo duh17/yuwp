@@ -283,3 +283,34 @@ if [ "$TTS_SUPERVISED" = "1" ] && [ "${YUWP_SKIP_TTS_CHECK:-0}" != "1" ]; then
         exit 3
     fi
 fi
+
+# `open` returns before the app has spawned its ASR server or loaded the model, so wait for the
+# app-owned lane before judging it. A lane that never comes up is a real failure, not a warning.
+if [ "${YUWP_SKIP_ASR_CHECK:-0}" != "1" ]; then
+    ASR_READY=0
+    ASR_TIMEOUT="${YUWP_ASR_READY_TIMEOUT:-60}"
+    for _ in $(seq 1 "$ASR_TIMEOUT"); do
+        if curl -fsS --max-time 1 http://127.0.0.1:7936/v1/info >/dev/null 2>&1; then
+            ASR_READY=1
+            break
+        fi
+        sleep 1
+    done
+    if [ "$ASR_READY" = "1" ]; then
+        echo "[yuwp] yuwp-asr serving on :7936"
+    else
+        echo "[yuwp] WARNING: the Yuwp app did not bring up yuwp-asr on :7936." >&2
+        echo "[yuwp]   open $APP   # then check /tmp/yuwp.log and scripts/yuwp_servers.sh" >&2
+        echo "[yuwp] Set YUWP_SKIP_ASR_CHECK=1 to install without waiting for ASR." >&2
+        exit 4
+    fi
+fi
+
+# Surface topology drift (a stray Yuwp server off-lane, a foreign process on a Yuwp port) on
+# every install. Warn rather than fail: unrelated leftovers should not block an install.
+if [ -x "$(pwd)/scripts/yuwp_servers.sh" ]; then
+    if ! bash "$(pwd)/scripts/yuwp_servers.sh" >/tmp/yuwp-servers.txt 2>&1; then
+        echo "[yuwp] WARNING: local server topology is not one-server-per-lane:" >&2
+        tail -n 6 /tmp/yuwp-servers.txt >&2
+    fi
+fi
