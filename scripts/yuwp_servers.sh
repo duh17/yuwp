@@ -145,13 +145,30 @@ consumer_state() {
     fi
 }
 
-OPPI_VOICE="$HOME/.config/oppi/server-runtime/dist/extensions/voice.js"
+OPPI_RUNTIME="$HOME/.config/oppi/server-runtime/dist/extensions/voice.js"
 PI_VOICE="$HOME/.pi/agent/extensions/voice.ts"
 
-for consumer in "oppi-runtime:$OPPI_VOICE" "pi-voice:$PI_VOICE"; do
+# The live Oppi server runs whatever `oppi` resolves to (a global npm install here), not the
+# data-dir runtime copy, so check the CLI's own package or the report lies about which code runs.
+oppi_cli_voice() {
+    local cli real
+    cli=$(command -v oppi 2>/dev/null || true)
+    [ -n "$cli" ] || return 1
+    real=$(realpath "$cli" 2>/dev/null || echo "$cli")
+    # <root>/dist/src/cli.js -> <root>/dist/extensions/voice.js
+    dirname "$(dirname "$(dirname "$real")")" | sed 's|$|/dist/extensions/voice.js|'
+}
+
+OPPI_CLI_VOICE=$(oppi_cli_voice || echo "")
+
+for consumer in "oppi-cli:${OPPI_CLI_VOICE:-}" "oppi-runtime:$OPPI_RUNTIME" "pi-voice:$PI_VOICE"; do
     name=${consumer%%:*}
     file=${consumer#*:}
-    state=$(consumer_state "$file")
+    if [ -z "$file" ]; then
+        state="absent"
+    else
+        state=$(consumer_state "$file")
+    fi
     case "$state" in
         absent) verdict=IDLE ;;
         kickstart-aware) verdict=OK ;;
