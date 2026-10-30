@@ -130,6 +130,40 @@ if [ -n "$off_lane" ]; then
     fi
 fi
 
+# --- consumers ---------------------------------------------------------------
+# Oppi's runtime and the Pi voice extension may only start a :7937 server when launchd cannot
+# provide one. Both are patched outside this repo, and the Oppi runtime lives in an installed
+# npm package that a later install can overwrite, so report which behaviour is deployed.
+consumer_state() {
+    # consumer_state <file> -> "kickstart-aware" | "SPAWNS ITS OWN :7937" | "absent"
+    if [ ! -f "$1" ]; then
+        echo "absent"
+    elif grep -q "com\.yuwp\.tts" "$1" 2>/dev/null; then
+        echo "kickstart-aware"
+    else
+        echo "SPAWNS ITS OWN :7937"
+    fi
+}
+
+OPPI_VOICE="$HOME/.config/oppi/server-runtime/dist/extensions/voice.js"
+PI_VOICE="$HOME/.pi/agent/extensions/voice.ts"
+
+for consumer in "oppi-runtime:$OPPI_VOICE" "pi-voice:$PI_VOICE"; do
+    name=${consumer%%:*}
+    file=${consumer#*:}
+    state=$(consumer_state "$file")
+    case "$state" in
+        absent) verdict=IDLE ;;
+        kickstart-aware) verdict=OK ;;
+        *) verdict=STRAY; problems=$((problems + 1)) ;;
+    esac
+    if [ "$JSON" = "1" ]; then
+        printf '{"consumer":"%s","path":"%s","verdict":"%s"}\n' "$name" "$file" "$state"
+    else
+        printf '  %-18s %-8s %s\n' "$name" "$verdict" "$state"
+    fi
+done
+
 if [ "$JSON" = "0" ]; then
     if [ "$problems" = "0" ]; then
         echo "  one server per lane: ok"
