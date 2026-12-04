@@ -107,6 +107,66 @@ If converted weights are missing, first download the source checkpoint (`hf down
 
 Base can reuse Flash's thinker as `--thinker-src`. Runtime inference is Swift/MLX and does not call Python.
 
+## Drama 3 (CLI)
+
+The CLI loads `drama3-mlx-8bit` in 2–8 s and renders about 1.6× realtime on mac-studio (14.5 s of audio in
+8.7 s, 95 s in 59.6 s); beside a running Drama 3 server it took 20 s to load and ran slower than realtime.
+Output is 44.1 kHz mono 32-bit float WAV.
+
+```bash
+D3="$HOME/Library/Application Support/Yuwp/models/drama3-mlx-8bit"
+"$YUWP_TTS" --model "$D3" \
+  --text "<|speaker:0|>你先说。<|speaker:1|>我后说。" \
+  --ref-audio a.wav --ref-text "exact words in a.wav" \
+  --ref-audio b.wav --ref-text "exact words in b.wav" \
+  --max-tokens 400 --out .pi/tts/scene.wav 2> .pi/tts/scene.log
+```
+
+- Reference pair *i* voices `<|speaker:i|>` (0–15). `--ref-text` must be the clip's exact words. Saved voices
+  work as references: `~/Library/Application Support/Yuwp/Voices/<id>/preview.wav` plus `reference_text`
+  from its `voice.json`.
+- `--language` is ignored; the text sets the language.
+- The summary line, including `[hit --max-tokens]`, goes to stderr. Run long renders as a background job
+  with stderr in a log: a codec crash leaves no WAV and no message.
+- Reference loudness carries into the output. A narrator clip at 3.0% RMS gave a quiet, muddy 3.6-minute
+  piece that transcribed cleanly but a listener could not follow; the saved voices' previews measure 6–13% RMS.
+  Check a reference's RMS before casting it, and normalize the result to about -1 dBFS peak.
+
+### Check every take
+
+Sampling sometimes misses end-of-speech, and both failures exit 0 with no warning:
+
+| Failure | Seen | Shows as |
+| --- | --- | --- |
+| Rambles to the frame cap | 45 CJK characters → 55.7 s | duration far above what the text needs; `[hit --max-tokens]` |
+| Stops after the first speaker | two-speaker line → 3.4 s, second voice silent | duration far below; ASR misses the later lines |
+
+Temperatures 0.75, 0.9 and the default 1.0 each produced one failure or the other, so check every take:
+
+- Cap the CLI. Without `--max-tokens` a missed end runs to 2048 frames (~95 s). `serve` caps each chunk by
+  its text length; the CLI does not. Allow about 2.5× a relaxed reading at 21.5 frames per second of audio.
+- Render one speaker at a time for scenes. With a single reference pair there is no later speaker to drop;
+  check each line, then join.
+- Compare duration with the text and run `yuwp-asr transcribe` against the script. A match proves the words
+  are there, not that a listener can follow them.
+- ASR cannot judge lines under ~4 characters: 「呵呀！」 scored zero similarity at every length. With
+  `[gasps]` it came back as a 0.56 s blip, without the tag as a 1.72 s cry. Pick those by duration and
+  leave the verdict to a listener.
+
+### Long passages
+
+| Limit | Frames | Symptom |
+| --- | --- | --- |
+| `--max-tokens` default | 2048 ≈ 95 s | audio stops early, exit 0, `[hit --max-tokens]` |
+| Codec decoder positions | 4096 ≈ 190 s | precondition trap in `FishCodec.WindowTransformer`: `Trace/BPT trap: 5`, exit 133, no WAV |
+
+The CLI never splits a script. Render one paragraph per call with the same references and flags, check
+each, then join. Character count does not predict length: on one script 414 characters gave 83.6 s while
+465 rambled to 185.8 s, most of it without words. `serve` splits scripts over 900 characters by itself.
+
+Python's `wave` rejects the float WAVs (`unknown format: 3`). Convert each part with
+`afconvert in.wav out.wav -f WAVE -d LEI16` before joining.
+
 ## HTTP (only when iterating)
 
 Default `127.0.0.1:7937`. Do not kill a server you did not start. Do not use 7936 (ASR). For tests, pick an isolated port.
