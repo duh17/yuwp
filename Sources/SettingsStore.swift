@@ -359,12 +359,12 @@ final class SettingsStore: ObservableObject {
     }
 
     var vocabularyHintsStatusText: String {
-        let sources = "Yuwp's dictionary, then the global list in Oppi's dictation dictionary"
-        let count = snapshot.vocabularyHints.isEmpty
-            ? "No phrases yet. Yuwp sends \(sources),"
-            : "\(snapshot.vocabularyHints.count) phrases from \(sources), sent"
-        return count + " with every dictation as recognition hints, not replacements. "
-            + "Edit Yuwp's dictionary in Terminal; Oppi's list stays in Oppi."
+        let summary = snapshot.vocabularyHints.isEmpty
+            ? "No phrases yet. Yuwp sends its dictionary, then Oppi's global list, "
+                + "as recognition hints with every dictation, not replacements."
+            : "\(snapshot.vocabularyHints.count) phrases from Yuwp's dictionary, then the global list "
+                + "in Oppi's dictation dictionary, sent with every dictation as recognition hints, not replacements."
+        return summary + " Edit Yuwp's dictionary in Terminal; Oppi's list stays in Oppi."
     }
 
     /// The commands that edit Yuwp's dictionary, and where it lives.

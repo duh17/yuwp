@@ -294,8 +294,9 @@ struct SettingsStoreTests {
         snapshot.vocabularyToolPath = "/Applications/Yuwp.app/Contents/MacOS/yuwp-asr"
         let store = SettingsStore(snapshot: snapshot)
 
-        #expect(store.vocabularyHintsStatusText.hasPrefix("No phrases yet."))
-        #expect(store.vocabularyHintsStatusText.contains("Oppi's dictation dictionary"))
+        #expect(store.vocabularyHintsStatusText.hasPrefix(
+            "No phrases yet. Yuwp sends its dictionary, then Oppi's global list, as recognition hints with every dictation"
+        ))
         #expect(store.vocabularyEditText == """
         /Applications/Yuwp.app/Contents/MacOS/yuwp-asr dict add "Phrase"
         /Applications/Yuwp.app/Contents/MacOS/yuwp-asr dict remove "Phrase"

@@ -98,10 +98,11 @@ public enum VocabularyFiles {
         return root.appendingPathComponent("settings/dictation-dictionary.json")
     }
 
-    /// The global phrases of Oppi's dictionary; nil when the file is missing or unreadable.
+    /// The global phrases of Oppi's dictionary, trimmed; nil when the file is missing or unreadable.
     public static func oppiPhrases(at url: URL) -> [String]? {
         guard let data = FileManager.default.contents(atPath: url.path) else { return nil }
         return (try? JSONDecoder().decode(OppiRecord.self, from: data))?.global.phrases
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
     }
 
     private static func nonEmpty(_ value: String?) -> String? {

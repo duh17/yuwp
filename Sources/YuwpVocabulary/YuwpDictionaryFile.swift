@@ -23,6 +23,15 @@ public struct YuwpDictionaryFile: Sendable {
     /// Adds phrases not already present (case-insensitively). Validates every phrase and the
     /// file's caps before writing; on any error the file is left as it was.
     public func add(_ phrases: [String]) throws -> YuwpDictionaryChange {
+        try locked { try addUnlocked(phrases) }
+    }
+
+    /// Removes phrases that match case-insensitively; `removed` holds the stored spelling.
+    public func remove(_ phrases: [String]) throws -> YuwpDictionaryChange {
+        try locked { try removeUnlocked(phrases) }
+    }
+
+    private func addUnlocked(_ phrases: [String]) throws -> YuwpDictionaryChange {
         var stored = try read()
         var keys = Set(stored.map(VocabularyHints.duplicateKey))
         var change = YuwpDictionaryChange(phrases: [])
@@ -50,8 +59,7 @@ public struct YuwpDictionaryFile: Sendable {
         return change
     }
 
-    /// Removes phrases that match case-insensitively; `removed` holds the stored spelling.
-    public func remove(_ phrases: [String]) throws -> YuwpDictionaryChange {
+    private func removeUnlocked(_ phrases: [String]) throws -> YuwpDictionaryChange {
         var stored = try read()
         var change = YuwpDictionaryChange(phrases: [])
         for raw in phrases {
@@ -68,14 +76,34 @@ public struct YuwpDictionaryFile: Sendable {
         return change
     }
 
+    /// Runs a read-modify-write under an exclusive flock on `<dictionary>.lock`, so concurrent
+    /// edits from any process (or thread: each open has its own lock) never drop an update.
+    private func locked<T>(_ body: () throws -> T) throws -> T {
+        let lockPath = url.path + ".lock"
+        let fd: Int32
+        do {
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(), withIntermediateDirectories: true
+            )
+            fd = open(lockPath, O_CREAT | O_RDWR | O_CLOEXEC, 0o644)
+            guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        } catch {
+            throw YuwpDictionaryError.writeFailed("could not open \(lockPath): \(error.localizedDescription)")
+        }
+        defer { close(fd) }
+        while flock(fd, LOCK_EX) != 0 {
+            guard errno == EINTR else {
+                throw YuwpDictionaryError.writeFailed("could not lock \(lockPath): \(String(cString: strerror(errno)))")
+            }
+        }
+        return try body()
+    }
+
     /// Temp file plus rename, so a reader never sees a half-written dictionary.
     private func write(_ phrases: [String]) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .withoutEscapingSlashes]
         do {
-            try FileManager.default.createDirectory(
-                at: url.deletingLastPathComponent(), withIntermediateDirectories: true
-            )
             var data = try encoder.encode(Record(phrases: phrases))
             data.append(0x0A)
             try data.write(to: url, options: .atomic)

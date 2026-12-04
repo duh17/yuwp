@@ -144,7 +144,7 @@ struct YuwpDictionaryCLITests {
 
         #expect(scratch.dict("add", "Fable").exitCode == 0)
         let entries = try FileManager.default.contentsOfDirectory(atPath: scratch.yuwpURL.deletingLastPathComponent().path)
-        #expect(entries == ["dictionary.json"])
+        #expect(entries.sorted() == ["dictionary.json", "dictionary.json.lock"])
 
         try Data("not json".utf8).write(to: scratch.yuwpURL)
         let result = try scratch.json("add", "Oppi")
@@ -152,6 +152,17 @@ struct YuwpDictionaryCLITests {
         #expect((result.object["error"] as? [String: Any])?["code"] as? String == "file_error")
         #expect(try String(contentsOf: scratch.yuwpURL, encoding: .utf8) == "not json")
         #expect(scratch.dict("list").exitCode == 1)
+    }
+
+    @Test func concurrentAddsKeepEveryPhrase() throws {
+        let scratch = try Scratch()
+        defer { scratch.remove() }
+        let file = YuwpDictionaryFile(url: scratch.yuwpURL)
+
+        DispatchQueue.concurrentPerform(iterations: 20) { index in
+            _ = try? file.add(["word\(index)"])
+        }
+        #expect(Set(try scratch.storedPhrases()) == Set((0..<20).map { "word\($0)" }))
     }
 
     @Test func usageErrorsAndDoubleDash() throws {
@@ -177,7 +188,7 @@ struct VocabularyHintSourceTests {
         let scratch = try Scratch()
         defer { scratch.remove() }
         try scratch.writeYuwp(["Yuwp", "Fable"])
-        try scratch.writeOppi(["yuwp", "Oppi", "  ", "Astra", "OPPI"])
+        try scratch.writeOppi(["yuwp", " Oppi ", "  ", "Astra", "OPPI", " fable"])
 
         let source = VocabularyHintSource(environment: scratch.environment)
         #expect(source.phrases() == ["Yuwp", "Fable", "Oppi", "Astra"])

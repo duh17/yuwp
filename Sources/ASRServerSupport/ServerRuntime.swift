@@ -296,8 +296,8 @@ final class StreamingSessionManager: @unchecked Sendable {
         if let endpointingMs = managedSession.endpoint?.endpointingMs {
             details += " endpointing_ms=\(endpointingMs)"
         }
-        if systemContext == nil, let header = Qwen3ASRTokenizer.vocabularySystemMessage(from: contextualStrings) {
-            details += " hints=\(contextualStrings.count) system=\"\(header)\""
+        if systemContext == nil, !contextualStrings.isEmpty {
+            details += " hints=\(contextualStrings.count)"
         }
         log("Session created: \(sid)\(details)")
         return sid
