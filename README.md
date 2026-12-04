@@ -41,7 +41,7 @@ The default shortcut is **Ctrl+`**. Press it to start dictation; press it again 
 Settings has three panes:
 
 - **General:** shortcut, microphone, start and stop sounds, mic panel animation, experimental direct insertion.
-- **Transcription:** model (with a Download button when the chosen model isn't on the Mac, and one model marked **Recommended for this Mac**: Qwen3-ASR 1.7B bf16 with 16 GB of memory or more, else Qwen3-ASR 0.6B 4-bit, from the [benchmarks](#benchmarks)), final accuracy pass, language, vocabulary hints, word timestamps.
+- **Transcription:** model (with a Download button when the chosen model isn't on the Mac, and one model marked **Recommended for this Mac**: Qwen3-ASR 1.7B bf16 from the [benchmarks](#benchmarks); under 16 GB of memory Qwen3-ASR 0.6B 4-bit, to leave room for other apps), final accuracy pass, language, vocabulary hints, word timestamps.
 - **Advanced:** the transcription server (Off, on for this Mac only, or on for your local network), its connection and port, saved recordings, diagnostic logging and **Show Logs**, a read-only status of the local servers (dictation, speech on :7937, Drama 3 on :7938), and what Yuwp uses the network for.
 
 The :7936 HTTP API (Live Voice, realtime, other apps, word timestamps) needs **Connection: Network (HTTP)** in Advanced; **Private pipe (Standard I/O)** opens no port. Word timestamps are used only over HTTP.

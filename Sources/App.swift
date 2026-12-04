@@ -670,11 +670,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func showSettings(pane: SettingsPane?) {
         refreshInstalledModels()
-        settingsAudioInputs = audioInputCatalog.availableInputDevices()
+        refreshSettingsAudioInputs()
         settingsVocabularyHints = OppiDictationDictionary.globalPhrases()
         let controller = settingsWindowController ?? SettingsWindowController(store: SettingsStore(snapshot: makeSettingsSnapshot()))
         if settingsWindowController == nil {
             let store = controller.store
+            controller.onBecomeKey = { [weak self] in
+                self?.refreshSettingsAudioInputs()
+            }
             store.onDictationBindingChange = { [weak self] binding in
                 self?.applyDictationBinding(binding)
             }
@@ -793,6 +796,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !hotkeyManager.start() {
             yuwpLog("Failed to restore dictation shortcut after recording")
         }
+    }
+
+    /// Reads the microphone list again and shows it: called when Settings opens or becomes key,
+    /// so a microphone plugged in meanwhile appears without reopening the window.
+    private func refreshSettingsAudioInputs() {
+        settingsAudioInputs = audioInputCatalog.availableInputDevices()
+        syncSettingsWindow()
     }
 
     private func applyAudioInputSelection(_ selection: AudioInputSelection) {

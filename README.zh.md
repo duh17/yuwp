@@ -39,7 +39,7 @@ scripts/run.sh
 Settings 分三个面板：
 
 - **General**：快捷键、麦克风、开始与结束提示音、麦克风面板动画、实验性的直接输入。
-- **Transcription**：模型（所选模型不在本机时显示 Download 按钮；并按[基准测试](#基准测试)标出一个 **Recommended for this Mac**：内存 16 GB 及以上为 Qwen3-ASR 1.7B bf16，否则为 Qwen3-ASR 0.6B 4-bit）、最终准确度校正、语言、词汇提示、词级时间戳。
+- **Transcription**：模型（所选模型不在本机时显示 Download 按钮；并标出一个 **Recommended for this Mac**：[基准测试](#基准测试)选出的 Qwen3-ASR 1.7B bf16，内存不到 16 GB 时为 Qwen3-ASR 0.6B 4-bit，给其他应用留出内存）、最终准确度校正、语言、词汇提示、词级时间戳。
 - **Advanced**：转写服务器（关闭、仅本机、局域网）及其连接方式与端口、保存录音、诊断日志与 **Show Logs**、本地服务器的只读状态（听写、:7937 语音、:7938 Drama 3），以及 Yuwp 会用到网络的场合。
 
 :7936 的 HTTP API（Live Voice、realtime、其他应用、词级时间戳）需要在 Advanced 中选择 **Connection: Network (HTTP)**；**Private pipe (Standard I/O)** 不开放端口。词级时间戳只在 HTTP 下使用。

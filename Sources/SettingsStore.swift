@@ -238,6 +238,9 @@ final class SettingsStore: ObservableObject {
         }
         if !snapshot.transcriptionModelInstalled {
             let name = ModelLocator.displayName(for: snapshot.transcriptionModel)
+            if recommendsInsteadOfConfigured {
+                return "\(name) is not on this Mac. Download the recommended model, or choose another."
+            }
             return configuredModelDownloadRepoId == nil
                 ? "\(name) is not on this Mac. Choose another model."
                 : "\(name) is not on this Mac. Download it, or choose another model."
@@ -245,22 +248,36 @@ final class SettingsStore: ObservableObject {
         return "Choosing a model that isn't on this Mac downloads it first."
     }
 
+    /// True when this Mac has no ASR model at all, so the row offers the model marked "Recommended
+    /// for this Mac" instead of the configured one.
+    private var recommendsInsteadOfConfigured: Bool {
+        snapshot.installedModelRepoIds.isEmpty && !snapshot.transcriptionModelInstalled
+            && snapshot.recommendedModelRepoId != nil
+    }
+
     /// The configured model when it is a Hugging Face repo id that isn't on this Mac yet.
-    var configuredModelDownloadRepoId: String? {
+    private var configuredModelDownloadRepoId: String? {
         guard !snapshot.transcriptionModelInstalled, ModelLocator.isRepoId(snapshot.transcriptionModel) else { return nil }
         return snapshot.transcriptionModel
     }
 
-    var configuredModelDownloadButtonTitle: String {
-        snapshot.transcriptionDownloadStatus == nil ? "Download" : "Downloading…"
+    /// The model the row's Download button gets: the recommended one when no ASR model is on this Mac,
+    /// otherwise the configured model.
+    var modelDownloadRepoId: String? {
+        recommendsInsteadOfConfigured ? snapshot.recommendedModelRepoId : configuredModelDownloadRepoId
     }
 
-    var canDownloadConfiguredModel: Bool {
-        configuredModelDownloadRepoId != nil && !snapshot.isModelDownloadInProgress
+    var modelDownloadButtonTitle: String {
+        guard snapshot.transcriptionDownloadStatus == nil else { return "Downloading…" }
+        return recommendsInsteadOfConfigured ? "Download Recommended" : "Download"
     }
 
-    func downloadConfiguredModel() {
-        guard canDownloadConfiguredModel, let repoId = configuredModelDownloadRepoId else { return }
+    var canDownloadModel: Bool {
+        modelDownloadRepoId != nil && !snapshot.isModelDownloadInProgress
+    }
+
+    func downloadMissingModel() {
+        guard canDownloadModel, let repoId = modelDownloadRepoId else { return }
         downloadModel(repoId: repoId)
     }
 

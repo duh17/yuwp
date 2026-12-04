@@ -221,31 +221,56 @@ struct SettingsStoreTests {
 
     @Test @MainActor func missingConfiguredModelOffersDownloadOfThatModel() {
         var snapshot = makeSnapshot(transcriptionModel: "mlx-community/Confucius4-R2T2-8bit")
+        snapshot.installedModelRepoIds = ["mlx-community/Qwen3-ASR-0.6B-4bit"]
         snapshot.transcriptionModelInstalled = false
+        snapshot.recommendedModelRepoId = "mlx-community/Qwen3-ASR-1.7B-bf16"
         let store = SettingsStore(snapshot: snapshot)
         var downloaded: [String] = []
         store.onDownloadModel = { downloaded.append($0) }
 
-        #expect(store.configuredModelDownloadRepoId == "mlx-community/Confucius4-R2T2-8bit")
-        #expect(store.installedModelChoices.isEmpty)
-        store.downloadConfiguredModel()
+        #expect(store.modelDownloadRepoId == "mlx-community/Confucius4-R2T2-8bit")
+        #expect(store.modelDownloadButtonTitle == "Download")
+        #expect(store.installedModelChoices.map(\.spec) == ["mlx-community/Qwen3-ASR-0.6B-4bit"])
+        store.downloadMissingModel()
         #expect(downloaded == ["mlx-community/Confucius4-R2T2-8bit"])
 
         snapshot.transcriptionDownloadStatus = "Confucius4-R2T2-8bit 10% — Downloading…"
         snapshot.isModelDownloadInProgress = true
         store.sync(snapshot)
-        #expect(store.configuredModelDownloadButtonTitle == "Downloading…")
-        store.downloadConfiguredModel()
+        #expect(store.modelDownloadButtonTitle == "Downloading…")
+        store.downloadMissingModel()
         #expect(downloaded.count == 1)
 
         snapshot.transcriptionDownloadStatus = nil
         snapshot.isModelDownloadInProgress = false
         snapshot.transcriptionModelInstalled = true
         store.sync(snapshot)
-        #expect(store.configuredModelDownloadRepoId == nil)
+        #expect(store.modelDownloadRepoId == nil)
 
         let missingFolder = makeSnapshot(transcriptionModel: "/tmp/yuwp-tests-no-such-model")
-        #expect(SettingsStore(snapshot: missingFolder).configuredModelDownloadRepoId == nil)
+        #expect(SettingsStore(snapshot: missingFolder).modelDownloadRepoId == nil)
+    }
+
+    @Test @MainActor func firstDownloadGetsTheRecommendedModel() {
+        var snapshot = makeSnapshot()
+        snapshot.installedModelRepoIds = []
+        snapshot.transcriptionModelInstalled = false
+        snapshot.recommendedModelRepoId = "mlx-community/Qwen3-ASR-1.7B-bf16"
+        let store = SettingsStore(snapshot: snapshot)
+        var downloaded: [String] = []
+        store.onDownloadModel = { downloaded.append($0) }
+
+        #expect(store.modelDownloadRepoId == "mlx-community/Qwen3-ASR-1.7B-bf16")
+        #expect(store.modelDownloadButtonTitle == "Download Recommended")
+        store.downloadMissingModel()
+        #expect(downloaded == ["mlx-community/Qwen3-ASR-1.7B-bf16"])
+
+        snapshot.transcriptionDownloadStatus = "Qwen3-ASR-1.7B-bf16 10% — Downloading…"
+        snapshot.isModelDownloadInProgress = true
+        store.sync(snapshot)
+        #expect(store.modelDownloadButtonTitle == "Downloading…")
+        store.downloadMissingModel()
+        #expect(downloaded.count == 1)
     }
 
     @Test @MainActor func longVocabularyShowsPreviewUntilShowAll() {

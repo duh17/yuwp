@@ -196,9 +196,9 @@ struct TranscriptionSettingsPane: View {
                         .fixedSize()
                         .disabled(store.snapshot.isModelDownloadInProgress)
 
-                        if store.configuredModelDownloadRepoId != nil {
-                            Button(store.configuredModelDownloadButtonTitle) { store.downloadConfiguredModel() }
-                                .disabled(!store.canDownloadConfiguredModel)
+                        if store.modelDownloadRepoId != nil {
+                            Button(store.modelDownloadButtonTitle) { store.downloadMissingModel() }
+                                .disabled(!store.canDownloadModel)
                         }
                     }
                 } label: {
@@ -408,9 +408,9 @@ struct AdvancedSettingsPane: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Your audio and transcripts stay on this Mac. Yuwp uses the internet or your network only to:")
                     Label("Download models from Hugging Face when you choose one", systemImage: "arrow.down.circle")
-                    Label("Check GitHub for app updates (Sparkle)", systemImage: "arrow.triangle.2.circlepath")
+                    Label("Check GitHub for app updates and install them (Sparkle)", systemImage: "arrow.triangle.2.circlepath")
                     Label("Accept audio from your local network, only when the transcription server is on for it", systemImage: "network")
-                    footnote("Dictation and the Local servers status above talk to this Mac only, at 127.0.0.1.")
+                    footnote("Dictation and the Local servers status above never leave this Mac.")
                 }
             }
         }

@@ -30,6 +30,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private static let selectedPaneKey = "settingsSelectedPane"
 
     let store: SettingsStore
+    /// Called when the window becomes key, so the app can reread what it shows from the system.
+    var onBecomeKey: (() -> Void)?
 
     init(store: SettingsStore) {
         self.store = store
@@ -80,6 +82,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         store.isWindowVisible = false
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        onBecomeKey?()
     }
 
     func windowDidChangeScreen(_ notification: Notification) {
