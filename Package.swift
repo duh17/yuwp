@@ -24,7 +24,7 @@ let package = Package(
                 "ASRIPC",
             ],
             path: "Sources",
-            exclude: ["NativeASR", "NativeTTS", "NativeMusic", "yuwp-music", "YuwpHTTPServerSupport", "ASRServerSupport", "ASRIPC", "asr-test", "tts-test", "yuwp-tts", "asr-bench", "asr-stream-test", "yuwp-asr", "align-test", "asr-stitch-debug", "qwen-asr-metal", "NemotronTranscribe"]
+            exclude: ["NativeASR", "NativeTTS", "NativeMusic", "yuwp-music", "YuwpHTTPServerSupport", "ASRServerSupport", "ASRIPC", "asr-test", "tts-test", "yuwp-tts", "asr-bench", "asr-stream-test", "yuwp-asr", "align-test", "asr-stitch-debug", "NemotronTranscribe"]
         ),
         .target(
             name: "YuwpHTTPServerSupport",

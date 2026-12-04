@@ -89,6 +89,56 @@ The packaged macOS app also ships these notices plus the vendored license files 
   - `third_party/licenses/swift-numerics-LICENSE.txt`
   - `third_party/licenses/Apache-2.0.txt`
 
+### EventSource
+
+- Upstream: <https://github.com/mattt/EventSource>
+- What Yuwp ships: `EventSource` linked through swift-huggingface for server-sent events in HTTP responses
+- License: MIT
+- Vendored license text: `third_party/licenses/EventSource-LICENSE.txt`
+
+### Swift Jinja
+
+- Upstream: <https://github.com/huggingface/swift-jinja>
+- What Yuwp ships: `Jinja` linked through swift-transformers to render model chat templates
+- License: Apache License 2.0
+- Vendored license text:
+  - `third_party/licenses/swift-jinja-LICENSE.txt`
+  - `third_party/licenses/Apache-2.0.txt`
+
+### Swift Collections
+
+- Upstream: <https://github.com/apple/swift-collections>
+- What Yuwp ships: `OrderedCollections` and `InternalCollectionsUtilities` linked through swift-transformers and swift-jinja
+- License: Apache License 2.0 with the Swift runtime library exception
+- Vendored license text: `third_party/licenses/swift-collections-LICENSE.txt`
+
+### Swift Crypto
+
+- Upstream: <https://github.com/apple/swift-crypto>
+- What Yuwp ships: `Crypto` linked through swift-transformers and swift-huggingface for SHA-256 file verification and OAuth PKCE
+- License: Apache License 2.0
+- Vendored license text:
+  - `third_party/licenses/swift-crypto-LICENSE.txt`
+  - `third_party/licenses/swift-crypto-NOTICE.txt`
+  - `third_party/licenses/Apache-2.0.txt`
+
+### Swift ASN1
+
+- Upstream: <https://github.com/apple/swift-asn1>
+- What Yuwp ships: nothing; swift-crypto resolves it for its `CryptoExtras` product, which Yuwp does not link
+- License: Apache License 2.0
+- Vendored license text:
+  - `third_party/licenses/swift-asn1-LICENSE.txt`
+  - `third_party/licenses/swift-asn1-NOTICE.txt`
+  - `third_party/licenses/Apache-2.0.txt`
+
+### yyjson
+
+- Upstream: <https://github.com/ibireme/yyjson>
+- What Yuwp ships: C JSON parser linked through swift-transformers for tokenizer and model config parsing
+- License: MIT
+- Vendored license text: `third_party/licenses/yyjson-LICENSE.txt`
+
 ### Silero VAD CoreML Artifact
 
 Yuwp bundles a compiled CoreML VAD model at:
