@@ -1,5 +1,6 @@
 #!/bin/bash
 # Build a self-contained Yuwp.app, sign it, install to /Applications, then launch.
+# YUWP_INSTALL_DIR overrides /Applications (the bundle is staged and swapped in there).
 # The app bundle embeds:
 #   - Yuwp
 #   - yuwp-asr
@@ -18,11 +19,8 @@ DEFAULT_SPARKLE_FEED_URL="https://github.com/duh17/yuwp/releases/latest/download
 DEFAULT_SPARKLE_PUBLIC_ED_KEY="wnLCIfY048anOcj7/J/Iv6Lp9Fmba4zQ0EjCL7k/M+E=" # gitleaks:allow public Sparkle key
 SPARKLE_FEED_URL="${YUWP_SPARKLE_FEED_URL:-$DEFAULT_SPARKLE_FEED_URL}"
 SPARKLE_PUBLIC_ED_KEY="${YUWP_SPARKLE_PUBLIC_ED_KEY:-$DEFAULT_SPARKLE_PUBLIC_ED_KEY}"
-APP="/Applications/Yuwp.app"
-MACOS_DIR="$APP/Contents/MacOS"
-RES_DIR="$APP/Contents/Resources"
-FRAMEWORKS_DIR="$APP/Contents/Frameworks"
-OPEN_SOURCE_DIR="$RES_DIR/OpenSource"
+INSTALL_DIR="${YUWP_INSTALL_DIR:-/Applications}"
+APP="$INSTALL_DIR/Yuwp.app"
 VENDORED_LICENSES_DIR="third_party/licenses"
 CAPTURE_RUN_LOG="${YUWP_CAPTURE_RUN_LOG:-0}"
 LOGFILE="${YUWP_LOG_FILE:-/tmp/yuwp.log}"
@@ -51,53 +49,19 @@ BIN_DIR=$(swift build --show-bin-path -c "$CONFIGURATION")
 source "$(dirname "$0")/sparkle_paths.sh"
 yuwp_resolve_sparkle_paths "$BIN_DIR" "$(pwd)"
 
-# :7937 belongs to launchd (com.yuwp.tts) when that agent is loaded. Then leave the port
-# alone during the install and hand the freshly installed binary over with kickstart at the end:
-# killing a supervised listener here only races the agent into respawning the old binary.
-TTS_AGENT="gui/$(id -u)/com.yuwp.tts"
-TTS_SUPERVISED=0
-if launchctl print "$TTS_AGENT" >/dev/null 2>&1; then
-    TTS_SUPERVISED=1
-fi
-KILL_PORTS="7936"
-if [ "$TTS_SUPERVISED" = "0" ]; then
-    KILL_PORTS="7936 7937"
-fi
+# Assemble and sign the complete new bundle beside the installed one, then swap it in with a
+# rename on the same volume. Nothing touches the installed app until the new one is whole, so a
+# refused copy or a failed signature leaves the old app installed and running.
+STAGE_ROOT=$(mktemp -d "$INSTALL_DIR/.Yuwp-install.XXXXXX")
+KEEP_STAGE_ROOT=0
+trap '[ "$KEEP_STAGE_ROOT" = "1" ] || rm -rf "$STAGE_ROOT"' EXIT
+STAGED_APP="$STAGE_ROOT/Yuwp.app"
+MACOS_DIR="$STAGED_APP/Contents/MacOS"
+RES_DIR="$STAGED_APP/Contents/Resources"
+FRAMEWORKS_DIR="$STAGED_APP/Contents/Frameworks"
+OPEN_SOURCE_DIR="$RES_DIR/OpenSource"
 
-# Remember a live TTS sidecar so we can replace it after the new binary is installed.
-TTS_RESTART_CMD=""
-if [ "$TTS_SUPERVISED" = "0" ]; then
-    TTS_PIDS=$(lsof -tiTCP:7937 -sTCP:LISTEN || true)
-    if [ -n "$TTS_PIDS" ]; then
-        TTS_PID=$(echo "$TTS_PIDS" | awk 'NR==1 { print; exit }')
-        TTS_CMD=$(ps -o command= -p "$TTS_PID" 2>/dev/null || true)
-        case "$TTS_CMD" in
-            *yuwp-tts*) TTS_RESTART_CMD=$TTS_CMD ;;
-        esac
-    fi
-fi
-
-# Stop the previous app and helpers so a restart cannot leave stale HTTP servers.
-pkill -f "$APP/Contents/MacOS/Yuwp" >/dev/null 2>&1 || true
-pkill -f "$APP/Contents/MacOS/yuwp-asr" >/dev/null 2>&1 || true
-if [ "$TTS_SUPERVISED" = "0" ]; then
-    pkill -f "$APP/Contents/MacOS/yuwp-tts" >/dev/null 2>&1 || true
-fi
-for port in $KILL_PORTS; do
-    OLD_SERVER_PIDS=$(lsof -tiTCP:$port -sTCP:LISTEN || true)
-    if [ -n "$OLD_SERVER_PIDS" ]; then
-        kill $OLD_SERVER_PIDS >/dev/null 2>&1 || true
-    fi
-done
-sleep 1
-
-# Update the app bundle in place to keep TCC identity stable across dev runs.
 mkdir -p "$MACOS_DIR" "$RES_DIR" "$FRAMEWORKS_DIR"
-rm -f "$MACOS_DIR/asr-server"
-rm -f "$MACOS_DIR/yuwp-asr"
-rm -f "$MACOS_DIR/yuwp-tts"
-rm -f "$MACOS_DIR"/swift-*asr-server
-rm -rf "$RES_DIR/Yuwp_NativeASR.bundle"
 cp -f "$BIN_DIR/Yuwp" "$MACOS_DIR/Yuwp"
 cp -f "$BIN_DIR/yuwp-asr" "$MACOS_DIR/yuwp-asr"
 cp -f "$BIN_DIR/yuwp-tts" "$MACOS_DIR/yuwp-tts"
@@ -116,7 +80,6 @@ if [ ! -d "$VENDORED_LICENSES_DIR" ]; then
     echo "Error: missing vendored licenses at $VENDORED_LICENSES_DIR"
     exit 1
 fi
-rm -rf "$OPEN_SOURCE_DIR"
 mkdir -p "$OPEN_SOURCE_DIR"
 cp -f "LICENSE" "$OPEN_SOURCE_DIR/LICENSE.txt"
 cp -f "THIRD_PARTY_NOTICES.md" "$OPEN_SOURCE_DIR/THIRD_PARTY_NOTICES.md"
@@ -129,13 +92,12 @@ install_name_tool -add_rpath "@executable_path/../Frameworks" "$MACOS_DIR/Yuwp"
 # Embed Sparkle.framework from Swift Build Products, falling back to artifacts.
 if [ -n "${SPARKLE_FW:-}" ]; then
     echo "[yuwp] Embedding Sparkle.framework from $SPARKLE_FW"
-    rm -rf "$FRAMEWORKS_DIR/Sparkle.framework"
     ditto "$SPARKLE_FW" "$FRAMEWORKS_DIR/Sparkle.framework"
 else
     echo "Warning: Sparkle.framework not found next to $BIN_DIR or in .build/artifacts/sparkle — run 'swift build --product Yuwp' first"
 fi
 
-cat > "$APP/Contents/Info.plist" << EOF
+cat > "$STAGED_APP/Contents/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -211,9 +173,71 @@ codesign --force --sign "$SIGN_IDENTITY" $RUNTIME_FLAG $ENTITLEMENTS_APP \
     --identifier com.yuwp.app "$MACOS_DIR/Yuwp"
 
 codesign --force --sign "$SIGN_IDENTITY" $RUNTIME_FLAG $ENTITLEMENTS_APP \
-    --identifier com.yuwp.app "$APP"
+    --identifier com.yuwp.app "$STAGED_APP"
 
-codesign --verify --deep --strict "$APP"
+codesign --verify --deep --strict "$STAGED_APP"
+
+# :7937 belongs to launchd (com.yuwp.tts) when that agent is loaded. Then leave the port
+# alone during the install and hand the freshly installed binary over with kickstart at the end:
+# killing a supervised listener here only races the agent into respawning the old binary.
+TTS_AGENT="gui/$(id -u)/com.yuwp.tts"
+TTS_SUPERVISED=0
+if launchctl print "$TTS_AGENT" >/dev/null 2>&1; then
+    TTS_SUPERVISED=1
+fi
+KILL_PORTS="7936"
+if [ "$TTS_SUPERVISED" = "0" ]; then
+    KILL_PORTS="7936 7937"
+fi
+
+# Remember a live TTS sidecar so we can replace it after the new binary is installed.
+TTS_RESTART_CMD=""
+if [ "$TTS_SUPERVISED" = "0" ]; then
+    TTS_PIDS=$(lsof -tiTCP:7937 -sTCP:LISTEN || true)
+    if [ -n "$TTS_PIDS" ]; then
+        TTS_PID=$(echo "$TTS_PIDS" | awk 'NR==1 { print; exit }')
+        TTS_CMD=$(ps -o command= -p "$TTS_PID" 2>/dev/null || true)
+        case "$TTS_CMD" in
+            *yuwp-tts*) TTS_RESTART_CMD=$TTS_CMD ;;
+        esac
+    fi
+fi
+
+# Stop the previous app and helpers so a restart cannot leave stale HTTP servers.
+pkill -f "$APP/Contents/MacOS/Yuwp" >/dev/null 2>&1 || true
+pkill -f "$APP/Contents/MacOS/yuwp-asr" >/dev/null 2>&1 || true
+if [ "$TTS_SUPERVISED" = "0" ]; then
+    pkill -f "$APP/Contents/MacOS/yuwp-tts" >/dev/null 2>&1 || true
+fi
+for port in $KILL_PORTS; do
+    OLD_SERVER_PIDS=$(lsof -tiTCP:$port -sTCP:LISTEN || true)
+    if [ -n "$OLD_SERVER_PIDS" ]; then
+        kill $OLD_SERVER_PIDS >/dev/null 2>&1 || true
+    fi
+done
+sleep 1
+
+# Swap: the old bundle moves aside, the new one takes its name, and the old one comes back if
+# that rename fails. Both are renames inside $INSTALL_DIR, so neither copies anything. A restored
+# old app goes through the relaunch steps below like a new one, and the script then exits 1.
+PREVIOUS_APP="$STAGE_ROOT/previous.app"
+INSTALL_FAILED=0
+if [ -e "$APP" ]; then
+    mv "$APP" "$PREVIOUS_APP"
+fi
+if mv "$STAGED_APP" "$APP"; then
+    echo "[yuwp] Installed $APP"
+else
+    echo "[yuwp] Error: could not move the new Yuwp.app into $INSTALL_DIR" >&2
+    [ -e "$PREVIOUS_APP" ] || exit 1
+    if ! mv "$PREVIOUS_APP" "$APP"; then
+        KEEP_STAGE_ROOT=1
+        echo "[yuwp] Error: could not restore the previous app; it is at $PREVIOUS_APP" >&2
+        exit 1
+    fi
+    INSTALL_FAILED=1
+    echo "[yuwp] Restored the previous $APP; relaunching it" >&2
+fi
 
 if [ "$CAPTURE_RUN_LOG" = "1" ]; then
     > "$LOGFILE"
@@ -300,10 +324,15 @@ if [ "${YUWP_SKIP_ASR_CHECK:-0}" != "1" ]; then
         echo "[yuwp] yuwp-asr serving on :7936"
     else
         echo "[yuwp] WARNING: the Yuwp app did not bring up yuwp-asr on :7936." >&2
-        echo "[yuwp]   open $APP   # then check /tmp/yuwp.log and scripts/yuwp_servers.sh" >&2
+        echo "[yuwp]   open $APP   # then check ~/Library/Logs/yuwp-asr.log and scripts/yuwp_servers.sh" >&2
         echo "[yuwp] Set YUWP_SKIP_ASR_CHECK=1 to install without waiting for ASR." >&2
         exit 4
     fi
+fi
+
+if [ "$INSTALL_FAILED" = "1" ]; then
+    echo "[yuwp] Install failed: the previous Yuwp.app was restored and relaunched." >&2
+    exit 1
 fi
 
 # Surface topology drift (a stray Yuwp server off-lane, a foreign process on a Yuwp port) on

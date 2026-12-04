@@ -23,7 +23,9 @@ xcodebuild -downloadComponent MetalToolchain   # once, on a fresh machine
 scripts/run.sh
 ```
 
-`scripts/run.sh` signs the app and launches `/Applications/Yuwp.app`.
+`scripts/run.sh` signs the app and launches `/Applications/Yuwp.app`. It assembles the new bundle
+beside the installed one and swaps it in with one rename, so a failed build, copy or signature
+leaves the installed app untouched. `YUWP_INSTALL_DIR` installs somewhere other than `/Applications`.
 
 ## First launch
 
@@ -61,7 +63,7 @@ second one; probe the port and reuse what is already there.
 
 | Port | Lane | Owner | Consumers |
 |------|------|-------|-----------|
-| 7936 | ASR, live + batch | the Yuwp app, which spawns `yuwp-asr serve` as its child | Oppi `asr.sttEndpoint`; Yuwp dictation |
+| 7936 | ASR, live + batch | the Yuwp app, which spawns `yuwp-asr serve` as its child and logs its stderr to `~/Library/Logs/yuwp-asr.log` (5 MB, one rotated `.1`) | Oppi `asr.sttEndpoint`; Yuwp dictation |
 | 7937 | TTS, Qwen3-TTS | launchd `com.yuwp.tts`, installed from `scripts/launch-agents/` | Oppi `tts.endpoint`; `voice_create` with `source=qwen-design` |
 | 7938 | TTS, Fish Drama 3 | on demand, spawned by the Pi voice extension | `voice_speak`; `voice_create` with `source=drama3` |
 

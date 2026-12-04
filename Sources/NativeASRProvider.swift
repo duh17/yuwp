@@ -377,15 +377,21 @@ private actor NativeASRServerLifecycle {
         proc.standardOutput = stdoutPipe ?? FileHandle.nullDevice
         proc.standardError = stderrPipe
 
+        // A normally launched app's stderr goes nowhere, so the server's output also goes to a
+        // persistent log.
+        let serverLog = RotatingLogFile.asrServer
         stderrPipe.fileHandleForReading.readabilityHandler = { handle in
             let data = handle.availableData
-            if !data.isEmpty { FileHandle.standardError.write(data) }
+            guard !data.isEmpty else { return }
+            FileHandle.standardError.write(data)
+            serverLog.append(data)
         }
 
         proc.terminationHandler = { [weak self] proc in
-            guard let self else { return }
             let pid = proc.processIdentifier
             let status = proc.terminationStatus
+            serverLog.note("yuwp-asr pid \(pid) exited with status \(status)")
+            guard let self else { return }
             Task.detached {
                 await self.handleUnexpectedTermination(
                     processIdentifier: pid,
@@ -397,9 +403,11 @@ private actor NativeASRServerLifecycle {
             }
         }
 
+        serverLog.note("starting \(serverBin) \(arguments.joined(separator: " "))")
         do {
             try proc.run()
         } catch {
+            serverLog.note("failed to start yuwp-asr: \(error)")
             process = nil
             stdioBridgeBox.set(nil)
             yuwpLog("Failed to start yuwp-asr serve: \(error)")
