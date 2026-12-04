@@ -21,7 +21,7 @@ protocol SttProvider: AnyObject, Sendable {
 /// A single dictation recording cycle. Created by `SttProvider.makeSession()`.
 ///
 /// Feeds raw PCM audio and emits partial/final transcripts via callbacks.
-/// Each session is used once (begin → feed → end), then discarded.
+/// Each session is used once (begin → feed → end or discard), then dropped.
 /// `feedAudio` is not actor-isolated — called from the real-time audio thread.
 protocol SttSession: AnyObject, Sendable {
     var onUpdate: ((TranscriptUpdate) -> Void)? { get set }
@@ -29,7 +29,10 @@ protocol SttSession: AnyObject, Sendable {
     var debugSessionID: String? { get }
     @MainActor func begin(language: String?, contextualStrings: [String])
     func feedAudio(_ pcmData: Data)
+    /// Runs the final pass and emits one `.final` update.
     func end()
+    /// Drops the server session without a final pass or saved recording; emits nothing.
+    func discard()
 }
 
 // MARK: - Audio & Text Injection Protocols
@@ -52,6 +55,8 @@ protocol TextInjecting: AnyObject {
     func captureTarget()
     func inject(_ text: String)
     func commit(_ text: String)
+    /// Removes live-injected preview text from the target without inserting anything.
+    func discard()
     func release()
 }
 
@@ -118,6 +123,7 @@ final class DictationSession {
     private var typewriterDriveTask: Task<Void, Never>?
     private var finalTimeoutTask: Task<Void, Never>?
     private var maxDurationTask: Task<Void, Never>?
+    private var didStart = false
     private var didFinalize = false
     private let languageHint: String?
     private let contextualStrings: [String]
@@ -156,9 +162,10 @@ final class DictationSession {
 
     /// Start a dictation session. Captures the focused element, begins audio + STT.
     func start() {
-        guard !isActive else { return }
+        // A session stopped or cancelled before its delayed start never starts.
+        guard !didStart, !didFinalize else { return }
+        didStart = true
         isActive = true
-        didFinalize = false
 
         textInjector.captureTarget()
 
@@ -227,7 +234,13 @@ final class DictationSession {
     /// Returns the captured PCM data for archival (WAV saving).
     @discardableResult
     func stop() -> Data? {
-        guard isActive else { return nil }
+        guard isActive else {
+            if !didStart {
+                yuwpLog("Stop before start — finishing without capture")
+                finalize()
+            }
+            return nil
+        }
         isActive = false
 
         maxDurationTask?.cancel()
@@ -247,6 +260,20 @@ final class DictationSession {
         }
 
         return pcmData
+    }
+
+    /// Abandon the dictation: no final pass, no commit, no transcript; live-typed text is removed.
+    /// Also finishes a session whose start is still pending.
+    func cancel() {
+        guard !didFinalize else { return }
+        if isActive {
+            isActive = false
+            _ = audioCapture.stop()
+            sttSession.discard()
+            textInjector.discard()
+        }
+        yuwpLog("Dictation cancelled")
+        finalize()
     }
 
     /// Handle a missing final result after stop; separate from the timer for deterministic testing.

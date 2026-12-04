@@ -24,6 +24,8 @@ public enum ASRIPCCommand: String, Sendable, Codable, Equatable {
     case create
     case feed
     case stop
+    /// Drops a session without the final pass or a saved recording.
+    case discard
 }
 
 public struct ASRIPCRequest: Sendable, Codable, Equatable {

@@ -43,6 +43,19 @@ struct ASRIPCTests {
         #expect(decoded.contextualStrings == ["Yuwp", "Oppi"])
     }
 
+    @Test func discardRequestRoundTrip() throws {
+        let request = ASRIPCRequest(id: 9, command: .discard, sessionID: "abc123")
+        let encoded = try ASRIPCCodec.encode(request)
+        let header = try #require(
+            ASRIPCFrameCodec.decodeHeader(Data(encoded.prefix(ASRIPCFrameCodec.headerSize)))
+        )
+        let metadata = encoded.subdata(
+            in: ASRIPCFrameCodec.headerSize ..< (ASRIPCFrameCodec.headerSize + header.metadataLength)
+        )
+        #expect(String(data: metadata, encoding: .utf8)?.contains("\"command\":\"discard\"") == true)
+        #expect(try ASRIPCCodec.decodeRequest(metadata: metadata) == request)
+    }
+
     @Test func requestAndResponseCodecRoundTrip() throws {
         let request = ASRIPCRequest(id: 42, command: .feed, sessionID: "abc123", language: "Chinese")
         let binary = Data([0x10, 0x20])

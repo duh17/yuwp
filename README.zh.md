@@ -34,11 +34,11 @@ scripts/run.sh
 
 ## 使用
 
-默认快捷键是 **Ctrl+`**。按一次开始听写，再按一次停止。
+默认快捷键是 **Ctrl+`**。按一次开始听写，再按一次停止。听写时按 **Esc** 取消，不插入任何文字。在 Settings → General 打开 **Hold to talk** 后，可以按住快捷键说话、松开结束；快速轻按仍然是开始和停止。双击修饰键的快捷键只支持轻按。
 
 Settings 分三个面板：
 
-- **General**：快捷键、麦克风、开始与结束提示音、麦克风面板动画、实验性的直接输入。
+- **General**：快捷键、按住说话、麦克风、开始与结束提示音、麦克风面板动画、实验性的直接输入。
 - **Transcription**：模型（所选模型不在本机时显示 Download 按钮；并标出一个 **Recommended for this Mac**：[基准测试](#基准测试)选出的 Qwen3-ASR 1.7B bf16，内存不到 16 GB 时为 Qwen3-ASR 0.6B 4-bit，给其他应用留出内存）、最终准确度校正、语言、词汇提示、词级时间戳。
 - **Advanced**：转写服务器（关闭、仅本机、局域网）及其连接方式与端口、保存录音、诊断日志与 **Show Logs**、本地服务器的只读状态（听写、:7937 语音、:7938 Drama 3），以及 Yuwp 会用到网络的场合。
 
@@ -80,6 +80,8 @@ curl -sf http://127.0.0.1:7936/v1/info | jq .
 - 限制：最多 100 个短语，每个短语最多 256 个 UTF-8 字节，总计最多 8192 字节。
 - 不接受空字符串、仅含空白的字符串或含控制字符的字符串。
 - 客户端不能设置 `system_prompt`；Yuwp 自行生成简短的词汇提示头。
+
+`DELETE /v1/audio/transcriptions/stream/:id` 结束会话并返回最终文字。`DELETE …/:id?discard=true` 则直接丢弃会话：不做最终校正，也不保存录音，返回 `{session_id, discarded: true}`。
 
 ### 批量模型与 Nemotron 3.5 Transcribe
 

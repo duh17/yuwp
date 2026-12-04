@@ -36,11 +36,11 @@ leaves the installed app untouched. `YUWP_INSTALL_DIR` installs somewhere other 
 
 ## Usage
 
-The default shortcut is **Ctrl+`**. Press it to start dictation; press it again to stop.
+The default shortcut is **Ctrl+`**. Press it to start dictation; press it again to stop. Press **Esc** while listening to cancel without inserting text. Turn on **Hold to talk** in Settings → General to hold the shortcut while you speak and release it to finish; a quick tap still starts and stops. Double-tap shortcuts stay tap-only.
 
 Settings has three panes:
 
-- **General:** shortcut, microphone, start and stop sounds, mic panel animation, experimental direct insertion.
+- **General:** shortcut, hold to talk, microphone, start and stop sounds, mic panel animation, experimental direct insertion.
 - **Transcription:** model (with a Download button when the chosen model isn't on the Mac, and one model marked **Recommended for this Mac**: Qwen3-ASR 1.7B bf16 from the [benchmarks](#benchmarks); under 16 GB of memory Qwen3-ASR 0.6B 4-bit, to leave room for other apps), final accuracy pass, language, vocabulary hints, word timestamps.
 - **Advanced:** the transcription server (Off, on for this Mac only, or on for your local network), its connection and port, saved recordings, diagnostic logging and **Show Logs**, a read-only status of the local servers (dictation, speech on :7937, Drama 3 on :7938), and what Yuwp uses the network for.
 
@@ -111,6 +111,8 @@ curl -sf http://127.0.0.1:7936/v1/info | jq .
 - Limits: 100 phrases, 256 UTF-8 bytes per phrase, 8192 bytes total.
 - Empty strings, whitespace-only strings, and strings containing control characters are rejected.
 - Clients cannot set `system_prompt`; Yuwp writes a short vocabulary header itself.
+
+`DELETE /v1/audio/transcriptions/stream/:id` ends a stream and returns its final text. `DELETE …/:id?discard=true` drops it instead, with no final pass and no saved recording, and returns `{session_id, discarded: true}`.
 
 Voice clients can ask the server to detect the end of speech with `stream_config.endpointing_ms` (integer, 0–5000), like Grok's streaming `endpointing`. Create then returns `endpointing_applied: true` when live Silero VAD is loaded. Each feed response on that stream adds:
 

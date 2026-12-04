@@ -118,6 +118,49 @@ struct AXTextInjectorTests {
         #expect(clipboard.pastedTexts == ["FINAL"])
     }
 
+    @Test func discardRemovesPreviewWithoutPasting() {
+        let element = FakeAXTextElement(value: "abc")
+        let clipboard = FakeClipboardPaster()
+
+        let injector = AXTextInjector(
+            element: element,
+            cursorPosition: 1,
+            screenPoint: .zero,
+            clipboardHelper: clipboard,
+            fallbackFactory: { SpyTextInjector(surfaceMode: .terminal, targetPosition: $0) }
+        )
+
+        injector.inject("ZZ")
+        #expect(element.value == "aZZbc")
+        injector.discard()
+
+        #expect(element.value == "abc")
+        #expect(element.selectedRanges.last?.location == 1)
+        #expect(clipboard.pastedTexts.isEmpty)
+    }
+
+    @Test func discardForwardsToFallback() {
+        let element = FakeAXTextElement(value: "orig")
+        element.writeShouldSucceed = false
+        let fallback = SpyTextInjector(surfaceMode: .terminal, targetPosition: .zero)
+        let clipboard = FakeClipboardPaster()
+
+        let injector = AXTextInjector(
+            element: element,
+            cursorPosition: 0,
+            screenPoint: .zero,
+            clipboardHelper: clipboard,
+            fallbackFactory: { _ in fallback }
+        )
+
+        injector.inject("Hello")
+        injector.discard()
+
+        #expect(fallback.discardCallCount == 1)
+        #expect(fallback.committedTexts.isEmpty)
+        #expect(clipboard.pastedTexts.isEmpty)
+    }
+
     @Test func releaseResetsFallbackBackToNativeField() {
         let element = FakeAXTextElement(value: "orig")
         element.readValueOverride = { "orig" }
@@ -191,6 +234,7 @@ private final class SpyTextInjector: TextInjecting {
     var injectedTexts: [String] = []
     var committedTexts: [String] = []
     var releaseCallCount = 0
+    var discardCallCount = 0
 
     init(surfaceMode: DictationSurfaceMode, targetPosition: NSPoint) {
         self.surfaceMode = surfaceMode
@@ -205,6 +249,10 @@ private final class SpyTextInjector: TextInjecting {
 
     func commit(_ text: String) {
         committedTexts.append(text)
+    }
+
+    func discard() {
+        discardCallCount += 1
     }
 
     func release() {

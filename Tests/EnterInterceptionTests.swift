@@ -1,35 +1,38 @@
+import CoreGraphics
 import Foundation
 import Testing
 @testable import Yuwp
 
-/// Tests for the Enter-stops-dictation feature (Phase 2).
+/// Tests for Enter and Esc interception during dictation.
 ///
-/// The CGEvent tap callback cannot be exercised in unit tests (no running event loop),
-/// but we can verify the API surface and observable state changes that AppDelegate relies on.
-@Suite("Enter interception during dictation")
+/// The event tap callback is called directly with synthetic key events; creating
+/// events needs no permission. Serialized because `sessionActive` is process-global.
+@Suite("Enter and Esc interception during dictation", .serialized)
 struct EnterInterceptionTests {
 
-    // MARK: - HotkeyManager state
+    // MARK: - Event tap callback
 
-    @Test func sessionActiveDefaultsFalse() {
-        // Reset to known state — tests run in parallel so another test
-        // may have set this to true before we get here.
-        HotkeyManager.sessionActive = false
+    /// True when the tap swallows the key-down for `keyCode`.
+    @MainActor
+    private func tapSwallows(keyCode: CGKeyCode, sessionActive: Bool) throws -> Bool {
+        HotkeyManager.sessionActive = sessionActive
         defer { HotkeyManager.sessionActive = false }
-
-        // The static flag must be false before any session starts.
-        #expect(HotkeyManager.sessionActive == false)
+        let event = try #require(CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: true))
+        let proxy = try #require(OpaquePointer(bitPattern: 1))
+        guard let passed = HotkeyManager.eventTapCallback(proxy, .keyDown, event, nil) else { return true }
+        passed.release()
+        return false
     }
 
-    @Test func sessionActiveFlagCanBeToggled() {
-        let original = HotkeyManager.sessionActive
-        defer { HotkeyManager.sessionActive = original }
+    @Test(arguments: [CGKeyCode(53), 36, 76]) // Esc, Return, keypad Enter
+    @MainActor
+    func sessionKeysAreSwallowedOnlyWhileListening(keyCode: CGKeyCode) throws {
+        #expect(try tapSwallows(keyCode: keyCode, sessionActive: true))
+        #expect(try !tapSwallows(keyCode: keyCode, sessionActive: false))
+    }
 
-        HotkeyManager.sessionActive = true
-        #expect(HotkeyManager.sessionActive == true)
-
-        HotkeyManager.sessionActive = false
-        #expect(HotkeyManager.sessionActive == false)
+    @Test @MainActor func otherKeysPassThroughWhileListening() throws {
+        #expect(try !tapSwallows(keyCode: 0, sessionActive: true)) // A
     }
 
     // MARK: - onEnterDuringSession callback

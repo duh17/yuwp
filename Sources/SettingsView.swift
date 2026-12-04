@@ -47,7 +47,18 @@ struct GeneralSettingsPane: View {
                     )
                     .frame(width: 330, height: 24)
                 }
-                .help("Press to start and stop dictation. Record a modifier twice to make it a double-tap shortcut.")
+                .help("Press to start and stop dictation; Esc cancels without inserting text. Record a modifier twice to make it a double-tap shortcut.")
+
+                Toggle(isOn: Binding(
+                    get: { store.snapshot.dictationHoldToTalk },
+                    set: { store.setDictationHoldToTalk($0) }
+                )) {
+                    Text("Hold to talk")
+                    Text(isDoubleTapShortcut
+                        ? "Double-tap shortcuts only start and stop with a tap."
+                        : "Hold the shortcut while you speak; release to finish. A quick tap still starts and stops.")
+                }
+                .disabled(isDoubleTapShortcut)
 
                 Picker(selection: Binding(
                     get: { store.snapshot.audioInputSelection.persistenceString },
@@ -103,6 +114,10 @@ struct GeneralSettingsPane: View {
                 }
             }
         }
+    }
+
+    private var isDoubleTapShortcut: Bool {
+        store.snapshot.dictationBinding.activation == .doubleTap
     }
 
     private func chimePicker(for role: DictationChimeRole) -> some View {

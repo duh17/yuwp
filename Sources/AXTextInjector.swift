@@ -127,20 +127,31 @@ final class AXTextInjector: TextInjecting {
             return
         }
 
-        if writtenLength > 0 {
-            if let existing = element.readValue() {
-                let restored = Self.removingInjectedPreview(
-                    from: existing,
-                    cursorPosition: cursorPosition,
-                    writtenLength: writtenLength
-                )
-                _ = element.writeValue(restored)
-                _ = element.setSelectedRange(location: cursorPosition, length: 0)
-            }
-            writtenLength = 0
+        removeInjectedPreview()
+        clipboardHelper.pasteViaClipboard(text)
+    }
+
+    func discard() {
+        if let fallback {
+            fallback.discard()
+            return
         }
 
-        clipboardHelper.pasteViaClipboard(text)
+        removeInjectedPreview()
+    }
+
+    private func removeInjectedPreview() {
+        guard writtenLength > 0 else { return }
+        if let existing = element.readValue() {
+            let restored = Self.removingInjectedPreview(
+                from: existing,
+                cursorPosition: cursorPosition,
+                writtenLength: writtenLength
+            )
+            _ = element.writeValue(restored)
+            _ = element.setSelectedRange(location: cursorPosition, length: 0)
+        }
+        writtenLength = 0
     }
 
     func release() {

@@ -973,6 +973,14 @@ func startStdioServer(
                     break
                 }
                 response = makeIPCResponse(id: request.id, from: payload)
+            case .discard:
+                guard let sid = request.sessionID else {
+                    response = ASRIPCResponse(id: request.id, ok: false, error: "missing session_id")
+                    break
+                }
+                response = mgr.discard(sid)
+                    ? ASRIPCResponse(id: request.id, ok: true, sessionID: sid)
+                    : ASRIPCResponse(id: request.id, ok: false, error: "session not found")
             }
 
             if !writeIPCResponse(response) {

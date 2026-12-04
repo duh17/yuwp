@@ -131,6 +131,66 @@ struct DictationSessionTests {
         #expect(stt.endCallCount == 0)
     }
 
+    @Test func stopBeforeDelayedStartFinishesAndBlocksTheStart() {
+        let (session, stt, audio, _, events) = makeSession()
+
+        _ = session.stop()
+        session.start()
+
+        #expect(events.events == [.finished])
+        #expect(!session.isActive)
+        #expect(audio.startCallCount == 0)
+        #expect(stt.beginCallCount == 0)
+    }
+
+    // MARK: - Cancel
+
+    @Test func cancelDiscardsWithoutFinalPassOrCommit() async {
+        let (session, stt, audio, injector, events) = makeSession()
+        var finalTranscripts: [String] = []
+        session.onFinalTranscript = { finalTranscripts.append($0) }
+
+        session.start()
+        stt.simulatePartial("hello there")
+        await Task.yield()
+        #expect(injector.injectCallCount == 1)
+
+        session.cancel()
+
+        #expect(!session.isActive)
+        #expect(audio.stopCallCount == 1)
+        #expect(stt.discardCallCount == 1)
+        #expect(stt.endCallCount == 0)
+        #expect(injector.discardCallCount == 1)
+        #expect(injector.commitCallCount == 0)
+        #expect(injector.releaseCallCount == 1)
+        #expect(events.events.filter { $0 == .finished }.count == 1)
+
+        // A final that was already in flight is dropped.
+        stt.simulateFinal("hello there")
+        await Task.yield()
+        #expect(injector.commitCallCount == 0)
+        #expect(finalTranscripts.isEmpty)
+        #expect(events.events.filter { $0 == .finished }.count == 1)
+
+        // The final-result timeout does not commit the last live text either.
+        session.finalResultTimedOut()
+        #expect(injector.commitCallCount == 0)
+    }
+
+    @Test func cancelBeforeDelayedStartFinishesAndBlocksTheStart() {
+        let (session, stt, audio, injector, events) = makeSession()
+
+        session.cancel()
+        session.start()
+
+        #expect(events.events == [.finished])
+        #expect(audio.startCallCount == 0)
+        #expect(stt.beginCallCount == 0)
+        #expect(stt.discardCallCount == 0)
+        #expect(injector.discardCallCount == 0)
+    }
+
     // MARK: - Partial Results
 
     @Test func partialResultInjectsFullTextIntoLiveSurface() async {

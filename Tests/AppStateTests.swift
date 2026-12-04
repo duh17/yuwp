@@ -13,7 +13,7 @@ struct AppStateTests {
             providerState: .ready
         )
 
-        let effects = state.send(.shortcutReceived(ShortcutEvent(command: .dictation, phase: .pressed)))
+        let effects = state.send(.shortcutReceived(ShortcutEvent(command: .dictation, phase: .pressed, timestamp: 0)))
 
         #expect(state.sessionPhase == .listening)
         #expect(effects == [.startDictation])
@@ -27,7 +27,7 @@ struct AppStateTests {
             sessionPhase: .stopping
         )
 
-        let effects = state.send(.shortcutReceived(ShortcutEvent(command: .dictation, phase: .pressed)))
+        let effects = state.send(.shortcutReceived(ShortcutEvent(command: .dictation, phase: .pressed, timestamp: 0)))
 
         #expect(state.sessionPhase == .stopping)
         #expect(effects.isEmpty)
@@ -58,6 +58,58 @@ struct AppStateTests {
         #expect(finishEffects == [.hideMicPanel, .replayEnter])
     }
 
+    @Test func escapeCancelsWithoutReplayingEnter() {
+        var state = AppState(
+            settings: AppSettingsState(serverMode: .localhost),
+            hasAccessibilityPermission: true,
+            providerState: .ready,
+            sessionPhase: .listening
+        )
+
+        let cancelEffects = state.send(.escapeIntercepted)
+
+        #expect(state.sessionPhase == .stopping)
+        #expect(!state.pendingEnterReplay)
+        #expect(cancelEffects == [
+            .log("Escape pressed — cancelling dictation"),
+            .cancelDictation,
+            .hideMicPanel,
+        ])
+
+        let finishEffects = state.send(.sessionEvent(.finished))
+
+        #expect(state.sessionPhase == .idle)
+        #expect(finishEffects == [.hideMicPanel])
+    }
+
+    @Test(arguments: [AppSessionPhase.idle, .stopping])
+    func escapeOutsideListeningDoesNothing(phase: AppSessionPhase) {
+        var state = AppState(
+            settings: AppSettingsState(serverMode: .localhost),
+            hasAccessibilityPermission: true,
+            providerState: .ready,
+            sessionPhase: phase
+        )
+
+        #expect(state.send(.escapeIntercepted).isEmpty)
+        #expect(state.sessionPhase == phase)
+    }
+
+    @Test func holdToTalkReleaseStopsAfterThreshold() {
+        var state = AppState(
+            settings: AppSettingsState(serverMode: .localhost, holdToTalk: true),
+            hasAccessibilityPermission: true,
+            microphonePermission: .granted,
+            providerState: .ready
+        )
+
+        #expect(state.send(.shortcutReceived(ShortcutEvent(command: .dictation, phase: .pressed, timestamp: 100))) == [.startDictation])
+        let releaseEffects = state.send(.shortcutReceived(ShortcutEvent(command: .dictation, phase: .released, timestamp: 101)))
+
+        #expect(state.sessionPhase == .stopping)
+        #expect(releaseEffects == [.stopDictation, .hideMicPanel])
+    }
+
     @Test func shortcutLogsMissingModelWhileProviderIsUnavailable() {
         var state = AppState(
             settings: AppSettingsState(serverMode: .localhost),
@@ -67,7 +119,7 @@ struct AppStateTests {
             missingConfiguredModelLabels: ["Model"]
         )
 
-        let effects = state.send(.shortcutReceived(ShortcutEvent(command: .dictation, phase: .pressed)))
+        let effects = state.send(.shortcutReceived(ShortcutEvent(command: .dictation, phase: .pressed, timestamp: 0)))
 
         #expect(state.sessionPhase == .idle)
         #expect(effects == [
@@ -83,7 +135,7 @@ struct AppStateTests {
             providerState: .ready
         )
 
-        let effects = state.send(.shortcutReceived(ShortcutEvent(command: .dictation, phase: .pressed)))
+        let effects = state.send(.shortcutReceived(ShortcutEvent(command: .dictation, phase: .pressed, timestamp: 0)))
 
         #expect(state.sessionPhase == .idle)
         #expect(effects == [
@@ -100,7 +152,7 @@ struct AppStateTests {
             providerState: .ready
         )
 
-        let effects = state.send(.shortcutReceived(ShortcutEvent(command: .dictation, phase: .pressed)))
+        let effects = state.send(.shortcutReceived(ShortcutEvent(command: .dictation, phase: .pressed, timestamp: 0)))
 
         #expect(state.sessionPhase == .idle)
         #expect(effects == [

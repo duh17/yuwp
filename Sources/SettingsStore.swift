@@ -4,6 +4,7 @@ import Foundation
 
 struct SettingsSnapshot: Sendable, Equatable {
     var dictationBinding: KeyBinding
+    var dictationHoldToTalk: Bool = false
     var audioInputSelection: AudioInputSelection
     var availableAudioInputs: [AudioInputDeviceDescriptor]
     var dictationLanguageMode: DictationLanguageMode
@@ -99,6 +100,7 @@ final class SettingsStore: ObservableObject {
 
     var onDictationBindingChange: ((KeyBinding) -> Void)?
     var onDictationBindingRecordingChange: ((Bool) -> Void)?
+    var onDictationHoldToTalkChange: ((Bool) -> Void)?
     var onAudioInputSelectionChange: ((AudioInputSelection) -> Void)?
     var onDictationLanguageModeChange: ((DictationLanguageMode) -> Void)?
     var onFixedDictationLanguageChange: ((String) -> Void)?
@@ -469,6 +471,11 @@ final class SettingsStore: ObservableObject {
 
     func setDictationBindingRecording(_ isRecording: Bool) {
         onDictationBindingRecordingChange?(isRecording)
+    }
+
+    func setDictationHoldToTalk(_ enabled: Bool) {
+        snapshot.dictationHoldToTalk = enabled
+        onDictationHoldToTalkChange?(enabled)
     }
 
     func setAudioInputSelection(_ selection: AudioInputSelection) {

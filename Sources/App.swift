@@ -117,7 +117,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         setupMenuBar()
         syncRuntimeUI()
         updateStatus()
-        setupMicPanelDismiss()
+        setupSessionKeyInterception()
         startSttProvider()
         syncMicrophonePermissionStatus()
         if !isSettingsPreview {
@@ -223,7 +223,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func syncAppStateFromConfig() {
         appState.settings = AppSettingsState(
             serverMode: Config.shared.serverMode,
-            asrTransport: Config.shared.asrTransport
+            asrTransport: Config.shared.asrTransport,
+            holdToTalk: Config.shared.dictationHoldToTalk
         )
         appState.missingConfiguredModelLabels = Self.requiredDictationModelLabels(
             transcriptionModel: Config.shared.transcriptionModel
@@ -266,6 +267,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 performStartDictation()
             case .stopDictation:
                 performStopDictation()
+            case .cancelDictation:
+                session?.cancel()
             case .replayEnter:
                 replayEnterKey()
             case .requestMicrophonePermission:
@@ -303,16 +306,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         asrProvider.recordingsDir = shared.recordingsDir
     }
 
-    private func setupMicPanelDismiss() {
-        micPanel.onDismiss = { [weak self] in
-            Task { @MainActor in
-                self?.send(.micPanelDismissed)
-            }
-        }
-
+    private func setupSessionKeyInterception() {
         hotkeyManager.onEnterDuringSession = { [weak self] in
             Task { @MainActor in
                 self?.send(.enterIntercepted)
+            }
+        }
+
+        hotkeyManager.onEscapeDuringSession = { [weak self] in
+            Task { @MainActor in
+                self?.send(.escapeIntercepted)
             }
         }
     }
@@ -684,6 +687,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             store.onDictationBindingRecordingChange = { [weak self] isRecording in
                 self?.setHotkeyRecordingActive(isRecording)
             }
+            store.onDictationHoldToTalkChange = { [weak self] enabled in
+                self?.applyDictationHoldToTalk(enabled)
+            }
             store.onAudioInputSelectionChange = { [weak self] selection in
                 self?.applyAudioInputSelection(selection)
             }
@@ -947,6 +953,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return alert.runModal() == .alertFirstButtonReturn
     }
 
+    private func applyDictationHoldToTalk(_ enabled: Bool) {
+        guard enabled != Config.shared.dictationHoldToTalk else { return }
+        Config.shared.dictationHoldToTalk = enabled
+        appState.settings.holdToTalk = enabled
+        syncSettingsWindow()
+        yuwpLog("Hold to talk \(enabled ? "enabled" : "disabled")")
+    }
+
     private func applyExperimentalDirectTextFieldInsertion(_ enabled: Bool) {
         guard enabled != Config.shared.experimentalDirectTextFieldInsertionEnabled else { return }
         Config.shared.experimentalDirectTextFieldInsertionEnabled = enabled
@@ -1084,6 +1098,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         return SettingsSnapshot(
             dictationBinding: Config.shared.dictationBinding,
+            dictationHoldToTalk: Config.shared.dictationHoldToTalk,
             audioInputSelection: Config.shared.audioInputSelection,
             availableAudioInputs: settingsAudioInputs,
             dictationLanguageMode: Config.shared.dictationLanguageMode,

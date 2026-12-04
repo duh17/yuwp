@@ -209,6 +209,34 @@ struct CGEventInjectorTests {
         #expect(recorder.snapshot() == ["text:hel", "text:lo"])
     }
 
+    @Test @MainActor func discardBackspacesTypedPreviewWithoutPasting() {
+        let recorder = OperationRecorder()
+        let paster = PasteRecorder()
+        let queue = DispatchQueue(label: "test.cg.inject.discard")
+        let injector = CGEventInjector(
+            eventQueue: queue,
+            transport: CGEventTransport(
+                postText: { text, shouldContinue in
+                    guard shouldContinue() else { return }
+                    recorder.append("text:\(text)")
+                },
+                postBackspaces: { count, shouldContinue in
+                    guard count > 0, shouldContinue() else { return }
+                    recorder.append("bs:\(count)")
+                }
+            ),
+            bulkInserter: paster
+        )
+
+        injector.inject("hel")
+        injector.inject("hello")
+        injector.discard()
+        injector.discard()
+
+        #expect(recorder.snapshot() == ["text:hel", "text:lo", "bs:5"])
+        #expect(paster.pasted.isEmpty)
+    }
+
     @Test @MainActor func releaseCancelsQueuedPreviewBeforeTyping() {
         let recorder = OperationRecorder()
         let started = DispatchSemaphore(value: 0)

@@ -13,6 +13,7 @@ struct ConfigMigrationTests {
         let config = Config(defaults: defaults)
 
         #expect(config.dictationBinding == .ctrlBacktick)
+        #expect(!config.dictationHoldToTalk)
         #expect(config.audioInputSelection == .systemDefault)
         #expect(!config.experimentalDirectTextFieldInsertionEnabled)
         #expect(!config.experimentalDirectTerminalInsertionEnabled)
@@ -36,6 +37,7 @@ struct ConfigMigrationTests {
 
         let config = Config(defaults: defaults)
         config.dictationBinding = KeyBinding(keyCode: 61, modifiers: 0, activation: .doubleTap)
+        config.dictationHoldToTalk = true
         config.audioInputSelection = .device(uid: "test-mic")
         config.experimentalDirectTextFieldInsertionEnabled = true
         config.experimentalDirectTerminalInsertionEnabled = true
@@ -49,6 +51,7 @@ struct ConfigMigrationTests {
         config.setRecordingsDir(FileManager.default.temporaryDirectory.appendingPathComponent("yuwp-tests-recordings", isDirectory: true))
 
         #expect(config.dictationBinding == KeyBinding(keyCode: 61, modifiers: 0, activation: .doubleTap))
+        #expect(config.dictationHoldToTalk)
         #expect(config.audioInputSelection == .device(uid: "test-mic"))
         #expect(config.experimentalDirectTextFieldInsertionEnabled)
         #expect(config.experimentalDirectTerminalInsertionEnabled)

@@ -128,6 +128,23 @@ final class CGEventInjector: TextInjecting {
         }
     }
 
+    /// Backspace everything typed so far. Waits for queued previews so the count is exact.
+    func discard() {
+        let queueState = self.queueState
+        let transport = self.transport
+        let cancellation = self.cancellation
+        let generation = cancellation.snapshot()
+        let erased = eventQueue.sync {
+            let count = queueState.renderedText.count
+            transport.postBackspaces(count) {
+                cancellation.isCurrent(generation)
+            }
+            queueState.renderedText = ""
+            return count
+        }
+        yuwpLog("CGEvent discard: erased \(erased) chars")
+    }
+
     func release() {
         cancellation.invalidate()
         let queueState = self.queueState

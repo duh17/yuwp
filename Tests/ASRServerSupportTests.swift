@@ -516,6 +516,33 @@ struct ASRServerSupportTests {
         #expect(stop.status == 200)
         #expect(stopJSON["text"] as? String == "final")
         #expect(manager.lastStoppedSessionID == "abc123")
+        #expect(manager.discardedSessionIDs.isEmpty)
+    }
+
+    @Test func streamDeleteWithDiscardDropsSessionWithoutStopping() throws {
+        let manager = FakeManager()
+        manager.liveSessionIDs = ["abc123"]
+        let context = ASRRouteContext(
+            manager: manager,
+            aligner: nil,
+            vad: nil,
+            roles: testRoles(live: "stream"),
+            batchRetranscribeEnabled: true,
+            loadAudio: { _ in [] }
+        )
+        let discardPath = "/v1/audio/transcriptions/stream/abc123?discard=true"
+
+        let discard = routeRequest(HTTPRequest(method: "DELETE", path: discardPath, headers: [:], body: Data()), context: context)
+        let json = try #require(try JSONSerialization.jsonObject(with: discard.body) as? [String: Any])
+        #expect(discard.status == 200)
+        #expect(json["session_id"] as? String == "abc123")
+        #expect(json["discarded"] as? Bool == true)
+        #expect(manager.discardedSessionIDs == ["abc123"])
+        #expect(manager.lastStoppedSessionID == nil)
+
+        let again = routeRequest(HTTPRequest(method: "DELETE", path: discardPath, headers: [:], body: Data()), context: context)
+        #expect(again.status == 404)
+        #expect(manager.lastStoppedSessionID == nil)
     }
 
     @Test func streamCreatePassesLanguageQueryToManager() throws {
@@ -670,6 +697,15 @@ private final class FakeManager: ASRServing, @unchecked Sendable {
     func stop(_ sid: String) -> [String: Any]? {
         lastStoppedSessionID = sid
         return stopResponse
+    }
+
+    var liveSessionIDs: Set<String> = []
+    var discardedSessionIDs: [String] = []
+
+    func discard(_ sid: String) -> Bool {
+        guard liveSessionIDs.remove(sid) != nil else { return false }
+        discardedSessionIDs.append(sid)
+        return true
     }
 
     func transcribeAudio(audio: [Float], language: String?, temperature: Float) throws -> TranscriptionResult {

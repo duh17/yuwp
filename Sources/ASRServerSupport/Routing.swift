@@ -13,6 +13,8 @@ public protocol ASRServing: BatchTranscriptionServing, AnyObject, Sendable {
     func create(language: String?, contextualStrings: [String], endpointingMs: Int?) -> String
     func feed(_ sid: String, pcmData: Data) -> [String: Any]?
     func stop(_ sid: String) -> [String: Any]?
+    /// Drops a stream without the final pass or a saved recording. False if it is gone.
+    @discardableResult func discard(_ sid: String) -> Bool
     func transcribeAudio(audio: [Float], language: String?, temperature: Float) throws -> TranscriptionResult
 }
 
@@ -188,6 +190,15 @@ private func handleStreamRoute(_ req: HTTPRequest, path: String, context: ASRRou
         }
         return jsonResponse(status: 200, result)
     case "DELETE":
+        guard let query = requestQueryParameters(req.path) else {
+            return jsonResponse(status: 400, ["error": "malformed query string"])
+        }
+        if query["discard"] == "true" {
+            guard context.manager.discard(sid) else {
+                return jsonResponse(status: 404, ["error": "session not found"])
+            }
+            return jsonResponse(status: 200, ["session_id": sid, "discarded": true])
+        }
         guard let result = context.manager.stop(sid) else {
             return jsonResponse(status: 404, ["error": "session not found"])
         }

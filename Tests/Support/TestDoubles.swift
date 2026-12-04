@@ -15,6 +15,7 @@ final class MockSttSession: SttSession, @unchecked Sendable {
     var feedCallCount = 0
     var feedBytes = 0
     var endCallCount = 0
+    var discardCallCount = 0
 
     func begin(language: String?, contextualStrings: [String]) {
         beginCallCount += 1
@@ -29,6 +30,10 @@ final class MockSttSession: SttSession, @unchecked Sendable {
 
     func end() {
         endCallCount += 1
+    }
+
+    func discard() {
+        discardCallCount += 1
     }
 
     // Test helpers
@@ -97,6 +102,7 @@ final class MockTextInjector: TextInjecting {
     var injectCallCount = 0
     var commitCallCount = 0
     var releaseCallCount = 0
+    var discardCallCount = 0
     var lastInjected: String?
     var lastCommitted: String?
     var onCommit: (() -> Void)?
@@ -114,6 +120,10 @@ final class MockTextInjector: TextInjecting {
         commitCallCount += 1
         lastCommitted = text
         onCommit?()
+    }
+
+    func discard() {
+        discardCallCount += 1
     }
 
     func release() {

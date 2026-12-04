@@ -15,6 +15,8 @@ enum KeyBindingActivation: String, Sendable, Codable {
 
 enum KeyBindingTiming {
     static let doubleTapTimeout: TimeInterval = 0.4
+    /// Shortest hold that makes releasing the shortcut stop dictation; matches the tap length above.
+    static let holdThreshold: TimeInterval = 0.4
 }
 
 enum DictationLanguageMode: String, Sendable, Codable, CaseIterable {
@@ -575,6 +577,13 @@ final class Config {
             defaults.set(Int(binding.modifiers), forKey: "dictationBindingModifiers")
             defaults.set(binding.activation.rawValue, forKey: "dictationBindingActivation")
         }
+    }
+
+    /// Holding the shortcut ≥ `KeyBindingTiming.holdThreshold` and releasing it stops dictation.
+    /// Default is off: the shortcut toggles on press only.
+    var dictationHoldToTalk: Bool {
+        get { defaults.bool(forKey: "dictationHoldToTalk") }
+        set { defaults.set(newValue, forKey: "dictationHoldToTalk") }
     }
 
     var audioInputSelection: AudioInputSelection {

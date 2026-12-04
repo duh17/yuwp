@@ -5,9 +5,9 @@ import CoreGraphics
 /// Detects the configured dictation shortcut globally and emits press/release events.
 ///
 /// Combo shortcuts use Carbon global hotkeys. Modifier-only shortcuts use the
-/// existing event tap. Enter interception during active
-/// dictation still uses an event tap because it needs to swallow Return in the
-/// focused app until final commit completes.
+/// existing event tap. Enter and Esc interception during active
+/// dictation still uses an event tap because it needs to swallow those keys in the
+/// focused app.
 @MainActor
 final class HotkeyManager {
     var onShortcutEvent: (@Sendable (ShortcutEvent) -> Void)?
@@ -17,6 +17,10 @@ final class HotkeyManager {
     /// stopping dictation and replaying Enter after final commit.
     var onEnterDuringSession: (@Sendable () -> Void)?
 
+    /// Called when Esc is pressed during an active dictation session. The event is
+    /// swallowed; the caller cancels dictation without inserting text.
+    var onEscapeDuringSession: (@Sendable () -> Void)?
+
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private var carbonHotKey: EventHotKeyRef?
@@ -25,7 +29,7 @@ final class HotkeyManager {
     // Static state for the C callbacks (no captures allowed)
     nonisolated(unsafe) private static var instance: HotkeyManager?
     nonisolated(unsafe) private static var modifierHotkeyTracker: ModifierHotkeyTracker?
-    /// When true, Enter/Return keys are intercepted during dictation.
+    /// When true, Enter/Return and Esc are intercepted during dictation.
     nonisolated(unsafe) static var sessionActive = false
 
     private static let hotKeySignature: OSType = 0x59555750 // 'YUWP'
@@ -134,6 +138,7 @@ final class HotkeyManager {
             return noErr
         }
 
+        let timestamp = CFAbsoluteTimeGetCurrent()
         let phase: ShortcutPhase
         switch GetEventKind(eventRef) {
         case UInt32(kEventHotKeyPressed):
@@ -146,7 +151,7 @@ final class HotkeyManager {
 
         Task { @MainActor in
             HotkeyManager.instance?.onShortcutEvent?(
-                ShortcutEvent(command: .dictation, phase: phase)
+                ShortcutEvent(command: .dictation, phase: phase, timestamp: timestamp)
             )
         }
         return noErr
@@ -176,7 +181,7 @@ final class HotkeyManager {
         return true
     }
 
-    private static let eventTapCallback: CGEventTapCallBack = { _, type, event, _ in
+    static let eventTapCallback: CGEventTapCallBack = { _, type, event, _ in
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             Task { @MainActor in HotkeyManager.instance?.reenable() }
             return Unmanaged.passRetained(event)
@@ -186,15 +191,13 @@ final class HotkeyManager {
 
         if type == .flagsChanged,
            var tracker = HotkeyManager.modifierHotkeyTracker {
-            let phase = tracker.handleFlagsChanged(
-                keyCode: keyCode,
-                timestamp: CFAbsoluteTimeGetCurrent()
-            )
+            let timestamp = CFAbsoluteTimeGetCurrent()
+            let phase = tracker.handleFlagsChanged(keyCode: keyCode, timestamp: timestamp)
             HotkeyManager.modifierHotkeyTracker = tracker
             if let phase {
                 Task { @MainActor in
                     HotkeyManager.instance?.onShortcutEvent?(
-                        ShortcutEvent(command: .dictation, phase: phase)
+                        ShortcutEvent(command: .dictation, phase: phase, timestamp: timestamp)
                     )
                 }
             }
@@ -207,6 +210,11 @@ final class HotkeyManager {
 
         if sessionActive, (keyCode == 36 || keyCode == 76) { // Return or numpad Enter
             Task { @MainActor in HotkeyManager.instance?.onEnterDuringSession?() }
+            return nil
+        }
+
+        if sessionActive, keyCode == 53 { // Esc
+            Task { @MainActor in HotkeyManager.instance?.onEscapeDuringSession?() }
             return nil
         }
 

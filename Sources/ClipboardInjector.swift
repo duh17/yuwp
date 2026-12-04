@@ -71,6 +71,10 @@ final class ClipboardInjector: TextInjecting, ClipboardPasting {
         pasteViaClipboard(text)
     }
 
+    func discard() {
+        // Nothing reached the target before commit.
+    }
+
     func release() {
         // Nothing to clean up.
     }

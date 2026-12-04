@@ -94,6 +94,10 @@ private final class NativeASRStdioBridge: @unchecked Sendable {
         return Self.makeTranscriptUpdate(from: response, fallbackKind: .final)
     }
 
+    func discard(sessionID: String, timeout: TimeInterval = 10) {
+        _ = perform(command: .discard, sessionID: sessionID, language: nil, binary: Data(), timeout: timeout)
+    }
+
     private func perform(
         command: ASRIPCCommand,
         sessionID: String?,
@@ -867,6 +871,10 @@ fileprivate final class NativeASRUnavailableSession: SttSession, @unchecked Send
     func end() {
         onUpdate?(TranscriptUpdate(kind: .final, text: ""))
     }
+
+    func discard() {
+        // Intentionally no-op: no server session exists.
+    }
 }
 
 // MARK: - Native ASR Stdio Session
@@ -939,6 +947,16 @@ fileprivate final class NativeASRStdioSession: SttSession, @unchecked Sendable {
             self.sessionId = nil
             self.pendingChunks.removeAll(keepingCapacity: false)
             self.emitFinal(self.bridge.stop(sessionID: sid))
+        }
+    }
+
+    func discard() {
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.pendingChunks.removeAll(keepingCapacity: false)
+            guard let sid = self.sessionId else { return }
+            self.sessionId = nil
+            self.bridge.discard(sessionID: sid)
         }
     }
 
@@ -1049,6 +1067,16 @@ final class NativeASRSession: SttSession, @unchecked Sendable {
                 return
             }
             self.emitFinal(update)
+        }
+    }
+
+    func discard() {
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.pendingChunks.removeAll(keepingCapacity: false)
+            guard let sid = self.sessionId else { return }
+            self.sessionId = nil
+            _ = self.syncHTTP("DELETE", path: "\(self.baseURL)/\(sid)?discard=true")
         }
     }
 

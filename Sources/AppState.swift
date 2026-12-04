@@ -14,6 +14,7 @@ enum AppSessionPhase: String, Sendable, Equatable {
 struct AppSettingsState: Sendable, Equatable {
     var serverMode: ServerMode = .localhost
     var asrTransport: ASRIPCTransport = .stdio
+    var holdToTalk = false
 }
 
 enum MicrophonePermissionState: Sendable, Equatable {
@@ -24,7 +25,7 @@ enum MicrophonePermissionState: Sendable, Equatable {
 
 enum AppAction: Sendable, Equatable {
     case shortcutReceived(ShortcutEvent)
-    case micPanelDismissed
+    case escapeIntercepted
     case enterIntercepted
     case sessionStopRequested
     case sessionEvent(DictationEvent)
@@ -39,6 +40,7 @@ enum AppAction: Sendable, Equatable {
 enum AppEffect: Sendable, Equatable {
     case startDictation
     case stopDictation
+    case cancelDictation
     case replayEnter
     case requestMicrophonePermission
     case presentMicPanel(DictationPresentationState)
@@ -93,13 +95,12 @@ struct AppState: Sendable, Equatable {
         case .shortcutReceived(let event):
             return handleShortcutEvent(event)
 
-        case .micPanelDismissed:
-            guard sessionPhase == .listening else { return [] }
-            return [
-                .log("Escape pressed — stopping dictation"),
-                .stopDictation,
-                .hideMicPanel,
-            ].withTransitionToStopping(using: &hotkeyBehavior, sessionPhase: &sessionPhase)
+        case .escapeIntercepted:
+            return apply(hotkeyBehavior.handle(
+                .escape,
+                isSessionActive: sessionPhase.isCapturingAudio,
+                holdToTalk: settings.holdToTalk
+            ))
 
         case .enterIntercepted:
             guard sessionPhase == .listening else { return [] }
@@ -236,11 +237,18 @@ struct AppState: Sendable, Equatable {
     private mutating func handleShortcutEvent(_ event: ShortcutEvent) -> [AppEffect] {
         guard event.command == .dictation else { return [] }
 
-        let action = hotkeyBehavior.handle(
-            phase: event.phase,
-            isSessionActive: sessionPhase.isCapturingAudio
-        )
+        let input: DictationHotkeyInput = switch event.phase {
+        case .pressed: .pressed(at: event.timestamp)
+        case .released: .released(at: event.timestamp)
+        }
+        return apply(hotkeyBehavior.handle(
+            input,
+            isSessionActive: sessionPhase.isCapturingAudio,
+            holdToTalk: settings.holdToTalk
+        ))
+    }
 
+    private mutating func apply(_ action: DictationHotkeyAction) -> [AppEffect] {
         switch action {
         case .start:
             return handleStartRequest()
@@ -248,6 +256,14 @@ struct AppState: Sendable, Equatable {
             guard sessionPhase == .listening else { return [] }
             return [
                 .stopDictation,
+                .hideMicPanel,
+            ].withTransitionToStopping(using: &hotkeyBehavior, sessionPhase: &sessionPhase)
+        case .cancel:
+            guard sessionPhase == .listening else { return [] }
+            pendingEnterReplay = false
+            return [
+                .log("Escape pressed — cancelling dictation"),
+                .cancelDictation,
                 .hideMicPanel,
             ].withTransitionToStopping(using: &hotkeyBehavior, sessionPhase: &sessionPhase)
         case .none:

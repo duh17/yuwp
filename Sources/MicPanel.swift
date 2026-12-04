@@ -21,10 +21,6 @@ final class MicPanel: NSObject, NSWindowDelegate {
     private var bars: [CALayer] = []
     private var isMinimal = false
 
-    // Escape key dismiss
-    var onDismiss: (() -> Void)?
-    private var escapeMonitor: Any?
-
     // Remembers last user-dragged position
     private var pinnedOrigin: NSPoint?
 
@@ -141,7 +137,6 @@ final class MicPanel: NSObject, NSWindowDelegate {
         panel.alphaValue = 1
         panel.orderFront(nil)
         startAnimation()
-        startEscapeMonitor()
     }
 
     func present(_ state: DictationPresentationState) {
@@ -343,32 +338,9 @@ final class MicPanel: NSObject, NSWindowDelegate {
 
     func hide() {
         stopAnimation()
-        stopEscapeMonitor()
         panel?.orderOut(nil)
         targetLevel = 0
         smoothLevel = 0
-    }
-
-    // MARK: - Escape Key
-
-    private func startEscapeMonitor() {
-        guard escapeMonitor == nil else { return }
-        // Use global monitor — local monitor can't see key events because
-        // the panel is .nonactivatingPanel (events go to the focused app).
-        // Capture the dismiss closure directly instead of touching the
-        // @MainActor-isolated MicPanel instance from the monitor callback.
-        let dismiss = onDismiss
-        escapeMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { event in
-            guard event.keyCode == 53 else { return }
-            dismiss?()
-        }
-    }
-
-    private func stopEscapeMonitor() {
-        if let monitor = escapeMonitor {
-            NSEvent.removeMonitor(monitor)
-            escapeMonitor = nil
-        }
     }
 
     // MARK: - Screen Placement

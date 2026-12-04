@@ -454,6 +454,7 @@ private final class ContextFakeManager: ASRServing, @unchecked Sendable {
 
     func feed(_ sid: String, pcmData: Data) -> [String: Any]? { nil }
     func stop(_ sid: String) -> [String: Any]? { nil }
+    func discard(_ sid: String) -> Bool { false }
 
     func transcribeAudio(audio: [Float], language: String?, temperature: Float) throws -> TranscriptionResult {
         TranscriptionResult(text: "", language: language, audioDuration: 0, processingTime: 0)
