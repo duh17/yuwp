@@ -23,9 +23,20 @@ The packaged macOS app also ships these notices plus the vendored license files 
 - Upstream: <https://github.com/ml-explore/mlx-swift>
 - What Yuwp ships:
   - Swift code linked into the app and server binaries via SwiftPM
+  - The C++ code mlx-swift bundles under `Source/Cmlx` and compiles into the same binaries:
+    MLX core, mlx-c, nlohmann/json 3.11.3, and the header-only {fmt} 12.1.0 and metal-cpp
+  - MLX's bundled PocketFFT header, compiled into MLX's CPU FFT
   - `mlx.metallib`, compiled from the checked-out MLX Metal kernels by `scripts/build_mlx_metallib.sh`
-- License: MIT
-- Vendored license text: `third_party/licenses/mlx-swift-LICENSE.txt`
+- License: MIT for mlx-swift, mlx-c and MLX core; MIT for nlohmann/json; Apache License 2.0
+  for metal-cpp; BSD 3-Clause for PocketFFT. {fmt} is MIT with an optional exception that
+  embedded object code carries no notice requirement.
+- Vendored license text:
+  - `third_party/licenses/mlx-swift-LICENSE.txt` (mlx-swift and mlx-c)
+  - `third_party/licenses/mlx-LICENSE.txt` (MLX core)
+  - `third_party/licenses/nlohmann-json-LICENSE.txt`
+  - `third_party/licenses/metal-cpp-LICENSE.txt`
+  - `third_party/licenses/pocketfft-LICENSE.txt`
+  - `third_party/licenses/Apache-2.0.txt`
 
 ### MLX Swift LM
 
@@ -120,16 +131,6 @@ The packaged macOS app also ships these notices plus the vendored license files 
 - Vendored license text:
   - `third_party/licenses/swift-crypto-LICENSE.txt`
   - `third_party/licenses/swift-crypto-NOTICE.txt`
-  - `third_party/licenses/Apache-2.0.txt`
-
-### Swift ASN1
-
-- Upstream: <https://github.com/apple/swift-asn1>
-- What Yuwp ships: nothing; swift-crypto resolves it for its `CryptoExtras` product, which Yuwp does not link
-- License: Apache License 2.0
-- Vendored license text:
-  - `third_party/licenses/swift-asn1-LICENSE.txt`
-  - `third_party/licenses/swift-asn1-NOTICE.txt`
   - `third_party/licenses/Apache-2.0.txt`
 
 ### yyjson
