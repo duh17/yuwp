@@ -100,6 +100,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var hotkeyRecordingActive = false
     private let onboardingModelPromptKey = "didShowOnboardingModelPrompt"
 
+    /// `YUWP_SETTINGS_PREVIEW=1` opens Settings without starting `yuwp-asr`, the hotkey,
+    /// the event tap, permission prompts or onboarding, so a second copy can run beside
+    /// the installed app (screenshots, UI work).
+    private let isSettingsPreview = ProcessInfo.processInfo.environment["YUWP_SETTINGS_PREVIEW"] == "1"
+
     // MARK: - Lifecycle
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -115,10 +120,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         setupMicPanelDismiss()
         startSttProvider()
         syncMicrophonePermissionStatus()
-        checkPermission()
+        if !isSettingsPreview {
+            checkPermission()
+        }
 
         let env = ProcessInfo.processInfo.environment
-        let shouldOpenSettings = env["YUWP_OPEN_SETTINGS_ON_LAUNCH"] == "1" || env["YUWP_SETTINGS_SNAPSHOT_PATH"] != nil
+        let shouldOpenSettings = isSettingsPreview
+            || env["YUWP_OPEN_SETTINGS_ON_LAUNCH"] == "1"
+            || env["YUWP_SETTINGS_SNAPSHOT_PATH"] != nil
         if shouldOpenSettings {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
                 self?.openSettings()
@@ -420,7 +429,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         asrProvider.onError = { error in
             yuwpLog("STT error: \(error)")
         }
-        asrProvider.start()
+        if !isSettingsPreview {
+            asrProvider.start()
+        }
     }
 
     // MARK: - Microphone Permission
@@ -945,7 +956,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func restartProviderForSettingsChange() {
         if session?.isActive == true { send(.sessionStopRequested) }
         asrProvider.shutdown()
-        asrProvider.start()
+        if !isSettingsPreview {
+            asrProvider.start()
+        }
         updateStatus()
         syncSettingsWindow()
     }
@@ -1214,8 +1227,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         transcriptionModel: String? = nil,
         batchCommitEnabled: Bool? = nil
     ) {
-        if session?.isActive == true { send(.sessionStopRequested) }
-
         if let transcriptionModel {
             Config.shared.transcriptionModel = transcriptionModel
             asrProvider.transcriptionModel = transcriptionModel
@@ -1226,10 +1237,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         syncAppStateFromConfig()
-        asrProvider.shutdown()
-        asrProvider.start()
-        updateStatus()
-        syncSettingsWindow()
+        restartProviderForSettingsChange()
     }
 
     private func showAlert(title: String, message: String) {
