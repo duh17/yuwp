@@ -48,6 +48,24 @@ Settings has three panes:
 
 The :7936 HTTP API (Live Voice, realtime, other apps, word timestamps) needs **Connection: Network (HTTP)** in Advanced; **Private pipe (Standard I/O)** opens no port. Word timestamps are used only over HTTP.
 
+### Dictionary
+
+Yuwp's dictionary lists names and terms the speech model should expect: recognition hints, not replacements. Edit it with `yuwp-asr dict`; Settings → Transcription → Vocabulary shows the merged list read-only, with the command to run.
+
+```bash
+YUWP_ASR=/Applications/Yuwp.app/Contents/MacOS/yuwp-asr
+$YUWP_ASR dict add "Fable" "clanker farm"   # already present (any case) → unchanged, exit 0
+$YUWP_ASR dict remove "clanker farm"         # missing → unchanged, exit 0
+$YUWP_ASR dict list --json                   # {path, phrases, added, removed, unchanged}
+$YUWP_ASR dict path
+```
+
+- The file is `~/Library/Application Support/Yuwp/dictionary.json` (`{"phrases": [...]}`), created on the first add and written atomically. `YUWP_DICTIONARY_PATH` points the CLI and the server at another file.
+- Limits match `contextual_strings`: 100 phrases, 256 UTF-8 bytes each, 8192 bytes in total; no empty phrases or control characters. Duplicates are matched case-insensitively and the first spelling stays.
+- Exit codes: 0 success (also when nothing changed), 1 the file can't be read or written (a corrupt file is never overwritten), 2 usage error or invalid phrase, 3 the add would pass a limit. With `--json`, errors print `{error: {code, message}}`.
+- Yuwp merges Oppi's saved dictation dictionary (`~/.config/oppi/settings/dictation-dictionary.json`, or under `OPPI_DATA_DIR`) after its own. The merged list keeps the same limits, with Yuwp's phrases first.
+- `yuwp-asr serve` re-reads both files when they change, so edits apply to the next dictation without a restart.
+
 ## CLI / Server
 
 Build the ASR and TTS tools:
@@ -113,6 +131,7 @@ curl -sf http://127.0.0.1:7936/v1/info | jq .
 - Limits: 100 phrases, 256 UTF-8 bytes per phrase, 8192 bytes total.
 - Empty strings, whitespace-only strings, and strings containing control characters are rejected.
 - Clients cannot set `system_prompt`; Yuwp writes a short vocabulary header itself.
+- The server adds the [dictionary](#dictionary) after the client's phrases, under the same limits, so `context_applied` is true whenever the dictionary has phrases. `stream_config.default_hints: false` leaves it out. Realtime items without a `prompt` use the dictionary as their vocabulary; batch `/v1/audio/transcriptions` takes no hints.
 
 `DELETE /v1/audio/transcriptions/stream/:id` ends a stream and returns its final text. `DELETE …/:id?discard=true` drops it instead, with no final pass and no saved recording, and returns `{session_id, discarded: true}`.
 

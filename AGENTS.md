@@ -114,6 +114,10 @@ The response is `{session_id, context_applied}`. `context_applied` is true only 
 hints were consumed. Limits: 100 phrases, 256 UTF-8 bytes each, 8192 aggregate UTF-8 bytes;
 no empty/whitespace-only strings or control characters. Client `system_prompt` fields are ignored.
 Yuwp turns accepted phrases into a provider-owned vocabulary header internally.
+The server merges its dictionary after the client's phrases (same caps; `VocabularyHintSource` in
+`Sources/YuwpVocabulary`: Yuwp's `dictionary.json`, then Oppi's saved dictionary), for HTTP and stdio
+creates and prompt-less realtime items; `stream_config.default_hints: false` skips it. The app sends no
+hints of its own. `yuwp-asr dict add|remove|list|path [--json]` edits Yuwp's file.
 `stream_config.endpointing_ms` (0–5000) opts a stream into server endpointing: create returns
 `endpointing_applied` (true only with live VAD), and feed responses add `speech_active`,
 `trailing_silence_ms`, and one `speech_final` per utterance (`SpeechEndpointTracker`).

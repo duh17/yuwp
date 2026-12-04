@@ -267,6 +267,11 @@ struct TranscriptionSettingsPane: View {
                             .buttonStyle(.link)
                     }
                     footnote(store.vocabularyHintsStatusText)
+                    Text(store.vocabularyEditText)
+                        .font(.footnote.monospaced())
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
 

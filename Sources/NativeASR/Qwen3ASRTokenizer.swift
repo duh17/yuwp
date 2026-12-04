@@ -14,6 +14,7 @@
 // language English=[11528, 6364], <asr_text>=151704
 
 import Foundation
+import YuwpVocabulary
 
 public final class Qwen3ASRTokenizer: @unchecked Sendable {
     // MARK: - Special token IDs
@@ -419,24 +420,6 @@ public struct ASRTranscriptionPrompt: Equatable, Sendable {
     public init(tokenIds: [Int], audioPadStartIndex: Int) {
         self.tokenIds = tokenIds
         self.audioPadStartIndex = audioPadStartIndex
-    }
-}
-
-/// Shared wire blank policy for vocabulary phrases.
-/// Unicode White_Space plus U+200B and U+FEFF. Not Foundation `whitespacesAndNewlines`.
-public enum ASRContextualText: Sendable {
-    public static func isBlankScalar(_ scalar: Unicode.Scalar) -> Bool {
-        if scalar.properties.isWhitespace { return true }
-        switch scalar.value {
-        case 0x200B, 0xFEFF:
-            return true
-        default:
-            return false
-        }
-    }
-
-    public static func isBlankPhrase(_ text: String) -> Bool {
-        text.unicodeScalars.allSatisfy(isBlankScalar)
     }
 }
 

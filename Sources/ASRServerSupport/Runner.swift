@@ -1,6 +1,7 @@
 import ASRIPC
 import Foundation
 import NativeASR
+import YuwpVocabulary
 
 public func runASRServer(arguments: [String]) -> Int32 {
     do {
@@ -110,7 +111,8 @@ public func runASRServer(arguments: [String]) -> Int32 {
             vad: vad,
             batchVAD: batchVAD,
             batchChunking: config.batchChunking,
-            recordingConfiguration: recordingConfiguration
+            recordingConfiguration: recordingConfiguration,
+            defaultHints: roles.live.capabilities.contextHints ? VocabularyHintSource(log: { log($0) }) : nil
         )
         switch config.transport {
         case .http:

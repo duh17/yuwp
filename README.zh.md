@@ -46,6 +46,24 @@ Settings 分三个面板：
 
 :7936 的 HTTP API（Live Voice、realtime、其他应用、词级时间戳）需要在 Advanced 中选择 **Connection: Network (HTTP)**；**Private pipe (Standard I/O)** 不开放端口。词级时间戳只在 HTTP 下使用。
 
+### 词典
+
+Yuwp 词典列出语音模型应当识别的人名和术语：它们是识别提示，不是替换规则。用 `yuwp-asr dict` 编辑；Settings → Transcription → Vocabulary 只读显示合并后的列表，并给出要运行的命令。
+
+```bash
+YUWP_ASR=/Applications/Yuwp.app/Contents/MacOS/yuwp-asr
+$YUWP_ASR dict add "Fable" "clanker farm"   # 已存在（不区分大小写）→ unchanged，退出码 0
+$YUWP_ASR dict remove "clanker farm"         # 不存在 → unchanged，退出码 0
+$YUWP_ASR dict list --json                   # {path, phrases, added, removed, unchanged}
+$YUWP_ASR dict path
+```
+
+- 文件是 `~/Library/Application Support/Yuwp/dictionary.json`（`{"phrases": [...]}`），首次添加时创建，原子写入。`YUWP_DICTIONARY_PATH` 可让命令行和服务器改用其他文件。
+- 限制与 `contextual_strings` 相同：最多 100 个短语，每个最多 256 个 UTF-8 字节，总计最多 8192 字节；不接受空短语或控制字符。重复按不区分大小写判断，保留最先的写法。
+- 退出码：0 成功（包括没有变化），1 文件无法读写（损坏的文件不会被覆盖），2 用法错误或短语无效，3 添加后会超出限制。带 `--json` 时，错误输出 `{error: {code, message}}`。
+- Yuwp 会在自己的词典之后合并 Oppi 保存的听写词典（`~/.config/oppi/settings/dictation-dictionary.json`，或 `OPPI_DATA_DIR` 下的同名文件）。合并结果遵守同样的限制，Yuwp 的短语优先。
+- `yuwp-asr serve` 在文件变化时重新读取，修改对下一次听写生效，无需重启。
+
 ## 命令行工具与服务器
 
 构建 ASR 和 TTS 工具：
@@ -82,6 +100,7 @@ curl -sf http://127.0.0.1:7936/v1/info | jq .
 - 限制：最多 100 个短语，每个短语最多 256 个 UTF-8 字节，总计最多 8192 字节。
 - 不接受空字符串、仅含空白的字符串或含控制字符的字符串。
 - 客户端不能设置 `system_prompt`；Yuwp 自行生成简短的词汇提示头。
+- 服务器会在客户端短语之后加入[词典](#词典)，遵守同样的限制，所以词典非空时 `context_applied` 为 true。`stream_config.default_hints: false` 可以不加词典。没有 `prompt` 的 realtime 条目以词典作为词汇提示；批量 `/v1/audio/transcriptions` 不接受提示。
 
 `DELETE /v1/audio/transcriptions/stream/:id` 结束会话并返回最终文字。`DELETE …/:id?discard=true` 则直接丢弃会话：不做最终校正，也不保存录音，返回 `{session_id, discarded: true}`。
 

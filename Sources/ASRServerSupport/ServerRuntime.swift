@@ -7,6 +7,7 @@ import ASRIPC
 import Foundation
 import MLX
 import NativeASR
+import YuwpVocabulary
 
 // MARK: - Shutdown State
 
@@ -196,6 +197,8 @@ final class StreamingSessionManager: @unchecked Sendable {
     private let recordingConfiguration: ASRStreamRecordingConfiguration
     private var processedChunksSinceCacheTrim = 0
     private let cacheTrimChunkInterval = 8
+    /// Yuwp's dictionary, merged after the caller's own hints at session create.
+    let defaultHints: VocabularyHintSource?
 
     init(
         transcriber: Qwen3ASRTranscriber,
@@ -205,9 +208,11 @@ final class StreamingSessionManager: @unchecked Sendable {
         batchVAD: SileroVAD? = nil,
         batchChunking: BatchChunkingMode = .automatic,
         chunkSec: Double? = nil,
-        recordingConfiguration: ASRStreamRecordingConfiguration? = nil
+        recordingConfiguration: ASRStreamRecordingConfiguration? = nil,
+        defaultHints: VocabularyHintSource? = nil
     ) {
         self.transcriber = transcriber
+        self.defaultHints = defaultHints
         self.batchTranscriber = batchTranscriber
         self.batchRetranscribeEnabled = batchRetranscribeEnabled
         self.vad = vad
@@ -247,11 +252,11 @@ final class StreamingSessionManager: @unchecked Sendable {
     }
 
     /// Realtime item session: `systemContext` is the R2T2 system message verbatim,
-    /// and no first-partial preview runs.
+    /// and no first-partial preview runs. Without one, the dictionary is the vocabulary.
     func createRealtimeItem(language: String?, systemContext: String?) -> String {
         makeSession(
             language: language,
-            contextualStrings: [],
+            contextualStrings: systemContext == nil ? defaultHints?.phrases() ?? [] : [],
             systemContext: systemContext,
             endpointingMs: nil,
             previewsFirstPartial: false
@@ -287,11 +292,14 @@ final class StreamingSessionManager: @unchecked Sendable {
         stateLock.lock()
         sessions[sid] = managedSession
         stateLock.unlock()
+        var details = ""
         if let endpointingMs = managedSession.endpoint?.endpointingMs {
-            log("Session created: \(sid) endpointing_ms=\(endpointingMs)")
-        } else {
-            log("Session created: \(sid)")
+            details += " endpointing_ms=\(endpointingMs)"
         }
+        if systemContext == nil, let header = Qwen3ASRTokenizer.vocabularySystemMessage(from: contextualStrings) {
+            details += " hints=\(contextualStrings.count) system=\"\(header)\""
+        }
+        log("Session created: \(sid)\(details)")
         return sid
     }
 
@@ -950,7 +958,8 @@ func startStdioServer(
                     ok: true,
                     sessionID: mgr.create(
                         language: request.language,
-                        contextualStrings: request.contextualStrings
+                        contextualStrings: mgr.defaultHints?.merged(with: request.contextualStrings)
+                            ?? request.contextualStrings
                     )
                 )
             case .feed:
@@ -1042,7 +1051,8 @@ func startServer(
         chunkSec: mgr.chunkSec,
         decodeMode: mgr.decodeMode.rawValue,
         loadAudio: loadAudioFile,
-        log: log
+        log: log,
+        defaultHints: mgr.defaultHints
     )
 
     log("Listening on http://\(host):\(port)")

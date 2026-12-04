@@ -40,6 +40,10 @@ struct SettingsSnapshot: Sendable, Equatable {
     var startChime: DictationChimeConfig
     var stopChime: DictationChimeConfig
     var vocabularyHints: [String] = []
+    /// Yuwp's dictionary file, which `yuwp-asr dict` edits.
+    var vocabularyFilePath = ""
+    /// The yuwp-asr binary Settings tells people to run.
+    var vocabularyToolPath = "yuwp-asr"
 }
 
 /// Which models are on this Mac, as Settings shows them. The app reads the disk for this only when
@@ -355,7 +359,30 @@ final class SettingsStore: ObservableObject {
     }
 
     var vocabularyHintsStatusText: String {
-        "\(snapshot.vocabularyHints.count) phrases sent with every dictation as recognition hints, not replacements: Yuwp's built-in terms plus the global list in Oppi's dictation dictionary. Edit that list in Oppi."
+        let sources = "Yuwp's dictionary, then the global list in Oppi's dictation dictionary"
+        let count = snapshot.vocabularyHints.isEmpty
+            ? "No phrases yet. Yuwp sends \(sources),"
+            : "\(snapshot.vocabularyHints.count) phrases from \(sources), sent"
+        return count + " with every dictation as recognition hints, not replacements. "
+            + "Edit Yuwp's dictionary in Terminal; Oppi's list stays in Oppi."
+    }
+
+    /// The commands that edit Yuwp's dictionary, and where it lives.
+    var vocabularyEditText: String {
+        let tool = Self.shellQuoted(snapshot.vocabularyToolPath)
+        let file = (snapshot.vocabularyFilePath as NSString).abbreviatingWithTildeInPath
+        return """
+        \(tool) dict add "Phrase"
+        \(tool) dict remove "Phrase"
+        \(tool) dict list
+        File: \(file)
+        """
+    }
+
+    private static func shellQuoted(_ path: String) -> String {
+        let safe = CharacterSet(charactersIn: "/._-+:@%").union(.alphanumerics)
+        guard path.unicodeScalars.contains(where: { !safe.contains($0) }) else { return path }
+        return "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
     /// Inline transcription-server status after a setting restarts it; nil when there is nothing to say.

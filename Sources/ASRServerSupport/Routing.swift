@@ -1,5 +1,6 @@
 import Foundation
 import NativeASR
+import YuwpVocabulary
 
 #if YUWP_INTERNAL_DIAGNOSTICS
 let internalDiagnosticsEnabled = true
@@ -35,6 +36,8 @@ public struct ASRRouteContext: Sendable {
     public let decodeMode: String
     public let loadAudio: @Sendable (URL) throws -> [Float]
     public let log: @Sendable (String) -> Void
+    /// The dictionary merged after a stream's own hints; nil when the live model takes no hints.
+    public let defaultHints: VocabularyHintSource?
 
     public init(
         manager: any ASRServing,
@@ -48,7 +51,8 @@ public struct ASRRouteContext: Sendable {
         chunkSec: Double = 1.75,
         decodeMode: String = StreamDecodeMode.rollbackBatch.rawValue,
         loadAudio: @escaping @Sendable (URL) throws -> [Float],
-        log: @escaping @Sendable (String) -> Void = { _ in }
+        log: @escaping @Sendable (String) -> Void = { _ in },
+        defaultHints: VocabularyHintSource? = nil
     ) {
         self.manager = manager
         self.aligner = aligner
@@ -62,6 +66,7 @@ public struct ASRRouteContext: Sendable {
         self.decodeMode = decodeMode
         self.loadAudio = loadAudio
         self.log = log
+        self.defaultHints = defaultHints
     }
 }
 
@@ -159,20 +164,23 @@ private func handleStreamRoute(_ req: HTTPRequest, path: String, context: ASRRou
             .flatMap { $0.isEmpty ? nil : $0 }
         switch parseStreamCreateBody(req.body) {
         case .success(let createBody):
-            if createBody.contextApplied, !context.roles.live.capabilities.contextHints {
+            if !createBody.contextualStrings.isEmpty, !context.roles.live.capabilities.contextHints {
                 return missingCapabilityResponse(
                     param: "stream_config.contextual_strings", capability: "context hints",
                     role: "live", model: context.roles.live
                 )
             }
+            let hints = createBody.defaultHints
+                ? context.defaultHints?.merged(with: createBody.contextualStrings) ?? createBody.contextualStrings
+                : createBody.contextualStrings
             let sid = context.manager.create(
                 language: requestedLanguage,
-                contextualStrings: createBody.contextualStrings,
+                contextualStrings: hints,
                 endpointingMs: createBody.endpointingMs
             )
             return jsonResponse(status: 200, [
                 "session_id": sid,
-                "context_applied": createBody.contextApplied,
+                "context_applied": !hints.isEmpty,
                 "endpointing_applied": createBody.endpointingMs != nil && context.vad != nil,
             ])
         case .failure(let error):
@@ -541,23 +549,28 @@ private func streamCreateBodyErrorResponse(_ error: StreamCreateBodyError) -> HT
         )
     case .tooManyPhrases:
         return invalidRequestResponse(
-            "contextual_strings supports at most \(StreamContextualStringLimits.maxPhraseCount) phrases.",
+            "contextual_strings supports at most \(VocabularyHintLimits.maxPhraseCount) phrases.",
             param: "stream_config.contextual_strings"
         )
     case .phraseTooLong:
         return invalidRequestResponse(
-            "each contextual_strings phrase must be at most \(StreamContextualStringLimits.maxPhraseUTF8ByteCount) UTF-8 bytes.",
+            "each contextual_strings phrase must be at most \(VocabularyHintLimits.maxPhraseUTF8ByteCount) UTF-8 bytes.",
             param: "stream_config.contextual_strings"
         )
     case .aggregateTooLong:
         return invalidRequestResponse(
-            "contextual_strings total size must be at most \(StreamContextualStringLimits.maxAggregateUTF8ByteCount) UTF-8 bytes.",
+            "contextual_strings total size must be at most \(VocabularyHintLimits.maxAggregateUTF8ByteCount) UTF-8 bytes.",
             param: "stream_config.contextual_strings"
         )
     case .invalidEndpointing:
         return invalidRequestResponse(
             "stream_config.endpointing_ms must be an integer from 0 to \(SpeechEndpointTracker.maxEndpointingMs).",
             param: "stream_config.endpointing_ms"
+        )
+    case .invalidDefaultHints:
+        return invalidRequestResponse(
+            "stream_config.default_hints must be a boolean.",
+            param: "stream_config.default_hints"
         )
     }
 }

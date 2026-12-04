@@ -4,6 +4,7 @@ import AVFoundation
 import Carbon.HIToolbox
 import Sparkle
 import UniformTypeIdentifiers
+import YuwpVocabulary
 
 // Yuwp — system-wide voice dictation for macOS
 // Press hotkey → speak → text streams into any focused text field
@@ -96,6 +97,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var settingsInstalledModels = SettingsInstalledModels()
     private var settingsAudioInputs: [AudioInputDeviceDescriptor] = []
     private var settingsVocabularyHints: [String] = []
+    /// Read only for Settings; yuwp-asr applies the same hints to every stream itself.
+    private let vocabularyHintSource = VocabularyHintSource()
     private var permissionTimer: Timer?
     private var hotkeyRecordingActive = false
     private let onboardingModelPromptKey = "didShowOnboardingModelPrompt"
@@ -339,16 +342,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         activeTranscriptionModel = Config.shared.transcriptionModel
         pendingRecordingArtifact = nil
         pendingRecordingTranscript = nil
-        let vocabularyHints = OppiDictationDictionary.globalPhrases()
-        if !vocabularyHints.isEmpty {
-            yuwpLog("Dictation vocabulary hints: \(vocabularyHints.count) phrases")
-        }
         let s = DictationSession(
             sttSession: asrProvider.makeSession(),
             textInjector: injector,
             audioCapture: audioCapture,
-            languageHint: languageHint,
-            contextualStrings: vocabularyHints
+            languageHint: languageHint
         )
         s.onEvent = { [weak self] event in self?.handleSessionEvent(event) }
         s.onFinalTranscript = { [weak self] transcript in
@@ -674,7 +672,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func showSettings(pane: SettingsPane?) {
         refreshInstalledModels()
         refreshSettingsAudioInputs()
-        settingsVocabularyHints = OppiDictationDictionary.globalPhrases()
+        settingsVocabularyHints = vocabularyHintSource.phrases()
         let controller = settingsWindowController ?? SettingsWindowController(store: SettingsStore(snapshot: makeSettingsSnapshot()))
         if settingsWindowController == nil {
             let store = controller.store
@@ -1127,7 +1125,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             micPanelAnimation: Config.shared.micPanelAnimation,
             startChime: Config.shared.startChime,
             stopChime: Config.shared.stopChime,
-            vocabularyHints: settingsVocabularyHints
+            vocabularyHints: settingsVocabularyHints,
+            vocabularyFilePath: vocabularyHintSource.yuwpURL.path,
+            vocabularyToolPath: NativeASRProvider.findServerBinary() ?? "yuwp-asr"
         )
     }
 

@@ -3,6 +3,7 @@ import Foundation
 import Testing
 @testable import ASRServerSupport
 import NativeASR
+import YuwpVocabulary
 
 @Suite("Stream create context")
 struct StreamCreateContextTests {
@@ -82,6 +83,82 @@ struct StreamCreateContextTests {
         #expect(json["context_applied"] as? Bool == true)
         #expect(manager.lastCreatedLanguage == "Chinese")
         #expect(manager.lastCreatedContextualStrings == ["Yuwp"])
+    }
+
+    @Test func dictionaryHintsApplyWhenTheClientSendsNone() throws {
+        let dictionary = try ScratchDictionary(phrases: ["Fable", "clanker farm"])
+        defer { dictionary.remove() }
+        let manager = ContextFakeManager()
+        let response = routeRequest(
+            HTTPRequest(method: "POST", path: "/v1/audio/transcriptions/stream", headers: [:], body: Data()),
+            context: makeContext(manager, defaultHints: dictionary.source)
+        )
+        let json = try responseJSON(response)
+
+        #expect(response.status == 200)
+        #expect(json["context_applied"] as? Bool == true)
+        #expect(manager.lastCreatedContextualStrings == ["Fable", "clanker farm"])
+    }
+
+    @Test func clientHintsComeBeforeDictionaryHintsWithoutDuplicates() throws {
+        let dictionary = try ScratchDictionary(phrases: ["Fable", "clanker farm"])
+        defer { dictionary.remove() }
+        let manager = ContextFakeManager()
+        let response = routeCreate(
+            manager,
+            body: ["stream_config": ["contextual_strings": ["Qwen3-ASR", "fable"]]],
+            defaultHints: dictionary.source
+        )
+        let json = try responseJSON(response)
+
+        #expect(json["context_applied"] as? Bool == true)
+        #expect(manager.lastCreatedContextualStrings == ["Qwen3-ASR", "fable", "clanker farm"])
+    }
+
+    @Test func fullClientListLeavesNoRoomForDictionaryHints() throws {
+        let dictionary = try ScratchDictionary(phrases: ["Fable"])
+        defer { dictionary.remove() }
+        let manager = ContextFakeManager()
+        let client = (1...100).map { "client \($0)" }
+        let response = routeCreate(
+            manager,
+            body: ["stream_config": ["contextual_strings": client]],
+            defaultHints: dictionary.source
+        )
+
+        #expect(response.status == 200)
+        #expect(manager.lastCreatedContextualStrings == client)
+        // Over-cap client input is still rejected, dictionary or not.
+        let rejected = routeCreate(
+            manager,
+            body: ["stream_config": ["contextual_strings": client + ["one more"]]],
+            defaultHints: dictionary.source
+        )
+        #expect(rejected.status == 400)
+    }
+
+    @Test func defaultHintsFalseSkipsTheDictionary() throws {
+        let dictionary = try ScratchDictionary(phrases: ["Fable"])
+        defer { dictionary.remove() }
+        let manager = ContextFakeManager()
+        let response = routeCreate(
+            manager,
+            body: ["stream_config": ["default_hints": false]],
+            defaultHints: dictionary.source
+        )
+        let json = try responseJSON(response)
+
+        #expect(json["context_applied"] as? Bool == false)
+        #expect(manager.lastCreatedContextualStrings == [])
+
+        let invalid = routeCreate(
+            manager,
+            body: ["stream_config": ["default_hints": "no"]],
+            defaultHints: dictionary.source
+        )
+        let error = try #require(try responseJSON(invalid)["error"] as? [String: Any])
+        #expect(invalid.status == 400)
+        #expect(error["param"] as? String == "stream_config.default_hints")
     }
 
     @Test func clientSystemPromptIsIgnoredAndDoesNotCountAsApplied() throws {
@@ -402,10 +479,29 @@ private let invalidCreateBodies: [InvalidCreateBody] = {
     ]
 }()
 
+/// A dictionary file in a scratch directory; Oppi's path points at a missing file.
+private struct ScratchDictionary {
+    let dir: URL
+    let source: VocabularyHintSource
+
+    init(phrases: [String]) throws {
+        dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("yuwp-stream-dict-\(UUID().uuidString)", isDirectory: true)
+        let yuwpURL = dir.appendingPathComponent("dictionary.json")
+        _ = try YuwpDictionaryFile(url: yuwpURL).add(phrases)
+        source = VocabularyHintSource(yuwpURL: yuwpURL, oppiURL: dir.appendingPathComponent("missing-oppi.json"))
+    }
+
+    func remove() {
+        try? FileManager.default.removeItem(at: dir)
+    }
+}
+
 private func routeCreate(
     _ manager: ContextFakeManager,
     body: [String: Any],
-    vad: SileroVAD? = nil
+    vad: SileroVAD? = nil,
+    defaultHints: VocabularyHintSource? = nil
 ) -> HTTPResponse {
     routeRequest(
         HTTPRequest(
@@ -414,18 +510,23 @@ private func routeCreate(
             headers: ["content-type": "application/json"],
             body: jsonData(body)
         ),
-        context: makeContext(manager, vad: vad)
+        context: makeContext(manager, vad: vad, defaultHints: defaultHints)
     )
 }
 
-private func makeContext(_ manager: ContextFakeManager, vad: SileroVAD? = nil) -> ASRRouteContext {
+private func makeContext(
+    _ manager: ContextFakeManager,
+    vad: SileroVAD? = nil,
+    defaultHints: VocabularyHintSource? = nil
+) -> ASRRouteContext {
     ASRRouteContext(
         manager: manager,
         aligner: nil,
         vad: vad,
         roles: testRoles(live: "stream"),
         batchRetranscribeEnabled: true,
-        loadAudio: { _ in [] }
+        loadAudio: { _ in [] },
+        defaultHints: defaultHints
     )
 }
 

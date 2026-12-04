@@ -1,15 +1,10 @@
 import Foundation
 import NativeASR
+import YuwpVocabulary
 
 public enum ASRServerLimits {
     public static let maxBodySize = 100 * 1024 * 1024
     public static let maxChunkSec = BatchTranscriptionDefaults.maxChunkDurationSec
-}
-
-public enum StreamContextualStringLimits {
-    public static let maxPhraseCount = 100
-    public static let maxPhraseUTF8ByteCount = 256
-    public static let maxAggregateUTF8ByteCount = 8192
 }
 
 public enum StreamCreateBodyError: Error, Equatable, Sendable {
@@ -24,19 +19,22 @@ public enum StreamCreateBodyError: Error, Equatable, Sendable {
     case phraseTooLong
     case aggregateTooLong
     case invalidEndpointing
+    case invalidDefaultHints
 }
 
 public struct StreamCreateBody: Equatable, Sendable {
+    /// The client's own hints, validated.
     public let contextualStrings: [String]
     /// Requested server endpointing silence; nil leaves endpointing off.
     public let endpointingMs: Int?
+    /// False when the client sent `stream_config.default_hints: false` to skip the dictionary.
+    public let defaultHints: Bool
 
-    public init(contextualStrings: [String], endpointingMs: Int? = nil) {
+    public init(contextualStrings: [String], endpointingMs: Int? = nil, defaultHints: Bool = true) {
         self.contextualStrings = contextualStrings
         self.endpointingMs = endpointingMs
+        self.defaultHints = defaultHints
     }
-
-    public var contextApplied: Bool { !contextualStrings.isEmpty }
 }
 
 /// Parse the optional stream-create JSON body.
@@ -67,11 +65,8 @@ public func parseStreamCreateBody(_ data: Data) -> Result<StreamCreateBody, Stre
     {
         return .failure(.invalidEndpointing)
     }
-    guard let phrases = dto.phrases else {
-        return .success(StreamCreateBody(contextualStrings: [], endpointingMs: dto.endpointingMs))
-    }
-    return validateContextualPhrases(phrases).map {
-        StreamCreateBody(contextualStrings: $0, endpointingMs: dto.endpointingMs)
+    return validateContextualPhrases(dto.phrases ?? []).map {
+        StreamCreateBody(contextualStrings: $0, endpointingMs: dto.endpointingMs, defaultHints: dto.defaultHints)
     }
 }
 
@@ -86,37 +81,31 @@ private func classifyStreamCreateDecodeError(_ data: Data) -> Result<StreamCreat
 }
 
 private func validateContextualPhrases(_ phrasesAny: [String]) -> Result<[String], StreamCreateBodyError> {
-    if phrasesAny.count > StreamContextualStringLimits.maxPhraseCount {
+    if phrasesAny.count > VocabularyHintLimits.maxPhraseCount {
         return .failure(.tooManyPhrases)
     }
 
-    var phrases: [String] = []
-    phrases.reserveCapacity(phrasesAny.count)
     var aggregateUTF8Bytes = 0
     for phrase in phrasesAny {
         // Hard limits and Cc checks run on the raw string before any trim.
-        if phrase.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) {
-            return .failure(.controlCharacters)
+        switch VocabularyHints.validate(phrase) {
+        case .controlCharacters?: return .failure(.controlCharacters)
+        case .tooLong?: return .failure(.phraseTooLong)
+        case .emptyOrWhitespace?: return .failure(.emptyOrWhitespacePhrase)
+        case nil: break
         }
-        let utf8Bytes = phrase.utf8.count
-        if utf8Bytes > StreamContextualStringLimits.maxPhraseUTF8ByteCount {
-            return .failure(.phraseTooLong)
-        }
-        aggregateUTF8Bytes += utf8Bytes
-        if aggregateUTF8Bytes > StreamContextualStringLimits.maxAggregateUTF8ByteCount {
+        aggregateUTF8Bytes += phrase.utf8.count
+        if aggregateUTF8Bytes > VocabularyHintLimits.maxAggregateUTF8ByteCount {
             return .failure(.aggregateTooLong)
         }
-        if ASRContextualText.isBlankPhrase(phrase) {
-            return .failure(.emptyOrWhitespacePhrase)
-        }
-        phrases.append(phrase)
     }
-    return .success(phrases)
+    return .success(phrasesAny)
 }
 
 private struct StreamCreateRequestDTO: Decodable {
     var phrases: [String]?
     var endpointingMs: Int?
+    var defaultHints = true
 
     enum CodingKeys: String, CodingKey {
         case streamConfig = "stream_config"
@@ -130,11 +119,7 @@ private struct StreamCreateRequestDTO: Decodable {
             throw StreamCreateBodyError.bodyNotObject
         }
 
-        guard container.contains(.streamConfig) else {
-            phrases = nil
-            endpointingMs = nil
-            return
-        }
+        guard container.contains(.streamConfig) else { return }
         if try container.decodeNil(forKey: .streamConfig) {
             throw StreamCreateBodyError.streamConfigNotObject
         }
@@ -148,16 +133,19 @@ private struct StreamCreateRequestDTO: Decodable {
         }
         phrases = config.phrases
         endpointingMs = config.endpointingMs
+        defaultHints = config.defaultHints
     }
 }
 
 private struct StreamConfigDTO: Decodable {
     var phrases: [String]?
     var endpointingMs: Int?
+    var defaultHints = true
 
     enum CodingKeys: String, CodingKey {
         case contextualStrings = "contextual_strings"
         case endpointingMs = "endpointing_ms"
+        case defaultHints = "default_hints"
     }
 
     init(from decoder: Decoder) throws {
@@ -177,6 +165,14 @@ private struct StreamConfigDTO: Decodable {
             }
         } else {
             endpointingMs = nil
+        }
+
+        if container.contains(.defaultHints) {
+            do {
+                defaultHints = try container.decode(Bool.self, forKey: .defaultHints)
+            } catch {
+                throw StreamCreateBodyError.invalidDefaultHints
+            }
         }
 
         guard container.contains(.contextualStrings) else {

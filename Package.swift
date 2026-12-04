@@ -22,17 +22,23 @@ let package = Package(
             dependencies: [
                 .product(name: "Sparkle", package: "Sparkle"),
                 "ASRIPC",
+                "YuwpVocabulary",
             ],
             path: "Sources",
-            exclude: ["NativeASR", "NativeTTS", "NativeMusic", "yuwp-music", "YuwpHTTPServerSupport", "ASRServerSupport", "ASRIPC", "asr-test", "tts-test", "yuwp-tts", "asr-bench", "asr-stream-test", "yuwp-asr", "align-test", "asr-stitch-debug", "NemotronTranscribe"]
+            exclude: ["NativeASR", "NativeTTS", "NativeMusic", "yuwp-music", "YuwpHTTPServerSupport", "ASRServerSupport", "ASRIPC", "asr-test", "tts-test", "yuwp-tts", "asr-bench", "asr-stream-test", "yuwp-asr", "align-test", "asr-stitch-debug", "NemotronTranscribe", "YuwpVocabulary"]
         ),
         .target(
             name: "YuwpHTTPServerSupport",
             path: "Sources/YuwpHTTPServerSupport"
         ),
         .target(
+            name: "YuwpVocabulary",
+            path: "Sources/YuwpVocabulary"
+        ),
+        .target(
             name: "NativeASR",
             dependencies: [
+                "YuwpVocabulary",
                 .product(name: "MLX", package: "mlx-swift"),
                 .product(name: "MLXNN", package: "mlx-swift"),
                 .product(name: "MLXFast", package: "mlx-swift"),
@@ -127,12 +133,12 @@ let package = Package(
         ),
         .target(
             name: "ASRServerSupport",
-            dependencies: ["NativeASR", "NemotronTranscribe", "ASRIPC"],
+            dependencies: ["NativeASR", "NemotronTranscribe", "ASRIPC", "YuwpVocabulary"],
             path: "Sources/ASRServerSupport"
         ),
         .executableTarget(
             name: "yuwp_asr",
-            dependencies: ["NativeASR", "ASRServerSupport"],
+            dependencies: ["NativeASR", "ASRServerSupport", "YuwpVocabulary"],
             path: "Sources/yuwp-asr"
         ),
         .executableTarget(
@@ -147,7 +153,7 @@ let package = Package(
         ),
         .testTarget(
             name: "YuwpTests",
-            dependencies: ["Yuwp", "NativeASR", "NemotronTranscribe", "NativeTTS", "NativeMusic", "ASRServerSupport", "ASRIPC", "YuwpHTTPServerSupport", "yuwp_tts"],
+            dependencies: ["Yuwp", "NativeASR", "NemotronTranscribe", "NativeTTS", "NativeMusic", "ASRServerSupport", "ASRIPC", "YuwpHTTPServerSupport", "yuwp_tts", "YuwpVocabulary"],
             path: "Tests",
             exclude: ["fixtures"]
         ),

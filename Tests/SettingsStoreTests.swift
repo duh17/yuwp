@@ -288,6 +288,28 @@ struct SettingsStoreTests {
         #expect(store.vocabularyText(showingAll: false) == "Yuwp, Oppi")
     }
 
+    @Test @MainActor func vocabularyCopyNamesTheEditCommandAndFile() {
+        var snapshot = makeSnapshot()
+        snapshot.vocabularyFilePath = NSHomeDirectory() + "/Library/Application Support/Yuwp/dictionary.json"
+        snapshot.vocabularyToolPath = "/Applications/Yuwp.app/Contents/MacOS/yuwp-asr"
+        let store = SettingsStore(snapshot: snapshot)
+
+        #expect(store.vocabularyHintsStatusText.hasPrefix("No phrases yet."))
+        #expect(store.vocabularyHintsStatusText.contains("Oppi's dictation dictionary"))
+        #expect(store.vocabularyEditText == """
+        /Applications/Yuwp.app/Contents/MacOS/yuwp-asr dict add "Phrase"
+        /Applications/Yuwp.app/Contents/MacOS/yuwp-asr dict remove "Phrase"
+        /Applications/Yuwp.app/Contents/MacOS/yuwp-asr dict list
+        File: ~/Library/Application Support/Yuwp/dictionary.json
+        """)
+
+        snapshot.vocabularyHints = ["Fable", "Oppi"]
+        snapshot.vocabularyToolPath = "/Volumes/My Disk/Yuwp.app/Contents/MacOS/yuwp-asr"
+        store.sync(snapshot)
+        #expect(store.vocabularyHintsStatusText.hasPrefix("2 phrases from Yuwp's dictionary"))
+        #expect(store.vocabularyEditText.hasPrefix("'/Volumes/My Disk/Yuwp.app/Contents/MacOS/yuwp-asr' dict add"))
+    }
+
     @Test @MainActor func languagePopUpMapsToModeAndFixedLanguage() {
         let store = SettingsStore(snapshot: makeSnapshot())
         var modes: [DictationLanguageMode] = []

@@ -17,7 +17,7 @@ struct STTSessionDiscardTests {
             outputHandle: toClient.fileHandleForReading
         ))
 
-        session?.begin(language: nil, contextualStrings: [])
+        session?.begin(language: nil)
         let create = try #require(server.readRequest())
         #expect(create.command == .create)
         try server.reply(ASRIPCResponse(id: create.id, ok: true, sessionID: "s1"))
@@ -44,7 +44,7 @@ struct STTSessionDiscardTests {
         stub.reset()
 
         var session: NativeASRSession? = NativeASRSession(host: StubASRURLProtocol.host, port: 1)
-        session?.begin(language: nil, contextualStrings: [])
+        session?.begin(language: nil)
         #expect(stub.waitForRequest { $0.method == "POST" && $0.path.hasSuffix("/stream") })
 
         session?.feedAudio(Data(count: 3200))

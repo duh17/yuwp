@@ -1,6 +1,7 @@
 import ASRServerSupport
 import Foundation
 import NativeASR
+import YuwpVocabulary
 
 private struct CompanionCommand {
     let binaryName: String
@@ -19,6 +20,7 @@ private func printUsage() {
     Commands:
       transcribe <audio-file> [options]   One-shot local transcription
       serve [options]                     Run the local ASR server (stdio by default)
+      dict list|add|remove|path [--json]  Edit Yuwp's dictionary (vocabulary hints)
       restitch <debug-json> [options]     Restitch subtitle output from debug JSON
       test ...                            Run internal batch smoke tooling
       align ...                           Run internal forced-aligner checks
@@ -29,6 +31,7 @@ private func printUsage() {
       yuwp-asr serve --model ~/models/Qwen3-ASR-1.7B-bf16
       yuwp-asr serve --transport http --host 127.0.0.1 --port 7936
       yuwp-asr restitch /tmp/debug.json --format srt
+      yuwp-asr dict add "Oppi" "Qwen3-ASR" --json
 
     """, stderr)
 }
@@ -97,6 +100,11 @@ case "transcribe":
     exit(Int32(YuwpTranscribeSupport.runCLI(arguments: Array(args.dropFirst()), programName: "yuwp-asr transcribe")))
 case "serve":
     exit(runServe(arguments: Array(args.dropFirst())))
+case "dict":
+    let output = YuwpDictionaryCLI.run(Array(args.dropFirst()))
+    FileHandle.standardOutput.write(Data(output.stdout.utf8))
+    FileHandle.standardError.write(Data(output.stderr.utf8))
+    exit(output.exitCode)
 case "--help", "-h", "help":
     printUsage()
     exit(0)

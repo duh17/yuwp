@@ -65,16 +65,11 @@ final class NativeASRStdioBridge: @unchecked Sendable {
         }
     }
 
-    func createSession(
-        language: String? = nil,
-        contextualStrings: [String] = [],
-        timeout: TimeInterval = 10
-    ) -> String? {
+    func createSession(language: String? = nil, timeout: TimeInterval = 10) -> String? {
         perform(
             command: .create,
             sessionID: nil,
             language: language,
-            contextualStrings: contextualStrings,
             binary: Data(),
             timeout: timeout
         )?.sessionID
@@ -102,7 +97,6 @@ final class NativeASRStdioBridge: @unchecked Sendable {
         command: ASRIPCCommand,
         sessionID: String?,
         language: String?,
-        contextualStrings: [String] = [],
         binary: Data,
         timeout: TimeInterval
     ) -> ASRIPCResponse? {
@@ -111,7 +105,6 @@ final class NativeASRStdioBridge: @unchecked Sendable {
                 command: command,
                 sessionID: sessionID,
                 language: language,
-                contextualStrings: contextualStrings,
                 binary: binary,
                 timeout: timeout
             )
@@ -129,7 +122,6 @@ final class NativeASRStdioBridge: @unchecked Sendable {
         command: ASRIPCCommand,
         sessionID: String?,
         language: String?,
-        contextualStrings: [String] = [],
         binary: Data,
         timeout: TimeInterval
     ) throws -> ASRIPCResponse {
@@ -143,8 +135,7 @@ final class NativeASRStdioBridge: @unchecked Sendable {
                 id: requestID,
                 command: command,
                 sessionID: sessionID,
-                language: language,
-                contextualStrings: contextualStrings
+                language: language
             )
             let frame = try ASRIPCCodec.encode(request, binary: binary)
             try writeAll(fd: inputHandle.fileDescriptor, data: frame)
@@ -860,7 +851,7 @@ fileprivate final class NativeASRUnavailableSession: SttSession, @unchecked Send
     }
 
     @MainActor
-    func begin(language: String?, contextualStrings: [String]) {
+    func begin(language: String?) {
         onError?(reason)
     }
 
@@ -898,15 +889,12 @@ final class NativeASRStdioSession: SttSession, @unchecked Sendable {
         self.bridge = bridge
     }
 
-    func begin(language: String?, contextualStrings: [String]) {
+    func begin(language: String?) {
         queue.async { [weak self] in
             guard let self else { return }
             let trimmedLanguage = language?.trimmingCharacters(in: .whitespacesAndNewlines)
             let normalizedLanguage = (trimmedLanguage?.isEmpty == false) ? trimmedLanguage : nil
-            guard let sid = self.bridge.createSession(
-                language: normalizedLanguage,
-                contextualStrings: contextualStrings
-            ) else {
+            guard let sid = self.bridge.createSession(language: normalizedLanguage) else {
                 self.onError?("Failed to create ASR session")
                 return
             }
@@ -1005,17 +993,11 @@ final class NativeASRSession: SttSession, @unchecked Sendable {
         self.baseURL = "http://\(host):\(port)/v1/audio/transcriptions/stream"
     }
 
-    func begin(language: String?, contextualStrings: [String]) {
+    func begin(language: String?) {
         queue.async { [weak self] in
             guard let self else { return }
             let createPath = self.createSessionPath(language: language)
-            let body = Self.streamCreateBody(contextualStrings: contextualStrings)
-            guard let data = self.syncHTTP(
-                "POST",
-                path: createPath,
-                body: body,
-                contentType: body == nil ? nil : "application/json"
-            ),
+            guard let data = self.syncHTTP("POST", path: createPath),
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let sid = json["session_id"] as? String else {
                 self.onError?("Failed to create ASR session")
@@ -1155,14 +1137,6 @@ final class NativeASRSession: SttSession, @unchecked Sendable {
     }
 
     /// Synchronous HTTP request (always called on the serial background queue).
-    private static func streamCreateBody(contextualStrings: [String]) -> Data? {
-        guard !contextualStrings.isEmpty else { return nil }
-        let payload: [String: Any] = [
-            "stream_config": ["contextual_strings": contextualStrings]
-        ]
-        return try? JSONSerialization.data(withJSONObject: payload)
-    }
-
     private func syncHTTP(
         _ method: String,
         path: String,
