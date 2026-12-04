@@ -27,6 +27,7 @@ Before writing a style or lyrics, read [prompting](references/prompting.md). It 
 
 ```bash
 YUWP_MUSIC=~/workspace/yuwp/.build/out/Products/Release/yuwp-music
+YUWP_ASR=~/workspace/yuwp/.build/out/Products/Release/yuwp-asr   # or `yuwp-asr` on PATH
 YUE2=~/workspace/mlx-Yue/models/mlx-Yue2-3B   # or wherever vanch007/mlx-Yue2-3B was downloaded
 ```
 
@@ -75,11 +76,10 @@ After every take:
 3. When the words matter, run the take through Yuwp ASR and diff against the lyrics. This is a pronunciation check, not a quality score:
 
    ```bash
-   curl -sf http://127.0.0.1:7936/v1/info >/dev/null && \
-   curl -sf http://127.0.0.1:7936/v1/audio/transcriptions -F file=@"$OUT/take1/audio.wav" | jq -r .text
+   "$YUWP_ASR" transcribe "$OUT/take1/audio.wav"
    ```
 
-   For instrumentals, near-empty ASR text means no lexical vocals; hums can still slip through.
+   Plain text goes to stdout; an empty result means nothing lexical was sung. For instrumentals, also check the score has zero Vocal notes (below); hums can still slip through ASR.
 
 You cannot hear the result. Report what was checked (flags, duration, ASR) and leave the listening verdict to Chen. Embed the audio:
 
@@ -91,7 +91,7 @@ Do not play audio locally unless Chen is at the desk and asked.
 
 ## Instrumentals
 
-Style words alone ("no vocals") leak vocals often. The upstream recipe works on the score: keep the chords, silence the Vocal line, move its melody to Ins.
+Style words alone ("no vocals") leak vocals often. The upstream recipe works on the score: keep the chords, silence the Vocal line, move its melody to Ins. Plan first; a plan takes seconds, a render takes minutes.
 
 ```bash
 printf '[Intro]\n\n[Verse]\n\n[Chorus]\n\n[Outro]\n' > "$OUT/sections.txt"
@@ -103,7 +103,39 @@ bun ~/.pi/agent/skills/music/scripts/instrumentalize.ts "$OUT/plan/score.abc" "$
   --abc-file "$OUT/inst.abc" --seed 3 --out "$OUT/take1"
 ```
 
-If vocals remain, try another seed before anything else.
+Keep the section list to about four. With sections-only lyrics there are no words to plan
+around. Six empty sections made the planner loop one 4-bar cell 23 times (69 music lines, 12
+distinct) until it hit the 4096-token ABC cap (`abc_truncated: true`, no bridge or outro). Four
+sections at seeds 7, 12 and 99 stayed under the cap, but only seed 99 had a usable form: seed 7
+was 39 s with no verse, seed 12 one 115 s section. Read the plan before rendering it.
+
+A plan that repeats one cell renders as one riff on repeat. Sweep seeds with plan-only runs and
+score each before rendering:
+
+```bash
+for S in 7 12 99; do
+  "$YUWP_MUSIC" generate --model "$YUE2" --style "$STYLE" --lyrics-file "$OUT/sections.txt" \
+    --seed "$S" --plan-only --out "$OUT/plan-s$S"
+done
+bun ~/.pi/agent/skills/music/scripts/planstats.ts "$OUT"/plan-s*/score.abc
+```
+
+It prints one JSON object per score with `nominal_seconds`, `repetition_ratio`, and `sections`.
+Pick a length near the target with a low repetition ratio and more than one section; render only
+that seed with `--abc-file` and the same style and lyrics. `abc_truncated` lives in each plan's
+`result.json`, not in the stats. Both helpers take paths as arguments; `instrumentalize.ts`
+refuses to overwrite an output. It silences every Vocal note and moves each Vocal line to the next
+resting Ins line; if that Ins line already has notes, the vocal phrase is dropped, so compare its
+two counts.
+
+After instrumentalizing, check the score before rendering:
+
+```bash
+bun ~/.pi/agent/skills/music/scripts/planstats.ts "$OUT/inst.abc" | jq '.vocal_notes'   # 0
+```
+
+The take must also come back empty from `"$YUWP_ASR" transcribe "$OUT/take1/audio.wav"`. If
+vocals remain, try another seed before anything else.
 
 ## Editing a score
 

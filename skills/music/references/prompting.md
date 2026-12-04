@@ -23,12 +23,14 @@ One comma-separated line, most important first: language, genre, vocal (gender, 
 English, warm piano pop, expressive female voice, acoustic piano, rounded bass and light drums, lyrical memorable melody, unhurried phrasing, 88 BPM
 Jazz ballad, brushed drums, upright bass, warm piano, muted trumpet, intimate Mandarin male vocal, 60 BPM
 City Pop, upbeat, danceable, groovy bass, electric guitar, synth, energetic, joyful, neon city night
+Instrumental, epic orchestral hybrid, video game battle theme, heroic brass fanfare, staccato strings, taiko drums, low synth pulses, triumphant and urgent, 140 BPM
 ```
 
 - Name the language. Official Mandarin examples use English style words with Chinese lyrics; Chinese-prose style lines are also accepted.
 - Prefer a real genre name plus a few instruments over long production prose. Long "horror metal" paragraphs did not produce metal; prompts eat context the song needs.
+- Orchestral: write "orchestral hybrid" plus a real genre and 3–4 concrete instruments (heroic brass, staccato strings, taiko drums, low synth pulses). Pure "orchestral" or "classical" is a weak spot; the hybrid framing stays in the model's strength.
 - Tempo and key words are hints. "A minor" did not set the key in one port's test. Exact key and tempo live in the score (`K:`, `Q:`).
-- "No X" is soft. "no guitar" appears in an official edit example; "no instruments" did nothing in a community test.
+- "No X" is soft. "no guitar" appears in an official edit example; "no instruments" did nothing in a community test. "no vocals" often leaks vocals; silence the Vocal line in the score instead (SKILL.md).
 - No system instructions or "sing clearly" requests in the style; the runtime already adds the mode instruction.
 
 ## Lyrics
@@ -50,6 +52,7 @@ City Pop, upbeat, danceable, groovy bass, electric guitar, synth, energetic, joy
 | Situation | Do |
 |---|---|
 | New song | `--mode full`, default CFG, 32 steps, record the seed |
+| Instrumental | About 4 empty sections; plan-only several seeds; render the best with `--abc-file` |
 | Lyrics accuracy matters | 2+ seeds, keep the take with the best ASR diff (the paper's own pick is the lower-error of two) |
 | Quick auditions | `--steps 8` per seed, then `render --from <pick> --steps 32` |
 | Melody fixed, new arrangement | chord-free score + `--mode melody` |
@@ -63,17 +66,17 @@ Do not raise CFG, steps, or (in other runtimes) temperature/repetition penalty a
 |---|---|---|
 | Ending cut mid-phrase | check `*_truncated` in `result.json` | shorten lyrics/style; do not raise limits |
 | Skipped, mumbled, doubled lines late in a long song | new seed | fewer sections; write repeats in full |
-| Vocals on an instrumental | score recipe in SKILL.md (Vocal → Ins) | new seed; stem separation only as a last resort |
+| Vocals on an instrumental | score recipe in SKILL.md (Vocal → Ins); check zero Vocal notes and empty ASR | new seed; stem separation only as a last resort |
 | Wrong genre or instruments | shorter style: genre + 3–4 instruments | new seed before CFG |
 | Wrong key or tempo | edit `K:` / `Q:` in a score copy, `--abc-file` | — |
 | Robotic or over-aligned vocal | expected weakness, stronger in R&B/jazz | try a different genre framing or seed |
-| Metal, classical, opera, industrial | warn up front: listeners keep rejecting these | — |
+| Metal, pure orchestral/classical, opera, industrial | warn up front: listeners keep rejecting these | orchestral: "orchestral hybrid" + a genre + 3–4 instruments |
 | Voice clone, extend a clip, inpaint | not supported | score cover with a new voice |
 
 ## Where YuE2 stands
 
 - Good at: full sung songs in pop, rock, jazz/funk, city pop, Mandarin and English; editable plans; score covers; 48 kHz local quality.
-- Weak at: exact duration/key from prose, guaranteed instrumentals, niche heavy or classical genres, voice cloning, continuation.
+- Weak at: exact duration/key from prose, guaranteed instrumentals, pure orchestral/classical and niche heavy genres, voice cloning, continuation.
 - Versus others (paper + practitioners): community prefers it to ACE-Step 1.5 and MiniMax Music 3 for local sung songs; experts still preferred Suno v6 overall (59% vs 32% against YuE2 best-of-8). Do not call it "better than Suno".
 
 ## Local findings
@@ -90,5 +93,6 @@ Takes on mac-studio with `yuwp-music` (8-bit tokens, 32 steps, seed 7 unless not
 | Portuguese bossa nova | 175 s; lyrics clean; plan chose `M:2/4`, `Q:1/4=67` (a proper bossa feel) |
 | Japanese 80s city pop | 205 s; lyrics largely intact, katakana words came back as English (`highway`, `melody`) |
 | English Afrobeat, call-and-response bridge | 158 s; all sections sung including the call-and-response |
+| Epic game battle instrumental, 4 sections, seed 99 | 116 s; Dm 142 BPM; zero Vocal notes, empty ASR; six sections looped (69 lines, 12 distinct) and truncated, four fixed it |
 
 Yuwp ASR sometimes returns an English translation of later sung lines in other languages (`The sky of Panama is so blue`). That is the ASR, not the song; check the language of the early lines before blaming the take.
