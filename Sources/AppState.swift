@@ -278,9 +278,9 @@ struct AppState: Sendable, Equatable {
                 return [.log("Model still loading, please wait...")]
             }
             if missingConfiguredModelLabels.count == 1, let label = missingConfiguredModelLabels.first {
-                return [.log("\(label) missing — open Settings → Model to download it")]
+                return [.log("\(label) missing — open Settings → Transcription to download it")]
             }
-            return [.log("\(missingConfiguredModelLabels.joined(separator: " + ")) missing — open Settings → Model to download them")]
+            return [.log("\(missingConfiguredModelLabels.joined(separator: " + ")) missing — open Settings → Transcription to download them")]
         }
 
         sessionPhase = .listening

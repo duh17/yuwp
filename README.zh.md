@@ -30,13 +30,19 @@ scripts/run.sh
 1. 从菜单栏打开 Yuwp。
 2. 点击 **Grant Accessibility Permission**，在「隐私与安全性」中允许 Yuwp 使用辅助功能。
 3. 按一次快捷键，触发 macOS 的**麦克风**权限提示。
-4. 在 **Settings… → Transcription** 中下载或选择模型。
+4. 在 **Settings… → Transcription** 的 Model 弹出菜单中选择模型；本机没有的模型会先下载。
 
 ## 使用
 
 默认快捷键是 **Ctrl+`**。按一次开始听写，再按一次停止。
 
-在 Settings 中可以更改快捷键、模型、服务器模式、录音、麦克风面板和提示音设置。
+Settings 分三个面板：
+
+- **General**：快捷键、麦克风、开始与结束提示音、麦克风面板动画。
+- **Transcription**：模型、最终准确度校正、语言、词汇提示、实验性的直接输入。
+- **Advanced**：服务器可用范围、端口与传输方式、词级时间戳、保存录音、诊断日志与 **Show Logs**，以及本地服务器的只读状态（听写、:7937 语音、:7938 Drama 3）。
+
+:7936 的 HTTP API（Live Voice、realtime、其他应用、词级时间戳）需要在 Advanced 中选择 **Transport: HTTP**；Standard I/O 不开放端口。
 
 ## 命令行工具与服务器
 
@@ -250,7 +256,7 @@ M3U，`--batch-model` 加载 4-bit 版本。开发集共 27 段：12 段 LibriSp
 
 ## 隐私
 
-音频在 Mac 本地处理。默认不录音，只有开启 **Save Recordings** 才会保存。诊断日志默认关闭，可在 Settings 中打开。
+音频在 Mac 本地处理。默认不录音，只有开启 **Save recordings** 才会保存。详细诊断日志默认关闭，可在 **Settings… → Advanced** 中打开；那里的 **Show Logs** 会在 Finder 中显示 `~/Library/Logs/yuwp-asr.log`。
 
 ## 致谢
 

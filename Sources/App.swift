@@ -61,12 +61,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let hotkeyManager = HotkeyManager()
     private let audioInputCatalog = SystemAudioInputCatalog()
     private let asrProvider: NativeASRProvider = {
-        let env = ProcessInfo.processInfo.environment
-        let snapshotRequested = env["YUWP_SETTINGS_SNAPSHOT_PATH"]?.isEmpty == false
-        let snapshotPort = env["YUWP_SETTINGS_SNAPSHOT_PORT"].flatMap(UInt16.init)
-        let runtimePort = snapshotRequested ? (snapshotPort ?? 29_748) : Config.shared.serverPort
-
-        let p = NativeASRProvider(port: runtimePort)
+        let p = NativeASRProvider(port: Config.shared.serverPort)
         p.serverMode = Config.shared.serverMode
         p.asrTransport = Config.shared.asrTransport
         p.transcriptionModel = Config.shared.transcriptionModel
@@ -174,10 +169,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func captureSettingsSnapshot(to path: String) {
         defer { NSApp.terminate(nil) }
 
-        guard let view = settingsWindowController?.window?.contentView else {
+        // The frame view above the content view includes the title bar and the pane toolbar.
+        guard let contentView = settingsWindowController?.window?.contentView else {
             yuwpLog("Failed to capture settings snapshot — no settings content view")
             return
         }
+        let view = contentView.superview ?? contentView
 
         view.layoutSubtreeIfNeeded()
         let bounds = view.bounds
@@ -702,6 +699,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             store.onDiagnosticLoggingChange = { [weak self] enabled in
                 self?.applyDiagnosticLogging(enabled)
             }
+            store.onShowLogs = {
+                Self.showLogs()
+            }
             store.onChooseRecordingsDirectory = { [weak self] in
                 self?.chooseRecordingsDirectory()
             }
@@ -1042,6 +1042,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let transcriptionDownloadStatus = activeDownload?.repoId == alignerRepoId ? nil : activeDownload?.status
         let alignerDownloadStatus = activeDownload?.repoId == alignerRepoId ? activeDownload?.status : nil
 
+        let transcriptionModel = Config.shared.transcriptionModel
+        let installedModelRepoIds = Set(
+            DownloadableASRModel.supported.map(\.repoId).filter { ModelLocator.resolve($0) != nil }
+        )
+
         return SettingsSnapshot(
             dictationBinding: Config.shared.dictationBinding,
             audioInputSelection: Config.shared.audioInputSelection,
@@ -1054,7 +1059,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             serverMode: Config.shared.serverMode,
             serverPort: Config.shared.serverPort,
             asrTransport: Config.shared.asrTransport,
-            transcriptionModel: Config.shared.transcriptionModel,
+            providerState: appState.providerState,
+            transcriptionModel: transcriptionModel,
+            installedModelRepoIds: installedModelRepoIds,
+            transcriptionModelInstalled: installedModelRepoIds.contains(transcriptionModel)
+                || ModelLocator.resolve(transcriptionModel) != nil,
             batchCommitEnabled: Config.shared.batchCommitEnabled,
             transcriptionDownloadStatus: transcriptionDownloadStatus,
             alignerDownloadStatus: alignerDownloadStatus,
@@ -1347,6 +1356,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func revealRecordingsDirectory() {
         NSWorkspace.shared.activateFileViewerSelecting([Config.shared.recordingsDir])
+    }
+
+    /// Reveals the server logs in Finder: yuwp-asr.log, and the TTS lane's yuwp-tts.log when present.
+    private static func showLogs() {
+        let asrLog = RotatingLogFile.asrServer.url
+        let logsDir = asrLog.deletingLastPathComponent()
+        let logs = [asrLog, logsDir.appendingPathComponent("yuwp-tts.log")]
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
+        if logs.isEmpty {
+            NSWorkspace.shared.open(logsDir)
+        } else {
+            NSWorkspace.shared.activateFileViewerSelecting(logs)
+        }
     }
 
     // MARK: - Enter Replay

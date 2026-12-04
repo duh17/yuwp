@@ -71,7 +71,7 @@ struct AppStateTests {
 
         #expect(state.sessionPhase == .idle)
         #expect(effects == [
-            .log("Model missing — open Settings → Model to download it")
+            .log("Model missing — open Settings → Transcription to download it")
         ])
     }
 

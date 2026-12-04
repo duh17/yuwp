@@ -133,7 +133,11 @@ Override host/port with `--host` / `--port` flags.
 
 ### Swift
 - Swift 6 strict concurrency (swift-tools-version: 6.4, Xcode 27 / Swift 6.4)
-- No SwiftUI — pure AppKit for minimal overhead
+- AppKit app; SwiftUI only for Settings panes: one grouped `Form` per pane, hosted in an AppKit
+  `NSTabViewController` toolbar window (`SettingsWindowController.swift`, `SettingsView.swift`)
+- `YUWP_SETTINGS_PREVIEW=1` opens Settings without starting `yuwp-asr`, the hotkey, the event tap,
+  permission prompts or onboarding; run the raw `.build/out/Products/Release/Yuwp` (defaults domain
+  `Yuwp`) this way to inspect Settings beside the installed app
 - No Xcode project — Swift Package only (`swift build` / `swift run`)
 - Target macOS 14+
 - No force unwraps in production code

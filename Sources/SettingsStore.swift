@@ -15,8 +15,12 @@ struct SettingsSnapshot: Sendable, Equatable {
     var serverMode: ServerMode
     var serverPort: UInt16
     var asrTransport: ASRIPCTransport
+    var providerState: ASRServerState = .stopped
 
     var transcriptionModel: String
+    /// Repo ids from `DownloadableASRModel.supported` that resolve to a local model.
+    var installedModelRepoIds: Set<String> = []
+    var transcriptionModelInstalled: Bool = false
     var batchCommitEnabled: Bool
     var transcriptionDownloadStatus: String?
     var alignerDownloadStatus: String?
@@ -35,19 +39,42 @@ struct SettingsSnapshot: Sendable, Equatable {
     var vocabularyHints: [String] = []
 }
 
+/// One entry in the Transcription model pop-up.
+struct TranscriptionModelChoice: Equatable, Identifiable {
+    let spec: String
+    let title: String
+    var id: String { spec }
+}
+
+/// One entry in the Language pop-up: a language mode, or a fixed language.
+enum DictationLanguageChoice: Hashable {
+    case automatic
+    case followInputSource
+    case fixed(String)
+}
+
+/// A local server's reachability, probed only while the Advanced pane is visible.
+enum LocalServerReachability: Equatable {
+    case unknown
+    case running
+    case notRunning
+}
+
 @MainActor
 final class SettingsStore: ObservableObject {
-    enum Alert: String, Identifiable, Equatable {
-        case invalidServerPort
-
-        var id: String { rawValue }
-    }
+    /// Pop-up tag for the "Other…" item of the model and sound pop-ups.
+    static let otherChoiceTag = "__other__"
+    static let speechServerPort: UInt16 = 7937
+    static let dramaServerPort: UInt16 = 7938
 
     @Published private(set) var snapshot: SettingsSnapshot
     @Published var serverPortDraft: String
     @Published var transcriptionModelDraft: String
-    @Published var selectedDownloadModelRepoId: String
-    @Published var alert: Alert?
+    @Published var isWindowVisible = false
+    @Published private(set) var speechServer: LocalServerReachability = .unknown
+    @Published private(set) var dramaServer: LocalServerReachability = .unknown
+    /// Set once the transcription server is seen starting, so the pane can confirm the restart.
+    @Published private(set) var observedServerRestart = false
 
     var onDictationBindingChange: ((KeyBinding) -> Void)?
     var onDictationBindingRecordingChange: ((Bool) -> Void)?
@@ -61,6 +88,7 @@ final class SettingsStore: ObservableObject {
     var onServerPortChange: ((UInt16) -> Void)?
     var onSaveRecordingsChange: ((Bool) -> Void)?
     var onDiagnosticLoggingChange: ((Bool) -> Void)?
+    var onShowLogs: (() -> Void)?
     var onChooseRecordingsDirectory: (() -> Void)?
     var onResetRecordingsDirectory: (() -> Void)?
     var onRevealRecordingsDirectory: (() -> Void)?
@@ -78,11 +106,7 @@ final class SettingsStore: ObservableObject {
         self.snapshot = snapshot
         self.serverPortDraft = "\(snapshot.serverPort)"
         self.transcriptionModelDraft = snapshot.transcriptionModel
-        if DownloadableASRModel.supported.contains(where: { $0.repoId == snapshot.transcriptionModel }) {
-            self.selectedDownloadModelRepoId = snapshot.transcriptionModel
-        } else {
-            self.selectedDownloadModelRepoId = DownloadableASRModel.supported.first?.repoId ?? ""
-        }
+        self.observedServerRestart = snapshot.providerState == .starting
     }
 
     func sync(_ snapshot: SettingsSnapshot) {
@@ -95,7 +119,12 @@ final class SettingsStore: ObservableObject {
         if transcriptionModelDraft == previous.transcriptionModel {
             transcriptionModelDraft = snapshot.transcriptionModel
         }
+        if snapshot.providerState == .starting {
+            observedServerRestart = true
+        }
     }
+
+    // MARK: - General
 
     var audioInputSelections: [AudioInputSelection] {
         var selections: [AudioInputSelection] = [.systemDefault] + snapshot.availableAudioInputs.map(\.selection)
@@ -106,189 +135,19 @@ final class SettingsStore: ObservableObject {
         return selections
     }
 
-
     var audioInputDescriptionText: String {
         switch snapshot.audioInputSelection {
         case .systemDefault:
             if let defaultDevice = snapshot.availableAudioInputs.first(where: \.isDefault) {
-                return "Follows the current macOS default input: \(defaultDevice.detailText). Best when you switch microphones often."
+                return "Follows the macOS default input, now \(defaultDevice.detailText)."
             }
-            return "Follows the current macOS default input device."
+            return "Follows the macOS default input."
         case .device(let uid):
-            if let device = snapshot.availableAudioInputs.first(where: { $0.uid == uid }) {
-                return "Pinned to \(device.detailText). Yuwp will capture this device’s native format and convert it to 16 kHz mono for transcription."
+            if snapshot.availableAudioInputs.contains(where: { $0.uid == uid }) {
+                return ""
             }
-            return "The selected device is currently unavailable. Yuwp will fall back to the system default input until it reconnects."
+            return "This microphone is disconnected. Yuwp uses the system default until it returns."
         }
-    }
-
-    var dictationLanguageModeSummaryText: String {
-        snapshot.dictationLanguageMode.summary
-    }
-
-    var fixedDictationLanguageDescriptionText: String {
-        "Choose a supported language from the active model."
-    }
-
-    var dictationLanguageModes: [DictationLanguageMode] {
-        DictationLanguageMode.allCases
-    }
-
-    var supportedDictationLanguages: [String] {
-        snapshot.supportedDictationLanguages
-    }
-
-    var serverModeDescriptionText: String {
-        switch snapshot.serverMode {
-        case .off:
-            return "Turns off Yuwp’s bundled transcription server. Dictation won’t work until you turn it back on."
-        case .localhost:
-            return "Only Yuwp and other apps on this Mac can connect to the server."
-        case .allInterfaces:
-            return "Makes the server available on your local network so other devices can connect to this Mac. This API is unauthenticated and unencrypted — only use on trusted networks."
-        }
-    }
-
-    var asrTransportDescriptionText: String {
-        switch snapshot.serverMode {
-        case .allInterfaces:
-            return "Local network mode requires HTTP transport."
-        case .localhost:
-            return snapshot.asrTransport.settingsDescription
-        case .off:
-            return "Choose how Yuwp talks to its ASR process when the server is enabled."
-        }
-    }
-
-    var serverPortDescriptionText: String {
-        if snapshot.serverMode == .localhost, snapshot.asrTransport == .stdio {
-            return "Standard I/O transport does not use a local TCP port. This value is remembered for HTTP mode and local-network serving."
-        }
-        return "Use a custom port if you need Yuwp to avoid another local service."
-    }
-
-    var recordingsPathText: String {
-        let home = NSHomeDirectory()
-        let path = snapshot.recordingsDir.path.hasPrefix(home)
-            ? "~" + String(snapshot.recordingsDir.path.dropFirst(home.count))
-            : snapshot.recordingsDir.path
-        return snapshot.usingDefaultRecordingsDir ? "Default location: \(path)" : path
-    }
-
-    var modelStatusText: String {
-        let name = ModelLocator.displayName(for: snapshot.transcriptionModel)
-        let installed = ModelLocator.resolve(snapshot.transcriptionModel) != nil
-        return installed ? "Installed: \(name)" : "Missing: \(name)"
-    }
-
-    var alignerModelDisplayName: String {
-        let shortName = ModelLocator.shortRepoName(snapshot.alignerModelRepoId)
-        let withoutForcedAligner = shortName.replacingOccurrences(of: "ForcedAligner-", with: "")
-        return withoutForcedAligner.replacingOccurrences(of: "-", with: " ")
-    }
-
-    var alignerStatusText: String {
-        snapshot.alignerInstalled
-            ? "Installed: \(alignerModelDisplayName)"
-            : "Missing: \(alignerModelDisplayName)"
-    }
-
-    var vocabularyHintsSummaryText: String {
-        let phrases = snapshot.vocabularyHints
-        if phrases.isEmpty {
-            return "None loaded. Yuwp still has built-in hints when the app starts a take."
-        }
-        return phrases.joined(separator: ", ")
-    }
-
-    var vocabularyHintsStatusText: String {
-        let count = snapshot.vocabularyHints.count
-        if count == 0 {
-            return "Phrases sent with each dictation as ASR hints, not replacements."
-        }
-        return "\(count) phrases sent with each dictation. Built-in Yuwp/Oppi plus Oppi's dictionary. Editing in-app is next."
-    }
-
-    var downloadableModels: [DownloadableASRModel] {
-        DownloadableASRModel.supported
-    }
-
-    var modelDownloadStatusText: String? {
-        snapshot.transcriptionDownloadStatus
-    }
-
-    var alignerModelDownloadStatusText: String? {
-        snapshot.alignerDownloadStatus
-    }
-
-    var isModelDownloadInProgress: Bool {
-        snapshot.isModelDownloadInProgress
-    }
-
-    var selectedDownloadModelIsManagedInstalled: Bool {
-        guard !selectedDownloadModelRepoId.isEmpty else { return false }
-        return ModelLocator.managedDirectoryIfExists(forRepoId: selectedDownloadModelRepoId) != nil
-    }
-
-    var selectedDownloadModelIsCurrent: Bool {
-        snapshot.transcriptionModel == selectedDownloadModelRepoId
-    }
-
-    var downloadRowStatusText: String {
-        if let status = modelDownloadStatusText {
-            return status
-        }
-        if selectedDownloadModelIsCurrent && selectedDownloadModelIsManagedInstalled {
-            return "Installed in Application Support and active now."
-        }
-        if selectedDownloadModelIsManagedInstalled {
-            return "Already downloaded in Application Support. Click to switch to this model without downloading again."
-        }
-        return "Downloads the selected model into Application Support so Yuwp can manage it directly."
-    }
-
-    var downloadButtonTitle: String {
-        if modelDownloadStatusText != nil {
-            return "Downloading…"
-        }
-        if selectedDownloadModelIsCurrent && selectedDownloadModelIsManagedInstalled {
-            return "Current"
-        }
-        if selectedDownloadModelIsManagedInstalled {
-            return "Use Downloaded"
-        }
-        return "Download"
-    }
-
-    var canDownloadSelectedModel: Bool {
-        !selectedDownloadModelRepoId.isEmpty
-            && !snapshot.isModelDownloadInProgress
-            && !(selectedDownloadModelIsCurrent && selectedDownloadModelIsManagedInstalled)
-    }
-
-    var alignerDownloadRowStatusText: String {
-        if let status = alignerModelDownloadStatusText {
-            return status
-        }
-        if snapshot.alignerInstalled {
-            return "Installed locally and ready for timestamped transcription and subtitles."
-        }
-        return "Not bundled. Download to enable timestamped transcription and subtitles (SRT/VTT/verbose JSON)."
-    }
-
-    var alignerDownloadButtonTitle: String {
-        if alignerModelDownloadStatusText != nil {
-            return "Downloading…"
-        }
-        return snapshot.alignerInstalled ? "Installed" : "Download"
-    }
-
-    var canDownloadAligner: Bool {
-        !snapshot.alignerInstalled && !snapshot.isModelDownloadInProgress
-    }
-
-    var micPanelAnimationSummaryText: String {
-        snapshot.micPanelAnimation.selection.summary
     }
 
     var micPanelAnimationSelection: MicPanelAnimationSelection {
@@ -306,13 +165,198 @@ final class SettingsStore: ObservableObject {
         }
     }
 
-    func chimeSummaryText(for role: DictationChimeRole) -> String {
-        chimeConfig(for: role).selection.summary
+    /// The name of the imported sound, offered in the pop-up once one exists.
+    func customChimeDisplayName(for role: DictationChimeRole) -> String? {
+        chimeConfig(for: role).customAsset?.displayName
     }
 
-    func customChimeDisplayName(for role: DictationChimeRole) -> String {
-        chimeConfig(for: role).customAsset?.displayName ?? "No file selected"
+    // MARK: - Transcription
+
+    var installedModelChoices: [TranscriptionModelChoice] {
+        var choices = DownloadableASRModel.supported
+            .filter { snapshot.installedModelRepoIds.contains($0.repoId) }
+            .map { TranscriptionModelChoice(spec: $0.repoId, title: $0.label) }
+        let current = snapshot.transcriptionModel
+        if !DownloadableASRModel.supported.contains(where: { $0.repoId == current }) {
+            let name = ModelLocator.displayName(for: current)
+            choices.append(TranscriptionModelChoice(
+                spec: current,
+                title: snapshot.transcriptionModelInstalled ? name : "\(name) (missing)"
+            ))
+        }
+        return choices
     }
+
+    var downloadableModelChoices: [TranscriptionModelChoice] {
+        DownloadableASRModel.supported
+            .filter { !snapshot.installedModelRepoIds.contains($0.repoId) }
+            .map { TranscriptionModelChoice(spec: $0.repoId, title: "\($0.label)…") }
+    }
+
+    var modelStatusText: String {
+        if let status = snapshot.transcriptionDownloadStatus {
+            return status
+        }
+        if !snapshot.transcriptionModelInstalled {
+            return "\(ModelLocator.displayName(for: snapshot.transcriptionModel)) is not on this Mac. Choose a model to download it."
+        }
+        return "Choosing a model that isn't on this Mac downloads it first."
+    }
+
+    /// Installed models switch at once, others download first, and "Other…" asks for a folder or repo id.
+    /// Returns true when the caller should ask for a custom model.
+    @discardableResult
+    func selectModel(_ spec: String) -> Bool {
+        if spec == Self.otherChoiceTag {
+            transcriptionModelDraft = snapshot.transcriptionModel
+            return true
+        }
+        guard spec != snapshot.transcriptionModel || !snapshot.transcriptionModelInstalled else { return false }
+        if snapshot.installedModelRepoIds.contains(spec) || !DownloadableASRModel.supported.contains(where: { $0.repoId == spec }) {
+            onApplyModelSpec?(spec)
+        } else {
+            downloadModel(repoId: spec)
+        }
+        return false
+    }
+
+    var languageChoice: DictationLanguageChoice {
+        switch snapshot.dictationLanguageMode {
+        case .mixed: .automatic
+        case .followInputSource: .followInputSource
+        case .fixed: .fixed(snapshot.fixedDictationLanguage)
+        }
+    }
+
+    var languageDescriptionText: String {
+        switch snapshot.dictationLanguageMode {
+        case .mixed, .followInputSource:
+            snapshot.dictationLanguageMode.summary
+        case .fixed:
+            "Every dictation is recognized as \(snapshot.fixedDictationLanguage)."
+        }
+    }
+
+    var supportedDictationLanguages: [String] {
+        snapshot.supportedDictationLanguages
+    }
+
+    func setLanguageChoice(_ choice: DictationLanguageChoice) {
+        switch choice {
+        case .automatic:
+            setDictationLanguageMode(.mixed)
+        case .followInputSource:
+            setDictationLanguageMode(.followInputSource)
+        case .fixed(let language):
+            setFixedDictationLanguage(language)
+            setDictationLanguageMode(.fixed)
+        }
+    }
+
+    var vocabularyHintsStatusText: String {
+        "\(snapshot.vocabularyHints.count) phrases sent with every dictation as recognition hints, not replacements: Yuwp's built-in terms plus the global list in Oppi's dictation dictionary. Edit that list in Oppi."
+    }
+
+    /// Inline transcription-server status after a setting restarts it; nil when there is nothing to say.
+    var serverActivityText: (text: String, isError: Bool, inProgress: Bool)? {
+        switch snapshot.providerState {
+        case .starting:
+            return ("Restarting the transcription server…", false, true)
+        case .error(let message):
+            return ("Transcription server: \(message)", true, false)
+        case .ready where observedServerRestart:
+            return ("Transcription server ready.", false, false)
+        default:
+            return nil
+        }
+    }
+
+    // MARK: - Advanced
+
+    var serverModeDescriptionText: String {
+        switch snapshot.serverMode {
+        case .off:
+            return "The transcription server is off, so dictation doesn't work."
+        case .localhost:
+            return "Only apps on this Mac can connect."
+        case .allInterfaces:
+            return "Devices on your local network can send audio to this Mac. The API has no authentication or encryption; use this only on networks you trust."
+        }
+    }
+
+    var serverPortValidationMessage: String? {
+        let trimmed = serverPortDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let value = Int(trimmed), (1...65_535).contains(value) else {
+            return "Enter a port from 1 to 65535."
+        }
+        return nil
+    }
+
+    var canApplyServerPortDraft: Bool {
+        serverPortValidationMessage == nil
+            && Int(serverPortDraft.trimmingCharacters(in: .whitespacesAndNewlines)) != Int(snapshot.serverPort)
+    }
+
+    var asrTransportDescriptionText: String {
+        if snapshot.serverMode == .allInterfaces {
+            return "Local network mode always uses HTTP."
+        }
+        return "HTTP serves the API on 127.0.0.1:\(snapshot.serverPort) that Live Voice, realtime clients, other apps and word timestamps use. Standard I/O talks to the server through pipes and opens no port."
+    }
+
+    var alignerDescriptionText: String {
+        if let status = snapshot.alignerDownloadStatus {
+            return status
+        }
+        let purpose = "Adds word timing to transcripts and subtitles (SRT, VTT, verbose JSON)."
+        if snapshot.asrTransport == .stdio, snapshot.serverMode != .allInterfaces {
+            return purpose + " Used only over HTTP; Standard I/O is selected."
+        }
+        return purpose
+    }
+
+    var alignerDownloadButtonTitle: String {
+        if snapshot.alignerDownloadStatus != nil {
+            return "Downloading…"
+        }
+        return snapshot.alignerInstalled ? "Installed" : "Download"
+    }
+
+    var canDownloadAligner: Bool {
+        !snapshot.alignerInstalled && !snapshot.isModelDownloadInProgress
+    }
+
+    var recordingsPathText: String {
+        let home = NSHomeDirectory()
+        let path = snapshot.recordingsDir.path.hasPrefix(home)
+            ? "~" + String(snapshot.recordingsDir.path.dropFirst(home.count))
+            : snapshot.recordingsDir.path
+        return snapshot.usingDefaultRecordingsDir ? "\(path) (default)" : path
+    }
+
+    var dictationServerStatusText: String {
+        switch snapshot.providerState {
+        case .disabled: "Off"
+        case .stopped: "Not running"
+        case .starting: "Starting…"
+        case .ready:
+            switch ServerRuntimePolicy.effectiveTransport(serverMode: snapshot.serverMode, requestedTransport: snapshot.asrTransport) {
+            case .http: "Ready on \(snapshot.serverMode.bindHost ?? snapshot.serverMode.clientHost):\(snapshot.serverPort)"
+            case .stdio: "Ready over Standard I/O"
+            }
+        case .error(let message): message
+        }
+    }
+
+    func refreshLocalServers() async {
+        async let speech = LocalServerProbe.reachability(port: Self.speechServerPort)
+        async let drama = LocalServerProbe.reachability(port: Self.dramaServerPort)
+        let (speechState, dramaState) = await (speech, drama)
+        speechServer = speechState
+        dramaServer = dramaState
+    }
+
+    // MARK: - Actions
 
     func setDictationBinding(_ binding: KeyBinding) {
         snapshot.dictationBinding = binding
@@ -360,18 +404,11 @@ final class SettingsStore: ObservableObject {
     }
 
     func applyServerPortDraft() {
-        let trimmed = serverPortDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let value = Int(trimmed), (1...65_535).contains(value), let port = UInt16(exactly: value) else {
-            alert = .invalidServerPort
-            return
-        }
-        alert = nil
+        guard canApplyServerPortDraft,
+              let port = UInt16(serverPortDraft.trimmingCharacters(in: .whitespacesAndNewlines))
+        else { return }
         onServerPortChange?(port)
         serverPortDraft = "\(port)"
-    }
-
-    func dismissAlert() {
-        alert = nil
     }
 
     func setSaveRecordings(_ enabled: Bool) {
@@ -382,6 +419,10 @@ final class SettingsStore: ObservableObject {
     func setDiagnosticLoggingEnabled(_ enabled: Bool) {
         snapshot.diagnosticLoggingEnabled = enabled
         onDiagnosticLoggingChange?(enabled)
+    }
+
+    func showLogs() {
+        onShowLogs?()
     }
 
     func chooseRecordingsDirectory() {
@@ -414,10 +455,6 @@ final class SettingsStore: ObservableObject {
         onDownloadModel?(repoId)
     }
 
-    func downloadSelectedModel() {
-        downloadModel(repoId: selectedDownloadModelRepoId)
-    }
-
     func setMicPanelAnimationSelection(_ selection: MicPanelAnimationSelection) {
         var config = snapshot.micPanelAnimation
         config.selection = selection
@@ -438,6 +475,19 @@ final class SettingsStore: ObservableObject {
         onMicPanelAnimationChange?(config)
     }
 
+    /// Built-in sounds apply at once; "Other…" (or Custom with no file yet) asks for a file.
+    func selectChime(_ tag: String, for role: DictationChimeRole) {
+        guard tag != Self.otherChoiceTag, let selection = DictationChimeSelection(rawValue: tag) else {
+            onChooseCustomChime?(role)
+            return
+        }
+        if selection == .custom, chimeConfig(for: role).customAsset == nil {
+            onChooseCustomChime?(role)
+            return
+        }
+        setChimeSelection(selection, for: role)
+    }
+
     func setChimeSelection(_ selection: DictationChimeSelection, for role: DictationChimeRole) {
         var config = chimeConfig(for: role)
         config.selection = selection
@@ -451,11 +501,27 @@ final class SettingsStore: ObservableObject {
         }
     }
 
-    func chooseCustomChime(for role: DictationChimeRole) {
-        onChooseCustomChime?(role)
-    }
-
     func previewChime(_ role: DictationChimeRole) {
         onPreviewChime?(role, chimeConfig(for: role))
+    }
+}
+
+/// A short `GET /v1/info` against a loopback port; anything that answers HTTP counts as running.
+enum LocalServerProbe {
+    private static let session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 1
+        configuration.timeoutIntervalForResource = 1
+        return URLSession(configuration: configuration)
+    }()
+
+    static func reachability(port: UInt16) async -> LocalServerReachability {
+        guard let url = URL(string: "http://127.0.0.1:\(port)/v1/info") else { return .notRunning }
+        do {
+            let (_, response) = try await session.data(from: url)
+            return response is HTTPURLResponse ? .running : .notRunning
+        } catch {
+            return .notRunning
+        }
     }
 }

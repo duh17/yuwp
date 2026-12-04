@@ -32,13 +32,19 @@ leaves the installed app untouched. `YUWP_INSTALL_DIR` installs somewhere other 
 1. Open Yuwp from the menu bar.
 2. Click **Grant Accessibility Permission** and allow Yuwp in Privacy & Security.
 3. Press the hotkey once to trigger the macOS **Microphone** permission prompt.
-4. In **Settings… → Transcription**, download or select a model.
+4. In **Settings… → Transcription**, pick a model from the Model pop-up; one that isn't on the Mac downloads first.
 
 ## Usage
 
 The default shortcut is **Ctrl+`**. Press it to start dictation; press it again to stop.
 
-Use Settings to change the shortcut, model, server mode, recording, mic panel, and chimes.
+Settings has three panes:
+
+- **General:** shortcut, microphone, start and stop sounds, mic panel animation.
+- **Transcription:** model, final accuracy pass, language, vocabulary hints, experimental direct insertion.
+- **Advanced:** server availability, port and transport, word timestamps, saved recordings, diagnostic logging and **Show Logs**, and a read-only status of the local servers (dictation, speech on :7937, Drama 3 on :7938).
+
+The :7936 HTTP API (Live Voice, realtime, other apps, word timestamps) needs **Transport: HTTP** in Advanced; Standard I/O opens no port.
 
 ## CLI / Server
 
@@ -364,7 +370,7 @@ More scenarios: [`benchmarks/`](benchmarks/README.md).
 
 ## Privacy
 
-Audio is processed on the Mac. Recording is off unless you enable **Save Recordings**. Diagnostic logs are off unless you turn them on in Settings.
+Audio is processed on the Mac. Recording is off unless you enable **Save recordings**. Detailed diagnostic logging is off unless you turn it on in **Settings… → Advanced**; **Show Logs** there reveals `~/Library/Logs/yuwp-asr.log`.
 
 ## Acknowledgments
 

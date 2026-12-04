@@ -1,152 +1,32 @@
 import ASRIPC
 import SwiftUI
 
-private enum SettingsSidebarSection: String, CaseIterable, Identifiable {
-    case dictation
-    case transcription
-    case recordings
-    case network
+private let settingsPaneWidth: CGFloat = 540
 
-    var id: String { rawValue }
+/// A pane's grouped form, sized to its content so the window fits each pane.
+private struct SettingsForm<Content: View>: View {
+    @ViewBuilder let content: Content
 
-    var title: String {
-        switch self {
-        case .dictation: "Dictation"
-        case .transcription: "Model"
-        case .recordings: "Recordings"
-        case .network: "Network"
+    var body: some View {
+        Form {
+            content
         }
-    }
-
-    var systemImage: String {
-        switch self {
-        case .dictation: "mic"
-        case .transcription: "waveform.and.magnifyingglass"
-        case .recordings: "record.circle"
-        case .network: "network"
-        }
+        .formStyle(.grouped)
+        .scrollDisabled(true)
+        .frame(width: settingsPaneWidth)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
-struct SettingsView: View {
-    private static func initialSelection() -> SettingsSidebarSection {
-        let raw = ProcessInfo.processInfo.environment["YUWP_SETTINGS_INITIAL_SECTION"]?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-        return raw.flatMap(SettingsSidebarSection.init(rawValue:)) ?? .dictation
-    }
+// MARK: - General
 
+struct GeneralSettingsPane: View {
     @ObservedObject var store: SettingsStore
-    @State private var selection: SettingsSidebarSection = Self.initialSelection()
 
     var body: some View {
-        HStack(spacing: 0) {
-            sidebar
-            Divider()
-            detail
-        }
-        .frame(minWidth: 920, minHeight: 620)
-        .background(Color(nsColor: .windowBackgroundColor))
-        .alert(item: $store.alert) { alert in
-            switch alert {
-            case .invalidServerPort:
-                return Alert(
-                    title: Text("Invalid Port"),
-                    message: Text("Enter a port between 1 and 65535."),
-                    dismissButton: .default(Text("OK"))
-                )
-            }
-        }
-    }
-
-    private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Settings")
-                .font(.title3.weight(.semibold))
-                .padding(.horizontal, 16)
-                .padding(.top, 16)
-
-            VStack(spacing: 6) {
-                ForEach(SettingsSidebarSection.allCases) { item in
-                    Button {
-                        selection = item
-                    } label: {
-                        Label(item.title, systemImage: item.systemImage)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 10)
-                    }
-                    .buttonStyle(.plain)
-                    .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(selection == item ? Color.accentColor : Color.clear)
-                    )
-                    .foregroundStyle(selection == item ? Color.white : Color.primary)
-                }
-            }
-            .padding(.horizontal, 12)
-
-            Spacer()
-        }
-        .frame(width: 220, alignment: .topLeading)
-        .background(Color(nsColor: .underPageBackgroundColor))
-    }
-
-    private var detail: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                pageHeader(title: selection.title, subtitle: pageSubtitle(for: selection))
-
-                switch selection {
-                case .dictation:
-                    dictationContent
-                case .transcription:
-                    transcriptionContent
-                case .recordings:
-                    recordingsContent
-                case .network:
-                    networkContent
-                }
-            }
-            .padding(24)
-            .frame(maxWidth: 820, alignment: .leading)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(Color(nsColor: .windowBackgroundColor))
-    }
-
-    private func pageHeader(title: String, subtitle: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title)
-                .font(.system(size: 28, weight: .semibold))
-            Text(subtitle)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private func pageSubtitle(for section: SettingsSidebarSection) -> String {
-        switch section {
-        case .dictation:
-            "Choose how Yuwp starts dictation and which shortcut triggers it."
-        case .transcription:
-            "Choose the transcription model, manage downloads, and install the optional word-level alignment model for subtitles and timestamped transcription."
-        case .recordings:
-            "Keep source audio if you want a paper trail for debugging, QA, or re-transcription later."
-        case .network:
-            "Choose whether Yuwp exposes its local transcription server only to this Mac or to other devices on your local network. Local network mode is unauthenticated and unencrypted."
-        }
-    }
-
-    private var dictationContent: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            SettingsGroup {
-                SettingsControlRow(
-                    title: "Shortcut",
-                    subtitle: "Global hotkey used to start and stop dictation. Record a modifier twice to use it as a double-tap shortcut.",
-                    topAligned: true
-                ) {
+        SettingsForm {
+            Section {
+                LabeledContent("Shortcut") {
                     ShortcutRecorderRepresentable(
                         binding: Binding(
                             get: { store.snapshot.dictationBinding },
@@ -155,623 +35,401 @@ struct SettingsView: View {
                         defaultBinding: .ctrlBacktick,
                         onRecordingChange: { store.setDictationBindingRecording($0) }
                     )
-                    .frame(minWidth: 360, idealWidth: 520, maxWidth: 620, minHeight: 30, alignment: .trailing)
-                    .accessibilityLabel("Shortcut")
+                    .frame(width: 330, height: 24)
                 }
+                .help("Press to start and stop dictation. Record a modifier twice to make it a double-tap shortcut.")
 
-                SettingsDivider()
-
-                SettingsControlRow(
-                    title: "Microphone",
-                    subtitle: store.audioInputDescriptionText,
-                    topAligned: true
-                ) {
-                    Picker("Microphone", selection: Binding(
-                        get: { store.snapshot.audioInputSelection.persistenceString },
-                        set: { store.setAudioInputSelection(AudioInputSelection(persistenceString: $0)) }
-                    )) {
-                        ForEach(store.audioInputSelections, id: \.persistenceString) { selection in
-                            Text(audioInputTitle(for: selection)).tag(selection.persistenceString)
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(width: 360, alignment: .trailing)
-                }
-
-                SettingsDivider()
-
-                SettingsControlRow(
-                    title: "Mic Panel",
-                    subtitle: store.micPanelAnimationSummaryText,
-                    topAligned: true
-                ) {
-                    Picker("Mic panel animation", selection: Binding(
-                        get: { store.micPanelAnimationSelection.rawValue },
-                        set: { rawValue in
-                            if let selection = MicPanelAnimationSelection(rawValue: rawValue) {
-                                store.setMicPanelAnimationSelection(selection)
-                            }
-                        }
-                    )) {
-                        ForEach(MicPanelAnimationSelection.allCases, id: \.rawValue) { selection in
-                            Text(selection.title).tag(selection.rawValue)
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(width: 220, alignment: .trailing)
-                }
-
-                SettingsDivider()
-
-                chimeRow(for: .start)
-
-                SettingsDivider()
-
-                chimeRow(for: .stop)
-
-                SettingsDivider()
-
-                SettingsControlRow(
-                    title: "Direct text-field insertion (Experimental)",
-                    subtitle: "When off (recommended), Yuwp shows the growing preview bubble and pastes on commit instead of typing directly into AX-editable fields."
-                ) {
-                    Toggle("Direct text-field insertion", isOn: Binding(
-                        get: { store.snapshot.experimentalDirectTextFieldInsertionEnabled },
-                        set: { store.setExperimentalDirectTextFieldInsertionEnabled($0) }
-                    ))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                }
-
-                SettingsDivider()
-
-                SettingsControlRow(
-                    title: "Direct terminal insertion (Experimental)",
-                    subtitle: "When off (recommended), Yuwp avoids CGEvent keypress injection in terminals and uses preview bubble + paste on commit."
-                ) {
-                    Toggle("Direct terminal insertion", isOn: Binding(
-                        get: { store.snapshot.experimentalDirectTerminalInsertionEnabled },
-                        set: { store.setExperimentalDirectTerminalInsertionEnabled($0) }
-                    ))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                }
-            }
-
-            micPanelCustomAnimationCard
-        }
-    }
-
-    private var transcriptionContent: some View {
-        SettingsGroup {
-            SettingsBlockRow(
-                title: "Model",
-                subtitle: store.modelStatusText
-            ) {
-                HStack(spacing: 8) {
-                    TextField(
-                        "mlx-community/Qwen3-ASR-0.6B-4bit or /path/to/model",
-                        text: $store.transcriptionModelDraft
-                    )
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(.body, design: .monospaced))
-                    .frame(width: 320)
-                    .accessibilityLabel("Transcription model")
-
-                    Button("Choose…") {
-                        store.chooseModelDirectory()
-                    }
-                    .fixedSize(horizontal: true, vertical: false)
-
-                    Button("Use") {
-                        store.applyTranscriptionModelDraft()
-                    }
-                    .fixedSize(horizontal: true, vertical: false)
-                }
-            }
-
-            SettingsDivider()
-
-            SettingsControlRow(
-                title: "Final Accuracy Pass",
-                subtitle: "Retranscribe settled segments to improve final accuracy. Adds a little commit latency."
-            ) {
-                Toggle("Final Accuracy Pass", isOn: Binding(
-                    get: { store.snapshot.batchCommitEnabled },
-                    set: { store.setBatchCommitEnabled($0) }
-                ))
-                .labelsHidden()
-                .toggleStyle(.switch)
-            }
-
-            SettingsDivider()
-
-            SettingsControlRow(
-                title: "Language Mode",
-                subtitle: store.dictationLanguageModeSummaryText,
-                topAligned: true
-            ) {
-                Picker("Language mode", selection: Binding(
-                    get: { store.snapshot.dictationLanguageMode.rawValue },
-                    set: { rawValue in
-                        if let mode = DictationLanguageMode(rawValue: rawValue) {
-                            store.setDictationLanguageMode(mode)
-                        }
-                    }
+                Picker(selection: Binding(
+                    get: { store.snapshot.audioInputSelection.persistenceString },
+                    set: { store.setAudioInputSelection(AudioInputSelection(persistenceString: $0)) }
                 )) {
-                    ForEach(store.dictationLanguageModes, id: \.rawValue) { mode in
-                        Text(mode.title).tag(mode.rawValue)
+                    ForEach(store.audioInputSelections, id: \.persistenceString) { selection in
+                        Text(audioInputTitle(for: selection)).tag(selection.persistenceString)
                     }
+                } label: {
+                    titled("Microphone", store.audioInputDescriptionText)
+                }
+            }
+
+            Section {
+                chimePicker(for: .start)
+                chimePicker(for: .stop)
+            }
+
+            Section {
+                Picker(selection: Binding(
+                    get: { store.micPanelAnimationSelection },
+                    set: { store.setMicPanelAnimationSelection($0) }
+                )) {
+                    ForEach(MicPanelAnimationSelection.allCases, id: \.self) { selection in
+                        Text(selection.title).tag(selection)
+                    }
+                } label: {
+                    titled("Mic panel animation", store.micPanelAnimationSelection.summary)
+                }
+                if store.micPanelAnimationSelection == .custom {
+                    customAnimationSlider("Attack", \.smoothingAttack, 0.05...1.0)
+                    customAnimationSlider("Decay", \.smoothingDecay, 0.02...1.0)
+                    customAnimationSlider("Motion", \.idleBarAmplitude, 0.0...6.0)
+                    customAnimationSlider("Energy", \.levelBarScale, 0.2...1.8)
+                    customAnimationSlider("Glow", \.glowAlphaScale, 0.0...0.8)
+                }
+            }
+        }
+    }
+
+    private func chimePicker(for role: DictationChimeRole) -> some View {
+        LabeledContent(role.title) {
+            HStack {
+                Picker(role.title, selection: Binding(
+                    get: { store.chimeConfig(for: role).selection.rawValue },
+                    set: { store.selectChime($0, for: role) }
+                )) {
+                    ForEach(DictationChimeSelection.allCases.filter { $0 != .custom }, id: \.self) { selection in
+                        Text(selection.title).tag(selection.rawValue)
+                    }
+                    if let name = store.customChimeDisplayName(for: role) {
+                        Divider()
+                        Text(name).tag(DictationChimeSelection.custom.rawValue)
+                    }
+                    Divider()
+                    Text("Other…").tag(SettingsStore.otherChoiceTag)
                 }
                 .labelsHidden()
-                .frame(width: 260, alignment: .trailing)
-            }
+                .fixedSize()
 
-            if store.snapshot.dictationLanguageMode == .fixed {
-                SettingsDivider()
-
-                SettingsControlRow(
-                    title: "Fixed Language",
-                    subtitle: store.fixedDictationLanguageDescriptionText,
-                    topAligned: true
-                ) {
-                    Picker("Fixed language hint", selection: Binding(
-                        get: { store.snapshot.fixedDictationLanguage },
-                        set: { store.setFixedDictationLanguage($0) }
-                    )) {
-                        ForEach(store.supportedDictationLanguages, id: \.self) { language in
-                            Text(language).tag(language)
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(width: 220, alignment: .trailing)
-                }
-            }
-
-            SettingsDivider()
-
-            SettingsBlockRow(
-                title: "Vocabulary Hints",
-                subtitle: store.vocabularyHintsStatusText
-            ) {
-                Text(store.vocabularyHintsSummaryText)
-                    .font(.system(.caption, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: 420, alignment: .trailing)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            SettingsDivider()
-
-            SettingsBlockRow(
-                title: "Download",
-                subtitle: store.downloadRowStatusText
-            ) {
-                HStack(spacing: 8) {
-                    Picker("Download model", selection: $store.selectedDownloadModelRepoId) {
-                        ForEach(store.downloadableModels, id: \.repoId) { model in
-                            Text(model.label).tag(model.repoId)
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(width: 260, alignment: .trailing)
-                    .disabled(store.isModelDownloadInProgress)
-
-                    Button(store.downloadButtonTitle) {
-                        store.downloadSelectedModel()
-                    }
-                    .fixedSize(horizontal: true, vertical: false)
-                    .layoutPriority(1)
-                    .disabled(!store.canDownloadSelectedModel)
-                }
-            }
-
-            SettingsDivider()
-
-            SettingsBlockRow(
-                title: "Word-level Alignment",
-                subtitle: store.alignerDownloadRowStatusText
-            ) {
-                HStack(spacing: 8) {
-                    Text(store.alignerModelDisplayName)
-                        .font(.system(.body, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .frame(width: 260, alignment: .trailing)
-
-                    Button(store.alignerDownloadButtonTitle) {
-                        store.downloadModel(repoId: store.snapshot.alignerModelRepoId)
-                    }
-                    .fixedSize(horizontal: true, vertical: false)
-                    .layoutPriority(1)
-                    .disabled(!store.canDownloadAligner)
-                }
+                Button("Preview") { store.previewChime(role) }
+                    .disabled(store.chimeConfig(for: role).selection == .none)
             }
         }
     }
 
-    private var recordingsContent: some View {
-        SettingsGroup {
-            SettingsControlRow(
-                title: "Save Recordings",
-                subtitle: "Save microphone audio to disk after each dictation session."
-            ) {
-                Toggle("Save Recordings", isOn: Binding(
-                    get: { store.snapshot.saveRecordings },
-                    set: { store.setSaveRecordings($0) }
-                ))
-                .labelsHidden()
-                .toggleStyle(.switch)
-            }
-
-            SettingsDivider()
-
-            SettingsControlRow(
-                title: "Diagnostic Logging",
-                subtitle: "Write troubleshooting logs to stderr. Off by default."
-            ) {
-                Toggle("Diagnostic Logging", isOn: Binding(
-                    get: { store.snapshot.diagnosticLoggingEnabled },
-                    set: { store.setDiagnosticLoggingEnabled($0) }
-                ))
-                .labelsHidden()
-                .toggleStyle(.switch)
-            }
-
-            SettingsDivider()
-
-            SettingsBlockRow(
-                title: "Recording Location",
-                subtitle: store.recordingsPathText,
-                muted: !store.snapshot.saveRecordings
-            ) {
-                HStack(spacing: 8) {
-                    Button("Choose…") { store.chooseRecordingsDirectory() }
-                        .fixedSize(horizontal: true, vertical: false)
-                    Button("Reset Default") { store.resetRecordingsDirectory() }
-                        .fixedSize(horizontal: true, vertical: false)
-                    Button("Reveal in Finder") { store.revealRecordingsDirectory() }
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-                .disabled(!store.snapshot.saveRecordings)
-            }
-            .opacity(store.snapshot.saveRecordings ? 1.0 : 0.55)
-        }
-    }
-
-    private var networkContent: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            SettingsGroup {
-                SettingsControlRow(
-                    title: "Availability",
-                    subtitle: store.serverModeDescriptionText,
-                    topAligned: true
-                ) {
-                    Picker("Server availability", selection: Binding(
-                        get: { store.snapshot.serverMode.rawValue },
-                        set: { rawValue in
-                            if let mode = ServerMode(rawValue: rawValue) {
-                                store.setServerMode(mode)
-                            }
-                        }
-                    )) {
-                        ForEach(ServerMode.allCases, id: \.rawValue) { mode in
-                            Text(mode.description).tag(mode.rawValue)
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(width: 220, alignment: .trailing)
-                }
-
-                SettingsDivider()
-
-                SettingsControlRow(
-                    title: "App Transport",
-                    subtitle: store.asrTransportDescriptionText,
-                    topAligned: true
-                ) {
-                    Picker("App transport", selection: Binding(
-                        get: { store.snapshot.asrTransport.rawValue },
-                        set: { rawValue in
-                            if let transport = ASRIPCTransport(rawValue: rawValue) {
-                                store.setASRTransport(transport)
-                            }
-                        }
-                    )) {
-                        ForEach(ASRIPCTransport.allCases, id: \.rawValue) { transport in
-                            Text(transport.settingsTitle).tag(transport.rawValue)
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(width: 220, alignment: .trailing)
-                    .disabled(store.snapshot.serverMode == .allInterfaces)
-                    .opacity(store.snapshot.serverMode == .allInterfaces ? 0.55 : 1.0)
-                }
-
-                SettingsDivider()
-
-                SettingsBlockRow(
-                    title: "Port",
-                    subtitle: store.serverPortDescriptionText,
-                    muted: store.snapshot.serverMode == .off
-                ) {
-                    HStack(spacing: 8) {
-                        TextField("\(ASRIPCDefaults.defaultHTTPPort)", text: $store.serverPortDraft)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(width: 110)
-                            .accessibilityLabel("Server port")
-
-                        Button("Apply") {
-                            store.applyServerPortDraft()
-                        }
-                        .fixedSize(horizontal: true, vertical: false)
-
-                        Text("1–65535")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                    .disabled(store.snapshot.serverMode == .off)
-                    .opacity(store.snapshot.serverMode == .off ? 0.55 : 1.0)
-                }
-            }
-
-            if store.snapshot.serverMode == .allInterfaces {
-                InsetSettingsCard(
-                    title: "Security warning",
-                    subtitle: "Local network mode exposes Yuwp’s HTTP API to other devices on your network. The API is unauthenticated and unencrypted. Only enable this on trusted networks."
-                ) {
-                    EmptyView()
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var micPanelCustomAnimationCard: some View {
-        if store.micPanelAnimationSelection == .custom {
-            InsetSettingsCard(
-                title: "Custom animation tuning",
-                subtitle: "These controls adjust how quickly the panel responds, how much the bars drift at idle, and how strongly the border glow reacts to your voice."
-            ) {
-                VStack(spacing: 12) {
-                    SettingsSliderRow(
-                        label: "Attack",
-                        value: Binding(
-                            get: { store.micPanelAnimationCustom.smoothingAttack },
-                            set: { value in store.updateMicPanelAnimationCustom { $0.smoothingAttack = value } }
-                        ),
-                        range: 0.05...1.0,
-                        format: "%.2f"
-                    )
-                    SettingsSliderRow(
-                        label: "Decay",
-                        value: Binding(
-                            get: { store.micPanelAnimationCustom.smoothingDecay },
-                            set: { value in store.updateMicPanelAnimationCustom { $0.smoothingDecay = value } }
-                        ),
-                        range: 0.02...1.0,
-                        format: "%.2f"
-                    )
-                    SettingsSliderRow(
-                        label: "Motion",
-                        value: Binding(
-                            get: { store.micPanelAnimationCustom.idleBarAmplitude },
-                            set: { value in store.updateMicPanelAnimationCustom { $0.idleBarAmplitude = value } }
-                        ),
-                        range: 0.0...6.0,
-                        format: "%.1f"
-                    )
-                    SettingsSliderRow(
-                        label: "Energy",
-                        value: Binding(
-                            get: { store.micPanelAnimationCustom.levelBarScale },
-                            set: { value in store.updateMicPanelAnimationCustom { $0.levelBarScale = value } }
-                        ),
-                        range: 0.2...1.8,
-                        format: "%.2f"
-                    )
-                    SettingsSliderRow(
-                        label: "Glow",
-                        value: Binding(
-                            get: { store.micPanelAnimationCustom.glowAlphaScale },
-                            set: { value in store.updateMicPanelAnimationCustom { $0.glowAlphaScale = value } }
-                        ),
-                        range: 0.0...0.8,
-                        format: "%.2f"
-                    )
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func chimeRow(for role: DictationChimeRole) -> some View {
-        SettingsBlockRow(
-            title: role.title,
-            subtitle: store.chimeSummaryText(for: role)
+    private func customAnimationSlider(
+        _ title: String,
+        _ keyPath: WritableKeyPath<MicPanelAnimationCustom, Double>,
+        _ range: ClosedRange<Double>
+    ) -> some View {
+        Slider(
+            value: Binding(
+                get: { store.micPanelAnimationCustom[keyPath: keyPath] },
+                set: { value in store.updateMicPanelAnimationCustom { $0[keyPath: keyPath] = value } }
+            ),
+            in: range
         ) {
-            VStack(alignment: .trailing, spacing: 8) {
-                HStack(spacing: 8) {
-                    Picker("\(role.title) sound", selection: Binding(
-                        get: { store.chimeConfig(for: role).selection.rawValue },
-                        set: { rawValue in
-                            if let selection = DictationChimeSelection(rawValue: rawValue) {
-                                store.setChimeSelection(selection, for: role)
-                            }
-                        }
-                    )) {
-                        ForEach(DictationChimeSelection.allCases, id: \.rawValue) { selection in
-                            Text(selection.title).tag(selection.rawValue)
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(width: 220, alignment: .trailing)
-
-                    Button("Preview") {
-                        store.previewChime(role)
-                    }
-                    .fixedSize(horizontal: true, vertical: false)
-                }
-
-                if store.chimeConfig(for: role).selection == .custom {
-                    HStack(spacing: 8) {
-                        Text(store.customChimeDisplayName(for: role))
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                        Button("Choose…") {
-                            store.chooseCustomChime(for: role)
-                        }
-                        .fixedSize(horizontal: true, vertical: false)
-                    }
-                }
-            }
+            Text(title)
         }
     }
 
     private func audioInputTitle(for selection: AudioInputSelection) -> String {
         switch selection {
         case .systemDefault:
-            if let defaultDevice = store.snapshot.availableAudioInputs.first(where: \.isDefault) {
-                return "System Default — \(defaultDevice.name)"
-            }
             return "System Default"
         case .device(let uid):
-            if let device = store.snapshot.availableAudioInputs.first(where: { $0.uid == uid }) {
-                return device.menuTitle
-            }
-            return "Unavailable device"
+            return store.snapshot.availableAudioInputs.first(where: { $0.uid == uid })?.menuTitle ?? "Unavailable device"
         }
     }
 }
 
-private struct InsetSettingsCard<Content: View>: View {
-    let title: String
-    let subtitle: String
-    @ViewBuilder let content: Content
+// MARK: - Transcription
+
+struct TranscriptionSettingsPane: View {
+    @ObservedObject var store: SettingsStore
+    @State private var isChoosingOtherModel = false
+
+    var body: some View {
+        SettingsForm {
+            Section {
+                Picker(selection: Binding(
+                    get: { store.snapshot.transcriptionModel },
+                    set: { spec in
+                        if store.selectModel(spec) { isChoosingOtherModel = true }
+                    }
+                )) {
+                    Section("On this Mac") {
+                        ForEach(store.installedModelChoices) { choice in
+                            Text(choice.title).tag(choice.spec)
+                        }
+                    }
+                    if !store.downloadableModelChoices.isEmpty {
+                        Section("Download") {
+                            ForEach(store.downloadableModelChoices) { choice in
+                                Text(choice.title).tag(choice.spec)
+                            }
+                        }
+                    }
+                    Divider()
+                    Text("Other…").tag(SettingsStore.otherChoiceTag)
+                } label: {
+                    titled("Model", store.snapshot.transcriptionDownloadStatus == nil ? store.modelStatusText : "")
+                }
+                .disabled(store.snapshot.isModelDownloadInProgress)
+
+                if store.snapshot.transcriptionDownloadStatus != nil {
+                    HStack {
+                        ProgressView().controlSize(.small)
+                        footnote(store.modelStatusText)
+                    }
+                }
+
+                Toggle(isOn: Binding(
+                    get: { store.snapshot.batchCommitEnabled },
+                    set: { store.setBatchCommitEnabled($0) }
+                )) {
+                    Text("Final accuracy pass")
+                    Text("Transcribes each finished segment again for better accuracy. Adds a little delay before text commits.")
+                }
+
+                ServerActivityRow(store: store)
+            }
+
+            Section {
+                Picker(selection: Binding(
+                    get: { store.languageChoice },
+                    set: { store.setLanguageChoice($0) }
+                )) {
+                    Text(DictationLanguageMode.mixed.title).tag(DictationLanguageChoice.automatic)
+                    Text(DictationLanguageMode.followInputSource.title).tag(DictationLanguageChoice.followInputSource)
+                    Divider()
+                    ForEach(store.supportedDictationLanguages, id: \.self) { language in
+                        Text(language).tag(DictationLanguageChoice.fixed(language))
+                    }
+                } label: {
+                    titled("Language", store.languageDescriptionText)
+                }
+            }
+
+            Section {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Vocabulary")
+                    Text(store.snapshot.vocabularyHints.joined(separator: ", "))
+                        .font(.callout)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                    footnote(store.vocabularyHintsStatusText)
+                }
+            }
+
+            Section("Experimental") {
+                Toggle(isOn: Binding(
+                    get: { store.snapshot.experimentalDirectTextFieldInsertionEnabled },
+                    set: { store.setExperimentalDirectTextFieldInsertionEnabled($0) }
+                )) {
+                    Text("Type directly into text fields")
+                    Text("Off (recommended): Yuwp shows a preview bubble and pastes when you finish.")
+                }
+                Toggle(isOn: Binding(
+                    get: { store.snapshot.experimentalDirectTerminalInsertionEnabled },
+                    set: { store.setExperimentalDirectTerminalInsertionEnabled($0) }
+                )) {
+                    Text("Type directly into terminals")
+                    Text("Off (recommended): terminals also get the preview bubble and a paste instead of simulated keypresses.")
+                }
+            }
+        }
+        .sheet(isPresented: $isChoosingOtherModel) {
+            OtherModelSheet(store: store, isPresented: $isChoosingOtherModel)
+        }
+    }
+}
+
+private struct OtherModelSheet: View {
+    @ObservedObject var store: SettingsStore
+    @Binding var isPresented: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(title)
-                .font(.system(size: 12, weight: .semibold))
-            Text(subtitle)
-                .font(.footnote)
+            Text("Use Another Model")
+                .font(.headline)
+            Text("Enter a Hugging Face repo id or the path to a model folder.")
                 .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            content
+            TextField("mlx-community/Qwen3-ASR-1.7B-bf16", text: $store.transcriptionModelDraft)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 400)
+                .onSubmit(use)
+            HStack {
+                Button("Choose Folder…") {
+                    isPresented = false
+                    store.chooseModelDirectory()
+                }
+                Spacer()
+                Button("Cancel", role: .cancel) { isPresented = false }
+                    .keyboardShortcut(.cancelAction)
+                Button("Use", action: use)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(store.transcriptionModelDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color(nsColor: .controlBackgroundColor))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(Color(nsColor: .separatorColor), lineWidth: 1)
-        )
+        .padding(20)
+    }
+
+    private func use() {
+        isPresented = false
+        store.applyTranscriptionModelDraft()
     }
 }
 
-private struct SettingsGroup<Content: View>: View {
-    @ViewBuilder let content: Content
+// MARK: - Advanced
+
+struct AdvancedSettingsPane: View {
+    @ObservedObject var store: SettingsStore
 
     var body: some View {
-        VStack(spacing: 0) {
-            content
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color.black.opacity(0.08))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 1)
-        )
-    }
-}
+        SettingsForm {
+            Section("Transcription server") {
+                Picker(selection: Binding(
+                    get: { store.snapshot.serverMode },
+                    set: { store.setServerMode($0) }
+                )) {
+                    ForEach(ServerMode.allCases, id: \.self) { mode in
+                        Text(mode.description).tag(mode)
+                    }
+                } label: {
+                    titled("Availability", store.serverModeDescriptionText)
+                }
 
-private struct SettingsControlRow<Control: View>: View {
-    let title: String
-    let subtitle: String
-    var topAligned = false
-    @ViewBuilder let control: Control
+                LabeledContent("Port") {
+                    HStack {
+                        TextField("Port", text: $store.serverPortDraft, prompt: Text("\(ASRIPCDefaults.defaultHTTPPort)"))
+                            .labelsHidden()
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 80)
+                            .onSubmit { store.applyServerPortDraft() }
+                        Button("Apply") { store.applyServerPortDraft() }
+                            .disabled(!store.canApplyServerPortDraft)
+                    }
+                }
+                .disabled(store.snapshot.serverMode == .off)
+                if let message = store.serverPortValidationMessage {
+                    Label(message, systemImage: "exclamationmark.triangle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: topAligned ? .top : .center, spacing: 16) {
-                Text(title)
-                    .font(.body.weight(.medium))
-                Spacer(minLength: 24)
-                control
+                Picker(selection: Binding(
+                    get: { store.snapshot.asrTransport },
+                    set: { store.setASRTransport($0) }
+                )) {
+                    ForEach(ASRIPCTransport.allCases, id: \.self) { transport in
+                        Text(transport.settingsTitle).tag(transport)
+                    }
+                } label: {
+                    titled("Transport", store.asrTransportDescriptionText)
+                }
+                .disabled(store.snapshot.serverMode == .allInterfaces)
+
+                ServerActivityRow(store: store)
             }
 
-            if !subtitle.isEmpty {
-                Text(subtitle)
+            Section {
+                LabeledContent {
+                    Button(store.alignerDownloadButtonTitle) {
+                        store.downloadModel(repoId: store.snapshot.alignerModelRepoId)
+                    }
+                    .disabled(!store.canDownloadAligner)
+                } label: {
+                    Text("Word timestamps")
+                    Text(store.alignerDescriptionText)
+                }
+            }
+
+            Section {
+                Toggle(isOn: Binding(
+                    get: { store.snapshot.saveRecordings },
+                    set: { store.setSaveRecordings($0) }
+                )) {
+                    Text("Save recordings")
+                    Text("Keeps each dictation's audio and transcript.")
+                }
+                LabeledContent {
+                    HStack {
+                        Button("Choose…") { store.chooseRecordingsDirectory() }
+                        Button("Reveal") { store.revealRecordingsDirectory() }
+                        Button("Reset") { store.resetRecordingsDirectory() }
+                            .disabled(store.snapshot.usingDefaultRecordingsDir)
+                    }
+                } label: {
+                    Text("Location")
+                    Text(store.recordingsPathText)
+                        .truncationMode(.middle)
+                }
+                .disabled(!store.snapshot.saveRecordings)
+            }
+
+            Section {
+                Toggle(isOn: Binding(
+                    get: { store.snapshot.diagnosticLoggingEnabled },
+                    set: { store.setDiagnosticLoggingEnabled($0) }
+                )) {
+                    Text("Diagnostic logging")
+                    Text("Writes detailed server messages to yuwp-asr.log in ~/Library/Logs. When off, the log keeps little beyond server exits and errors.")
+                }
+                LabeledContent("Logs") {
+                    Button("Show Logs") { store.showLogs() }
+                }
+            }
+
+            Section("Local servers") {
+                LabeledContent("Dictation", value: store.dictationServerStatusText)
+                LabeledContent("Speech :\(String(SettingsStore.speechServerPort))", value: reachabilityText(store.speechServer))
+                LabeledContent("Drama 3 :\(String(SettingsStore.dramaServerPort))", value: reachabilityText(store.dramaServer))
+            }
+        }
+        .task(id: store.isWindowVisible) {
+            guard store.isWindowVisible else { return }
+            while !Task.isCancelled {
+                await store.refreshLocalServers()
+                try? await Task.sleep(for: .seconds(3))
+            }
+        }
+    }
+
+    private func reachabilityText(_ state: LocalServerReachability) -> String {
+        switch state {
+        case .unknown: "Checking…"
+        case .running: "Running"
+        case .notRunning: "Not running"
+        }
+    }
+}
+
+// MARK: - Shared rows
+
+/// Restart feedback for settings that relaunch the transcription server.
+private struct ServerActivityRow: View {
+    @ObservedObject var store: SettingsStore
+
+    var body: some View {
+        if let activity = store.serverActivityText {
+            HStack(spacing: 6) {
+                if activity.inProgress {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: activity.isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                        .foregroundStyle(activity.isError ? .red : .green)
+                }
+                Text(activity.text)
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: 620, alignment: .leading)
+                    .foregroundStyle(activity.isError ? .red : .secondary)
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
     }
 }
 
-private struct SettingsBlockRow<Control: View>: View {
-    let title: String
-    let subtitle: String
-    var muted = false
-    @ViewBuilder let control: Control
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .top, spacing: 16) {
-                Text(title)
-                    .font(.body.weight(.medium))
-                Spacer(minLength: 24)
-                control
-            }
-
-            if !subtitle.isEmpty {
-                Text(subtitle)
-                    .font(.footnote)
-                    .foregroundStyle(muted ? .tertiary : .secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: 620, alignment: .leading)
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
+/// A form row label: the title, plus a secondary description line when there is one.
+@ViewBuilder
+private func titled(_ title: String, _ description: String) -> some View {
+    Text(title)
+    if !description.isEmpty {
+        Text(description)
     }
 }
 
-private struct SettingsDivider: View {
-    var body: some View {
-        Divider()
-            .overlay(Color(nsColor: .separatorColor).opacity(0.5))
-            .padding(.horizontal, 16)
-    }
-}
-
-private struct SettingsSliderRow: View {
-    let label: String
-    @Binding var value: Double
-    let range: ClosedRange<Double>
-    let format: String
-
-    var body: some View {
-        HStack(alignment: .center, spacing: 12) {
-            Text(label)
-                .frame(width: 70, alignment: .leading)
-            Slider(value: $value, in: range)
-            Text(String(format: format, value))
-                .font(.system(.footnote, design: .monospaced))
-                .foregroundStyle(.secondary)
-                .frame(width: 48, alignment: .trailing)
-        }
+@ViewBuilder
+private func footnote(_ text: String) -> some View {
+    if !text.isEmpty {
+        Text(text)
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }

@@ -74,16 +74,50 @@ struct SettingsStoreTests {
         #expect(store.snapshot.micPanelAnimation.custom?.glowAlphaScale == 0.0)
     }
 
-    @Test @MainActor func invalidServerPortSetsAlertWithoutCallingHandler() {
+    @Test @MainActor func invalidServerPortShowsInlineMessageWithoutCallingHandler() {
         let store = SettingsStore(snapshot: makeSnapshot())
         var receivedPort: UInt16?
         store.onServerPortChange = { receivedPort = $0 }
-        store.serverPortDraft = "70000"
+
+        for draft in ["70000", "0", "abc", ""] {
+            store.serverPortDraft = draft
+            store.applyServerPortDraft()
+            #expect(store.serverPortValidationMessage != nil)
+            #expect(!store.canApplyServerPortDraft)
+        }
+        #expect(receivedPort == nil)
+
+        store.serverPortDraft = " 7940 "
+        #expect(store.serverPortValidationMessage == nil)
+        store.applyServerPortDraft()
+        #expect(receivedPort == 7940)
+        #expect(store.serverPortDraft == "7940")
+    }
+
+    @Test @MainActor func unchangedServerPortIsNotReapplied() {
+        let store = SettingsStore(snapshot: makeSnapshot())
+        var receivedPort: UInt16?
+        store.onServerPortChange = { receivedPort = $0 }
 
         store.applyServerPortDraft()
 
-        #expect(store.alert == .invalidServerPort)
+        #expect(!store.canApplyServerPortDraft)
         #expect(receivedPort == nil)
+    }
+
+    @Test @MainActor func chimeOtherAndCustomWithoutFileAskForAFile() {
+        let store = SettingsStore(snapshot: makeSnapshot())
+        var chooseRoles: [DictationChimeRole] = []
+        var receivedStart: DictationChimeConfig?
+        store.onChooseCustomChime = { chooseRoles.append($0) }
+        store.onStartChimeChange = { receivedStart = $0 }
+
+        store.selectChime(SettingsStore.otherChoiceTag, for: .start)
+        store.selectChime(DictationChimeSelection.custom.rawValue, for: .stop)
+        store.selectChime(DictationChimeSelection.none.rawValue, for: .start)
+
+        #expect(chooseRoles == [.start, .stop])
+        #expect(receivedStart?.selection == DictationChimeSelection.none)
     }
 
     @Test @MainActor func chimeSelectionAndPreviewRouteByRole() {
@@ -112,89 +146,125 @@ struct SettingsStoreTests {
         #expect(previewConfig?.selection == .mechanical)
     }
 
-    @Test @MainActor func downloadPickerSelectsCurrentSupportedModel() {
-        let store = SettingsStore(
-            snapshot: makeSnapshot(transcriptionModel: "mlx-community/Confucius4-R2T2-8bit")
-        )
-        #expect(store.selectedDownloadModelRepoId == "mlx-community/Confucius4-R2T2-8bit")
-    }
-
     @Test @MainActor func downloadableModelsIncludeR2T2AndQwen() {
         let repoIds = DownloadableASRModel.supported.map(\.repoId)
         #expect(repoIds.contains("mlx-community/Qwen3-ASR-0.6B-4bit"))
         #expect(repoIds.contains("mlx-community/Qwen3-ASR-1.7B-bf16"))
         #expect(repoIds.contains("mlx-community/Confucius4-R2T2-8bit"))
         #expect(repoIds.contains("mlx-community/Confucius4-R2T2-bf16"))
-        #expect(DownloadableASRModel.supported.contains { $0.label == "R2T2 8-bit (low latency)" })
     }
 
-    @Test @MainActor func selectedDownloadModelRoutesToHandler() {
+    @Test @MainActor func modelMenuSplitsInstalledAndDownloadableModels() {
+        var snapshot = makeSnapshot(transcriptionModel: "mlx-community/Confucius4-R2T2-8bit")
+        snapshot.installedModelRepoIds = ["mlx-community/Confucius4-R2T2-8bit", "mlx-community/Qwen3-ASR-0.6B-4bit"]
+        snapshot.transcriptionModelInstalled = true
+        let store = SettingsStore(snapshot: snapshot)
+
+        let installed = store.installedModelChoices.map(\.spec)
+        let downloadable = store.downloadableModelChoices.map(\.spec)
+        #expect(installed == ["mlx-community/Qwen3-ASR-0.6B-4bit", "mlx-community/Confucius4-R2T2-8bit"])
+        #expect(Set(installed + downloadable) == Set(DownloadableASRModel.supported.map(\.repoId)))
+        #expect(Set(installed).isDisjoint(with: downloadable))
+    }
+
+    @Test @MainActor func customModelStaysInMenuAndIsMarkedMissing() {
+        var snapshot = makeSnapshot(transcriptionModel: "/tmp/yuwp-tests-no-such-model")
+        snapshot.transcriptionModelInstalled = false
+        let store = SettingsStore(snapshot: snapshot)
+
+        #expect(store.installedModelChoices.last?.spec == "/tmp/yuwp-tests-no-such-model")
+        #expect(store.installedModelChoices.last?.title.hasSuffix("(missing)") == true)
+    }
+
+    @Test @MainActor func selectingModelsSwitchesDownloadsOrAsksForOther() {
+        var snapshot = makeSnapshot()
+        snapshot.installedModelRepoIds = ["mlx-community/Qwen3-ASR-0.6B-4bit", "mlx-community/Confucius4-R2T2-8bit"]
+        snapshot.transcriptionModelInstalled = true
+        let store = SettingsStore(snapshot: snapshot)
+        var applied: [String] = []
+        var downloaded: [String] = []
+        store.onApplyModelSpec = { applied.append($0) }
+        store.onDownloadModel = { downloaded.append($0) }
+
+        #expect(!store.selectModel("mlx-community/Qwen3-ASR-0.6B-4bit"))
+        #expect(!store.selectModel("mlx-community/Confucius4-R2T2-8bit"))
+        #expect(!store.selectModel("mlx-community/Qwen3-ASR-1.7B-bf16"))
+        #expect(store.selectModel(SettingsStore.otherChoiceTag))
+
+        #expect(applied == ["mlx-community/Confucius4-R2T2-8bit"])
+        #expect(downloaded == ["mlx-community/Qwen3-ASR-1.7B-bf16"])
+    }
+
+    @Test @MainActor func languagePopUpMapsToModeAndFixedLanguage() {
         let store = SettingsStore(snapshot: makeSnapshot())
-        var downloadedRepoId: String?
-        store.onDownloadModel = { downloadedRepoId = $0 }
-        store.selectedDownloadModelRepoId = "mlx-community/Qwen3-ASR-1.7B-bf16"
+        var modes: [DictationLanguageMode] = []
+        var languages: [String] = []
+        store.onDictationLanguageModeChange = { modes.append($0) }
+        store.onFixedDictationLanguageChange = { languages.append($0) }
 
-        store.downloadSelectedModel()
+        store.setLanguageChoice(.fixed("Chinese"))
+        #expect(store.languageChoice == .fixed("Chinese"))
+        store.setLanguageChoice(.followInputSource)
+        #expect(store.languageChoice == .followInputSource)
+        store.setLanguageChoice(.automatic)
+        #expect(store.languageChoice == .automatic)
 
-        #expect(downloadedRepoId == "mlx-community/Qwen3-ASR-1.7B-bf16")
+        #expect(modes == [.fixed, .followInputSource, .mixed])
+        #expect(languages == ["Chinese"])
     }
 
-    @Test @MainActor func downloadButtonShowsCurrentWhenSelectedModelIsInstalledAndActive() {
-        let repoId = "mlx-community/Qwen3-ASR-0.6B-4bit"
-        let modelDir = ModelLocator.managedDirectory(forRepoId: repoId)
-        try? FileManager.default.removeItem(at: modelDir)
-        try? FileManager.default.createDirectory(at: modelDir, withIntermediateDirectories: true)
-        for file in ModelLocator.requiredFiles {
-            FileManager.default.createFile(atPath: modelDir.appendingPathComponent(file).path, contents: Data())
-        }
-        defer { try? FileManager.default.removeItem(at: modelDir) }
-
-        let store = SettingsStore(snapshot: makeSnapshot(transcriptionModel: repoId))
-        store.selectedDownloadModelRepoId = repoId
-
-        #expect(store.selectedDownloadModelIsManagedInstalled)
-        #expect(store.selectedDownloadModelIsCurrent)
-        #expect(store.downloadButtonTitle == "Current")
-        #expect(store.downloadRowStatusText == "Installed in Application Support and active now.")
-        #expect(!store.canDownloadSelectedModel)
-    }
-
-    @Test @MainActor func alignerDownloadStatusStaysInAlignerRow() {
+    @Test @MainActor func alignerDownloadStatusShowsInWordTimestampsRow() {
         var snapshot = makeSnapshot()
         snapshot.alignerDownloadStatus = "Word-level alignment model 55% — Downloading model.safetensors…"
         snapshot.isModelDownloadInProgress = true
 
         let store = SettingsStore(snapshot: snapshot)
-        store.selectedDownloadModelRepoId = "mlx-community/placeholder-transcription-model"
 
-        #expect(store.downloadRowStatusText != snapshot.alignerDownloadStatus)
-        #expect(store.alignerDownloadRowStatusText == snapshot.alignerDownloadStatus)
-        #expect(store.downloadButtonTitle == "Download")
+        #expect(store.modelStatusText != snapshot.alignerDownloadStatus)
+        #expect(store.alignerDescriptionText == snapshot.alignerDownloadStatus)
         #expect(store.alignerDownloadButtonTitle == "Downloading…")
-        #expect(!store.canDownloadSelectedModel)
         #expect(!store.canDownloadAligner)
     }
 
-    @Test @MainActor func transportDescriptionAndPortDescriptionReflectModeAndTransport() {
+    @Test @MainActor func wordTimestampsSayHTTPOnlyUnderStandardIO() {
         var snapshot = makeSnapshot()
-        snapshot.serverMode = .localhost
         snapshot.asrTransport = .stdio
-        let localhostStdio = SettingsStore(snapshot: snapshot)
-        #expect(localhostStdio.asrTransportDescriptionText.contains("direct pipes"))
-        #expect(localhostStdio.serverPortDescriptionText.contains("does not use a local TCP port"))
+        #expect(SettingsStore(snapshot: snapshot).alignerDescriptionText.contains("only over HTTP"))
 
         snapshot.asrTransport = .http
-        let localhostHttp = SettingsStore(snapshot: snapshot)
-        #expect(localhostHttp.asrTransportDescriptionText.contains("localhost HTTP"))
-        #expect(localhostHttp.serverPortDescriptionText == "Use a custom port if you need Yuwp to avoid another local service.")
+        #expect(!SettingsStore(snapshot: snapshot).alignerDescriptionText.contains("only over HTTP"))
+    }
+
+    @Test @MainActor func serverRestartIsReportedInline() {
+        var snapshot = makeSnapshot()
+        snapshot.providerState = .ready
+        let store = SettingsStore(snapshot: snapshot)
+        #expect(store.serverActivityText == nil)
+
+        snapshot.providerState = .starting
+        store.sync(snapshot)
+        #expect(store.serverActivityText?.inProgress == true)
+
+        snapshot.providerState = .ready
+        store.sync(snapshot)
+        #expect(store.serverActivityText?.text == "Transcription server ready.")
+
+        snapshot.providerState = .error("Transcription model not found")
+        store.sync(snapshot)
+        #expect(store.serverActivityText?.isError == true)
+    }
+
+    @Test @MainActor func dictationServerEndpointFollowsModeAndTransport() {
+        var snapshot = makeSnapshot()
+        snapshot.providerState = .ready
+        snapshot.asrTransport = .http
+        #expect(SettingsStore(snapshot: snapshot).dictationServerStatusText == "Ready on 127.0.0.1:7936")
+
+        snapshot.asrTransport = .stdio
+        #expect(SettingsStore(snapshot: snapshot).dictationServerStatusText == "Ready over Standard I/O")
 
         snapshot.serverMode = .allInterfaces
-        let lan = SettingsStore(snapshot: snapshot)
-        #expect(lan.asrTransportDescriptionText == "Local network mode requires HTTP transport.")
-
-        snapshot.serverMode = .off
-        let off = SettingsStore(snapshot: snapshot)
-        #expect(off.asrTransportDescriptionText == "Choose how Yuwp talks to its ASR process when the server is enabled.")
+        #expect(SettingsStore(snapshot: snapshot).dictationServerStatusText == "Ready on 0.0.0.0:7936")
     }
 
     @Test @MainActor func setASRTransportUpdatesSnapshotAndCallback() {

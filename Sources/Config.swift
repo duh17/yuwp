@@ -24,18 +24,18 @@ enum DictationLanguageMode: String, Sendable, Codable, CaseIterable {
 
     var title: String {
         switch self {
-        case .mixed: "Mixed (auto detect)"
+        case .mixed: "Automatic"
         case .followInputSource: "Follow Input Method"
-        case .fixed: "Fixed language hint"
+        case .fixed: "Fixed language"
         }
     }
 
     var summary: String {
         switch self {
         case .mixed:
-            "Auto-detect language for each dictation. Best for mixed-language speech, but may occasionally drift."
+            "Detects the language of each dictation. Best for mixed-language speech, but may occasionally drift."
         case .followInputSource:
-            "Hint recognition based on your current macOS input method (for example, U.S. → English, Pinyin → Chinese)."
+            "Uses the language of your current input method (for example, U.S. → English, Pinyin → Chinese)."
         case .fixed:
             "Use the same model language hint for every dictation session."
         }
@@ -271,14 +271,6 @@ extension ASRIPCTransport {
         }
     }
 
-    var settingsDescription: String {
-        switch self {
-        case .http:
-            "Uses localhost HTTP for app ↔ ASR process communication. Required for local network mode."
-        case .stdio:
-            "Uses direct pipes (stdin/stdout) between app and ASR process. No local HTTP overhead."
-        }
-    }
 }
 
 /// Concrete global key combo binding.
@@ -345,12 +337,6 @@ extension KeyBinding {
     static let ctrlBacktick = KeyBinding(keyCode: 50, modifiers: 0x40000)
     static let optionSpace = KeyBinding(keyCode: 49, modifiers: 0x80000)
     static let commandShiftD = KeyBinding(keyCode: 2, modifiers: 0x100000 | 0x20000)
-
-    static let presets: [(label: String, binding: KeyBinding)] = [
-        ("Ctrl + `", .ctrlBacktick),
-        ("⌥ + Space", .optionSpace),
-        ("⌘ + ⇧ + D", .commandShiftD),
-    ]
 }
 
 enum MicPanelAnimationSelection: String, Codable, Sendable, CaseIterable {
@@ -816,54 +802,6 @@ final class Config {
             return
         }
         defaults.set(try? JSONEncoder().encode(value), forKey: key)
-    }
-}
-
-// MARK: - Model Presets
-
-struct ModelPreset {
-    let label: String
-    let transcriptionModel: String
-    let batchCommitEnabled: Bool
-
-    /// Short description for status display in the menu.
-    var summary: String {
-        let model = Self.shortName(transcriptionModel)
-        return batchCommitEnabled ? "\(model) live+commit" : "\(model) live only"
-    }
-
-    /// Extract short label: "mlx-community/Qwen3-ASR-1.7B-bf16" -> "1.7B-bf16"
-    static func shortName(_ model: String) -> String {
-        if let last = model.split(separator: "/").last {
-            let parts = last.split(separator: "-").dropFirst(2)
-            if !parts.isEmpty {
-                return parts.joined(separator: "-")
-            }
-        }
-        return model
-    }
-
-    static let presets: [ModelPreset] = [
-        ModelPreset(
-            label: "Fast",
-            transcriptionModel: "mlx-community/Qwen3-ASR-0.6B-4bit",
-            batchCommitEnabled: true
-        ),
-        ModelPreset(
-            label: "Best Accuracy",
-            transcriptionModel: "mlx-community/Qwen3-ASR-1.7B-bf16",
-            batchCommitEnabled: true
-        ),
-    ]
-
-    /// Find which preset matches the current config, if any.
-    @MainActor
-    static func current() -> ModelPreset? {
-        let cfg = Config.shared
-        return presets.first { p in
-            p.transcriptionModel == cfg.transcriptionModel
-                && p.batchCommitEnabled == cfg.batchCommitEnabled
-        }
     }
 }
 
