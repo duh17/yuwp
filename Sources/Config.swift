@@ -228,6 +228,14 @@ enum ServerMode: String, Sendable, CaseIterable {
         }
     }
 
+    var settingsTitle: String {
+        switch self {
+        case .off: "Off"
+        case .localhost: "On, for this Mac only"
+        case .allInterfaces: "On, for your local network"
+        }
+    }
+
     var bindHost: String? {
         switch self {
         case .off: nil
@@ -265,9 +273,9 @@ extension ASRIPCTransport {
     var settingsTitle: String {
         switch self {
         case .http:
-            "HTTP"
+            "Network (HTTP)"
         case .stdio:
-            "Standard I/O"
+            "Private pipe (Standard I/O)"
         }
     }
 

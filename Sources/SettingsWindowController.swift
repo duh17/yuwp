@@ -65,13 +65,32 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             ?? .general
     }
 
+    func select(_ pane: SettingsPane) {
+        guard let tabs = contentViewController as? SettingsTabViewController,
+              let index = SettingsPane.allCases.firstIndex(of: pane)
+        else { return }
+        tabs.selectedTabViewItemIndex = index
+    }
+
     override func showWindow(_ sender: Any?) {
+        updateMaxPaneHeight()
         super.showWindow(sender)
         store.isWindowVisible = true
     }
 
     func windowWillClose(_ notification: Notification) {
         store.isWindowVisible = false
+    }
+
+    func windowDidChangeScreen(_ notification: Notification) {
+        updateMaxPaneHeight()
+    }
+
+    /// Caps each pane so the window, title bar and toolbar included, fits the screen's visible frame.
+    private func updateMaxPaneHeight() {
+        guard let window, let screen = window.screen ?? NSScreen.main else { return }
+        let chromeHeight = window.frame.height - (window.contentView?.frame.height ?? 0)
+        store.maxPaneHeight = screen.visibleFrame.height - chromeHeight
     }
 
     func sync(_ snapshot: SettingsSnapshot) {

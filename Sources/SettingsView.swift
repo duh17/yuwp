@@ -3,18 +3,28 @@ import SwiftUI
 
 private let settingsPaneWidth: CGFloat = 540
 
-/// A pane's grouped form, sized to its content so the window fits each pane.
+/// A pane's grouped form, sized to its content so the window fits each pane. A pane taller than
+/// `maxHeight` (the screen's room for it) is capped there and scrolls.
 private struct SettingsForm<Content: View>: View {
+    let maxHeight: CGFloat
     @ViewBuilder let content: Content
 
     var body: some View {
+        ViewThatFits(in: .vertical) {
+            form
+                .scrollDisabled(true)
+                .fixedSize(horizontal: false, vertical: true)
+            form
+        }
+        .frame(width: settingsPaneWidth)
+        .frame(maxHeight: maxHeight)
+    }
+
+    private var form: some View {
         Form {
             content
         }
         .formStyle(.grouped)
-        .scrollDisabled(true)
-        .frame(width: settingsPaneWidth)
-        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -24,7 +34,7 @@ struct GeneralSettingsPane: View {
     @ObservedObject var store: SettingsStore
 
     var body: some View {
-        SettingsForm {
+        SettingsForm(maxHeight: store.maxPaneHeight) {
             Section {
                 LabeledContent("Shortcut") {
                     ShortcutRecorderRepresentable(
@@ -73,6 +83,23 @@ struct GeneralSettingsPane: View {
                     customAnimationSlider("Motion", \.idleBarAmplitude, 0.0...6.0)
                     customAnimationSlider("Energy", \.levelBarScale, 0.2...1.8)
                     customAnimationSlider("Glow", \.glowAlphaScale, 0.0...0.8)
+                }
+            }
+
+            Section("Experimental") {
+                Toggle(isOn: Binding(
+                    get: { store.snapshot.experimentalDirectTextFieldInsertionEnabled },
+                    set: { store.setExperimentalDirectTextFieldInsertionEnabled($0) }
+                )) {
+                    Text("Type directly into text fields")
+                    Text("Off (recommended): Yuwp shows a preview bubble and pastes when you finish.")
+                }
+                Toggle(isOn: Binding(
+                    get: { store.snapshot.experimentalDirectTerminalInsertionEnabled },
+                    set: { store.setExperimentalDirectTerminalInsertionEnabled($0) }
+                )) {
+                    Text("Type directly into terminals")
+                    Text("Off (recommended): terminals also get the preview bubble and a paste instead of simulated keypresses.")
                 }
             }
         }
@@ -125,7 +152,7 @@ struct GeneralSettingsPane: View {
         case .systemDefault:
             return "System Default"
         case .device(let uid):
-            return store.snapshot.availableAudioInputs.first(where: { $0.uid == uid })?.menuTitle ?? "Unavailable device"
+            return store.snapshot.availableAudioInputs.first(where: { $0.uid == uid })?.menuTitle ?? "Disconnected microphone"
         }
     }
 }
@@ -135,34 +162,48 @@ struct GeneralSettingsPane: View {
 struct TranscriptionSettingsPane: View {
     @ObservedObject var store: SettingsStore
     @State private var isChoosingOtherModel = false
+    @State private var showsAllVocabulary = false
 
     var body: some View {
-        SettingsForm {
+        SettingsForm(maxHeight: store.maxPaneHeight) {
             Section {
-                Picker(selection: Binding(
-                    get: { store.snapshot.transcriptionModel },
-                    set: { spec in
-                        if store.selectModel(spec) { isChoosingOtherModel = true }
-                    }
-                )) {
-                    Section("On this Mac") {
-                        ForEach(store.installedModelChoices) { choice in
-                            Text(choice.title).tag(choice.spec)
-                        }
-                    }
-                    if !store.downloadableModelChoices.isEmpty {
-                        Section("Download") {
-                            ForEach(store.downloadableModelChoices) { choice in
-                                Text(choice.title).tag(choice.spec)
+                LabeledContent {
+                    HStack {
+                        Picker("Model", selection: Binding(
+                            get: { store.snapshot.transcriptionModel },
+                            set: { spec in
+                                if store.selectModel(spec) { isChoosingOtherModel = true }
                             }
+                        )) {
+                            if !store.installedModelChoices.isEmpty {
+                                Section("On this Mac") {
+                                    ForEach(store.installedModelChoices) { choice in
+                                        Text(choice.title).tag(choice.spec)
+                                    }
+                                }
+                            }
+                            if !store.downloadableModelChoices.isEmpty {
+                                Section("Download") {
+                                    ForEach(store.downloadableModelChoices) { choice in
+                                        Text(choice.title).tag(choice.spec)
+                                    }
+                                }
+                            }
+                            Divider()
+                            Text("Other…").tag(SettingsStore.otherChoiceTag)
+                        }
+                        .labelsHidden()
+                        .fixedSize()
+                        .disabled(store.snapshot.isModelDownloadInProgress)
+
+                        if store.configuredModelDownloadRepoId != nil {
+                            Button(store.configuredModelDownloadButtonTitle) { store.downloadConfiguredModel() }
+                                .disabled(!store.canDownloadConfiguredModel)
                         }
                     }
-                    Divider()
-                    Text("Other…").tag(SettingsStore.otherChoiceTag)
                 } label: {
                     titled("Model", store.snapshot.transcriptionDownloadStatus == nil ? store.modelStatusText : "")
                 }
-                .disabled(store.snapshot.isModelDownloadInProgress)
 
                 if store.snapshot.transcriptionDownloadStatus != nil {
                     HStack {
@@ -201,28 +242,28 @@ struct TranscriptionSettingsPane: View {
             Section {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Vocabulary")
-                    Text(store.snapshot.vocabularyHints.joined(separator: ", "))
+                    Text(store.vocabularyText(showingAll: showsAllVocabulary))
                         .font(.callout)
                         .textSelection(.enabled)
+                        .lineLimit(showsAllVocabulary ? nil : 3)
                         .fixedSize(horizontal: false, vertical: true)
+                    if store.vocabularyNeedsShowAll {
+                        Button(showsAllVocabulary ? "Show Less" : "Show All") { showsAllVocabulary.toggle() }
+                            .buttonStyle(.link)
+                    }
                     footnote(store.vocabularyHintsStatusText)
                 }
             }
 
-            Section("Experimental") {
-                Toggle(isOn: Binding(
-                    get: { store.snapshot.experimentalDirectTextFieldInsertionEnabled },
-                    set: { store.setExperimentalDirectTextFieldInsertionEnabled($0) }
-                )) {
-                    Text("Type directly into text fields")
-                    Text("Off (recommended): Yuwp shows a preview bubble and pastes when you finish.")
-                }
-                Toggle(isOn: Binding(
-                    get: { store.snapshot.experimentalDirectTerminalInsertionEnabled },
-                    set: { store.setExperimentalDirectTerminalInsertionEnabled($0) }
-                )) {
-                    Text("Type directly into terminals")
-                    Text("Off (recommended): terminals also get the preview bubble and a paste instead of simulated keypresses.")
+            Section {
+                LabeledContent {
+                    Button(store.alignerDownloadButtonTitle) {
+                        store.downloadModel(repoId: store.snapshot.alignerModelRepoId)
+                    }
+                    .disabled(!store.canDownloadAligner)
+                } label: {
+                    Text("Word timestamps")
+                    Text(store.alignerDescriptionText)
                 }
             }
         }
@@ -274,35 +315,17 @@ struct AdvancedSettingsPane: View {
     @ObservedObject var store: SettingsStore
 
     var body: some View {
-        SettingsForm {
-            Section("Transcription server") {
+        SettingsForm(maxHeight: store.maxPaneHeight) {
+            Section("Server") {
                 Picker(selection: Binding(
                     get: { store.snapshot.serverMode },
                     set: { store.setServerMode($0) }
                 )) {
                     ForEach(ServerMode.allCases, id: \.self) { mode in
-                        Text(mode.description).tag(mode)
+                        Text(mode.settingsTitle).tag(mode)
                     }
                 } label: {
-                    titled("Availability", store.serverModeDescriptionText)
-                }
-
-                LabeledContent("Port") {
-                    HStack {
-                        TextField("Port", text: $store.serverPortDraft, prompt: Text("\(ASRIPCDefaults.defaultHTTPPort)"))
-                            .labelsHidden()
-                            .multilineTextAlignment(.trailing)
-                            .frame(width: 80)
-                            .onSubmit { store.applyServerPortDraft() }
-                        Button("Apply") { store.applyServerPortDraft() }
-                            .disabled(!store.canApplyServerPortDraft)
-                    }
-                }
-                .disabled(store.snapshot.serverMode == .off)
-                if let message = store.serverPortValidationMessage {
-                    Label(message, systemImage: "exclamationmark.triangle.fill")
-                        .font(.footnote)
-                        .foregroundStyle(.red)
+                    titled("Transcription server", store.serverModeDescriptionText)
                 }
 
                 Picker(selection: Binding(
@@ -313,22 +336,29 @@ struct AdvancedSettingsPane: View {
                         Text(transport.settingsTitle).tag(transport)
                     }
                 } label: {
-                    titled("Transport", store.asrTransportDescriptionText)
+                    titled("Connection", store.asrTransportDescriptionText)
                 }
                 .disabled(store.snapshot.serverMode == .allInterfaces)
 
-                ServerActivityRow(store: store)
-            }
-
-            Section {
                 LabeledContent {
-                    Button(store.alignerDownloadButtonTitle) {
-                        store.downloadModel(repoId: store.snapshot.alignerModelRepoId)
+                    HStack {
+                        TextField("Port", text: $store.serverPortDraft, prompt: Text("\(ASRIPCDefaults.defaultHTTPPort)"))
+                            .labelsHidden()
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 80)
+                            .onSubmit { store.applyServerPortDraft() }
+                        Button("Apply") { store.applyServerPortDraft() }
+                            .disabled(!store.canApplyServerPortDraft)
                     }
-                    .disabled(!store.canDownloadAligner)
                 } label: {
-                    Text("Word timestamps")
-                    Text(store.alignerDescriptionText)
+                    Text("Port")
+                    Text("Where other apps connect over Network (HTTP).")
+                }
+                .disabled(store.snapshot.serverMode == .off)
+                if let message = store.serverPortValidationMessage {
+                    Label(message, systemImage: "exclamationmark.triangle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(.red)
                 }
             }
 
@@ -372,6 +402,16 @@ struct AdvancedSettingsPane: View {
                 LabeledContent("Dictation", value: store.dictationServerStatusText)
                 LabeledContent("Speech :\(String(SettingsStore.speechServerPort))", value: reachabilityText(store.speechServer))
                 LabeledContent("Drama 3 :\(String(SettingsStore.dramaServerPort))", value: reachabilityText(store.dramaServer))
+            }
+
+            Section("Privacy") {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Your audio and transcripts stay on this Mac. Yuwp uses the internet or your network only to:")
+                    Label("Download models from Hugging Face when you choose one", systemImage: "arrow.down.circle")
+                    Label("Check GitHub for app updates (Sparkle)", systemImage: "arrow.triangle.2.circlepath")
+                    Label("Accept audio from your local network, only when the transcription server is on for it", systemImage: "network")
+                    footnote("Dictation and the Local servers status above talk to this Mac only, at 127.0.0.1.")
+                }
             }
         }
         .task(id: store.isWindowVisible) {

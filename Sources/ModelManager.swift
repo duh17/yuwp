@@ -12,6 +12,14 @@ struct DownloadableASRModel: Sendable {
         .init(label: "R2T2 8-bit (low latency)", repoId: "mlx-community/Confucius4-R2T2-8bit"),
         .init(label: "R2T2 bf16", repoId: "mlx-community/Confucius4-R2T2-bf16"),
     ]
+
+    /// The model Settings marks "Recommended for this Mac", from the README benchmarks. Qwen3-ASR 1.7B bf16
+    /// has the lowest short-clip WER (1.97% LibriSpeech vs 3.23% for R2T2 8-bit) and shows first text in
+    /// 644 ms against R2T2's 990 ms. Below 16 GB of memory its bf16 weights crowd the system, so the
+    /// pick is Qwen3-ASR 0.6B 4-bit, the smallest model and the fastest to first text and to final.
+    static func recommendedRepoId(physicalMemory: UInt64) -> String {
+        physicalMemory >= 16 << 30 ? "mlx-community/Qwen3-ASR-1.7B-bf16" : "mlx-community/Qwen3-ASR-0.6B-4bit"
+    }
 }
 
 enum ModelLocator {

@@ -32,7 +32,7 @@ leaves the installed app untouched. `YUWP_INSTALL_DIR` installs somewhere other 
 1. Open Yuwp from the menu bar.
 2. Click **Grant Accessibility Permission** and allow Yuwp in Privacy & Security.
 3. Press the hotkey once to trigger the macOS **Microphone** permission prompt.
-4. In **Settings… → Transcription**, pick a model from the Model pop-up; one that isn't on the Mac downloads first.
+4. Yuwp opens **Settings… → Transcription** when its model isn't on the Mac. Click **Download** next to the model, or pick another one from the Model pop-up; one that isn't on the Mac downloads first.
 
 ## Usage
 
@@ -40,11 +40,11 @@ The default shortcut is **Ctrl+`**. Press it to start dictation; press it again 
 
 Settings has three panes:
 
-- **General:** shortcut, microphone, start and stop sounds, mic panel animation.
-- **Transcription:** model, final accuracy pass, language, vocabulary hints, experimental direct insertion.
-- **Advanced:** server availability, port and transport, word timestamps, saved recordings, diagnostic logging and **Show Logs**, and a read-only status of the local servers (dictation, speech on :7937, Drama 3 on :7938).
+- **General:** shortcut, microphone, start and stop sounds, mic panel animation, experimental direct insertion.
+- **Transcription:** model (with a Download button when the chosen model isn't on the Mac, and one model marked **Recommended for this Mac**: Qwen3-ASR 1.7B bf16 with 16 GB of memory or more, else Qwen3-ASR 0.6B 4-bit, from the [benchmarks](#benchmarks)), final accuracy pass, language, vocabulary hints, word timestamps.
+- **Advanced:** the transcription server (Off, on for this Mac only, or on for your local network), its connection and port, saved recordings, diagnostic logging and **Show Logs**, a read-only status of the local servers (dictation, speech on :7937, Drama 3 on :7938), and what Yuwp uses the network for.
 
-The :7936 HTTP API (Live Voice, realtime, other apps, word timestamps) needs **Transport: HTTP** in Advanced; Standard I/O opens no port.
+The :7936 HTTP API (Live Voice, realtime, other apps, word timestamps) needs **Connection: Network (HTTP)** in Advanced; **Private pipe (Standard I/O)** opens no port. Word timestamps are used only over HTTP.
 
 ## CLI / Server
 
@@ -298,6 +298,15 @@ scripts/build.sh
 scripts/run.sh
 ```
 
+To work on Settings beside the installed app, run the raw build with `YUWP_SETTINGS_PREVIEW=1`. It opens Settings without starting `yuwp-asr`, the hotkey, the event tap, permission prompts or onboarding, and reads and writes the `Yuwp` defaults domain instead of the installed app's:
+
+```bash
+scripts/build.sh release
+YUWP_SETTINGS_PREVIEW=1 YUWP_SETTINGS_INITIAL_SECTION=transcription .build/out/Products/Release/Yuwp
+```
+
+Add `YUWP_SETTINGS_SNAPSHOT_PATH=/tmp/settings.png` to save a PNG of the window and quit.
+
 Swift 6.4 SwiftPM uses Swift Build. Binaries land in `.build/out/Products/{Debug,Release}`, including `Sparkle.framework`. Packaging scripts prefer that copy (`swift build --show-bin-path`) and fall back to `.build/artifacts/sparkle/...`. Fresh machines need `xcodebuild -downloadComponent MetalToolchain` before `swift build` can compile mlx-swift Metal sources.
 
 ## Benchmarks
@@ -370,7 +379,7 @@ More scenarios: [`benchmarks/`](benchmarks/README.md).
 
 ## Privacy
 
-Audio is processed on the Mac. Recording is off unless you enable **Save recordings**. Detailed diagnostic logging is off unless you turn it on in **Settings… → Advanced**; **Show Logs** there reveals `~/Library/Logs/yuwp-asr.log`.
+Audio is processed on the Mac. Yuwp uses the network only to download models from Hugging Face when you choose one, to check GitHub for app updates (Sparkle), and to accept audio from your local network when you turn the transcription server on for it. Recording is off unless you enable **Save recordings**. Detailed diagnostic logging is off unless you turn it on in **Settings… → Advanced**; **Show Logs** there reveals `~/Library/Logs/yuwp-asr.log`.
 
 ## Acknowledgments
 

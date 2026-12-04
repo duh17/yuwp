@@ -91,6 +91,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var updateMenuItem: NSMenuItem?
     private var sparkleUpdateAvailable = false
     private var settingsWindowController: SettingsWindowController?
+    /// Disk and device state shown in Settings, read when Settings opens, after a download, on a model
+    /// change and on a microphone change; never on every `send`, which runs for each audio level update.
+    private var settingsInstalledModels = SettingsInstalledModels()
+    private var settingsAudioInputs: [AudioInputDeviceDescriptor] = []
+    private var settingsVocabularyHints: [String] = []
     private var permissionTimer: Timer?
     private var hotkeyRecordingActive = false
     private let onboardingModelPromptKey = "didShowOnboardingModelPrompt"
@@ -154,7 +159,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         UserDefaults.standard.set(true, forKey: onboardingModelPromptKey)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
-            self?.openSettings()
+            self?.showSettings(pane: .transcription)
         }
     }
 
@@ -660,6 +665,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func openSettings() {
+        showSettings(pane: nil)
+    }
+
+    private func showSettings(pane: SettingsPane?) {
+        refreshInstalledModels()
+        settingsAudioInputs = audioInputCatalog.availableInputDevices()
+        settingsVocabularyHints = OppiDictationDictionary.globalPhrases()
         let controller = settingsWindowController ?? SettingsWindowController(store: SettingsStore(snapshot: makeSettingsSnapshot()))
         if settingsWindowController == nil {
             let store = controller.store
@@ -743,6 +755,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             settingsWindowController = controller
         }
 
+        if let pane {
+            controller.select(pane)
+        }
         syncSettingsWindow(controller)
         controller.showWindow(nil)
         controller.window?.makeKeyAndOrderFront(nil)
@@ -787,6 +802,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         let devices = audioInputCatalog.availableInputDevices()
+        settingsAudioInputs = devices
         Config.shared.audioInputSelection = selection
         audioCapture.inputSelection = selection
 
@@ -897,8 +913,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         if !ServerRuntimePolicy.canUseTransport(transport, in: Config.shared.serverMode) {
             showAlert(
-                title: "Standard I/O unavailable in Local network mode",
-                message: "Local network mode requires HTTP transport so other devices can connect. Switch Availability to This Mac only to use Standard I/O."
+                title: "Private pipe unavailable on your local network",
+                message: "Other devices connect over Network (HTTP). Set the transcription server to \"On, for this Mac only\" to use a private pipe."
             )
             syncSettingsWindow()
             return
@@ -1027,30 +1043,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         chimePlayer.play(role, config: config)
     }
 
+    /// Pushes current settings into the Settings window: always for `controller` (about to show),
+    /// otherwise only while the window is open. The status menu rebuilds its own device list on open.
     private func syncSettingsWindow(_ controller: SettingsWindowController? = nil) {
-        let availableAudioInputs = audioInputCatalog.availableInputDevices()
-        let target = controller ?? settingsWindowController
-        target?.sync(makeSettingsSnapshot(availableAudioInputs: availableAudioInputs))
         updateSaveRecordingsMenuItem()
-        rebuildAudioInputMenu(with: availableAudioInputs)
+        guard let target = controller ?? settingsWindowController,
+              controller != nil || target.store.isWindowVisible
+        else { return }
+        target.sync(makeSettingsSnapshot())
     }
 
-    private func makeSettingsSnapshot(availableAudioInputs: [AudioInputDeviceDescriptor]? = nil) -> SettingsSnapshot {
-        let inputs = availableAudioInputs ?? audioInputCatalog.availableInputDevices()
+    private func refreshInstalledModels() {
+        let installedRepoIds = Set(
+            DownloadableASRModel.supported.map(\.repoId).filter { ModelLocator.resolve($0) != nil }
+        )
+        let transcriptionModel = Config.shared.transcriptionModel
+        settingsInstalledModels = SettingsInstalledModels(
+            repoIds: installedRepoIds,
+            transcriptionModelInstalled: installedRepoIds.contains(transcriptionModel)
+                || ModelLocator.resolve(transcriptionModel) != nil,
+            alignerInstalled: ModelLocator.resolve(NativeASRProvider.defaultAlignerModel) != nil
+        )
+    }
+
+    private func makeSettingsSnapshot() -> SettingsSnapshot {
         let alignerRepoId = NativeASRProvider.defaultAlignerModel
         let activeDownload = appState.activeModelDownload
         let transcriptionDownloadStatus = activeDownload?.repoId == alignerRepoId ? nil : activeDownload?.status
         let alignerDownloadStatus = activeDownload?.repoId == alignerRepoId ? activeDownload?.status : nil
 
-        let transcriptionModel = Config.shared.transcriptionModel
-        let installedModelRepoIds = Set(
-            DownloadableASRModel.supported.map(\.repoId).filter { ModelLocator.resolve($0) != nil }
-        )
-
         return SettingsSnapshot(
             dictationBinding: Config.shared.dictationBinding,
             audioInputSelection: Config.shared.audioInputSelection,
-            availableAudioInputs: inputs,
+            availableAudioInputs: settingsAudioInputs,
             dictationLanguageMode: Config.shared.dictationLanguageMode,
             fixedDictationLanguage: Config.shared.fixedDictationLanguage,
             supportedDictationLanguages: Config.shared.supportedDictationLanguages,
@@ -1060,16 +1085,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             serverPort: Config.shared.serverPort,
             asrTransport: Config.shared.asrTransport,
             providerState: appState.providerState,
-            transcriptionModel: transcriptionModel,
-            installedModelRepoIds: installedModelRepoIds,
-            transcriptionModelInstalled: installedModelRepoIds.contains(transcriptionModel)
-                || ModelLocator.resolve(transcriptionModel) != nil,
+            transcriptionModel: Config.shared.transcriptionModel,
+            installedModelRepoIds: settingsInstalledModels.repoIds,
+            recommendedModelRepoId: DownloadableASRModel.recommendedRepoId(physicalMemory: ProcessInfo.processInfo.physicalMemory),
+            transcriptionModelInstalled: settingsInstalledModels.transcriptionModelInstalled,
             batchCommitEnabled: Config.shared.batchCommitEnabled,
             transcriptionDownloadStatus: transcriptionDownloadStatus,
             alignerDownloadStatus: alignerDownloadStatus,
             isModelDownloadInProgress: activeDownload != nil,
             alignerModelRepoId: alignerRepoId,
-            alignerInstalled: ModelLocator.resolve(alignerRepoId) != nil,
+            alignerInstalled: settingsInstalledModels.alignerInstalled,
             saveRecordings: Config.shared.saveRecordings,
             diagnosticLoggingEnabled: Config.shared.diagnosticLoggingEnabled,
             recordingsDir: Config.shared.recordingsDir,
@@ -1077,13 +1102,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             micPanelAnimation: Config.shared.micPanelAnimation,
             startChime: Config.shared.startChime,
             stopChime: Config.shared.stopChime,
-            vocabularyHints: OppiDictationDictionary.globalPhrases()
+            vocabularyHints: settingsVocabularyHints
         )
     }
 
-    private func rebuildAudioInputMenu(with devices: [AudioInputDeviceDescriptor]? = nil) {
+    private func rebuildAudioInputMenu() {
         guard let audioInputSubmenu else { return }
-        let availableInputs = devices ?? audioInputCatalog.availableInputDevices()
+        let availableInputs = audioInputCatalog.availableInputDevices()
         let selection = Config.shared.audioInputSelection
         audioInputSubmenu.removeAllItems()
 
@@ -1151,9 +1176,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             statusMenuItem.action = #selector(openMicrophoneSettings)
             statusMenuItem.target = self
         case .openSettings:
-            statusMenuItem.action = #selector(openSettings)
+            statusMenuItem.action = #selector(openModelSettings)
             statusMenuItem.target = self
         }
+    }
+
+    /// The "Model missing" status item opens the pane where the model is downloaded.
+    @objc private func openModelSettings() {
+        showSettings(pane: .transcription)
     }
 
     nonisolated static func requiredDictationModelLabels(transcriptionModel: String) -> [String] {
@@ -1245,6 +1275,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             asrProvider.batchCommitEnabled = batchCommitEnabled
         }
 
+        refreshInstalledModels()
         syncAppStateFromConfig()
         restartProviderForSettingsChange()
     }
@@ -1283,6 +1314,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if activateForTranscription {
                 applyModelConfig(transcriptionModel: repoId)
             } else {
+                refreshInstalledModels()
                 syncAppStateFromConfig()
                 restartProviderForSettingsChange()
             }

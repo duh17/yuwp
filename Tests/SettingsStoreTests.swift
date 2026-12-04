@@ -195,6 +195,74 @@ struct SettingsStoreTests {
         #expect(downloaded == ["mlx-community/Qwen3-ASR-1.7B-bf16"])
     }
 
+    @Test func recommendedModelFollowsMemory() {
+        let gib: UInt64 = 1 << 30
+        #expect(DownloadableASRModel.recommendedRepoId(physicalMemory: 8 * gib) == "mlx-community/Qwen3-ASR-0.6B-4bit")
+        #expect(DownloadableASRModel.recommendedRepoId(physicalMemory: 16 * gib) == "mlx-community/Qwen3-ASR-1.7B-bf16")
+        #expect(DownloadableASRModel.recommendedRepoId(physicalMemory: 512 * gib) == "mlx-community/Qwen3-ASR-1.7B-bf16")
+        for memory in [8 * gib, 64 * gib] {
+            let repoId = DownloadableASRModel.recommendedRepoId(physicalMemory: memory)
+            #expect(DownloadableASRModel.supported.contains { $0.repoId == repoId })
+        }
+    }
+
+    @Test @MainActor func onlyTheRecommendedModelIsMarked() {
+        var snapshot = makeSnapshot()
+        snapshot.installedModelRepoIds = ["mlx-community/Qwen3-ASR-0.6B-4bit"]
+        snapshot.transcriptionModelInstalled = true
+        snapshot.recommendedModelRepoId = "mlx-community/Qwen3-ASR-1.7B-bf16"
+        let store = SettingsStore(snapshot: snapshot)
+
+        let marked = (store.installedModelChoices + store.downloadableModelChoices)
+            .filter { $0.title.contains("Recommended for this Mac") }
+            .map(\.spec)
+        #expect(marked == ["mlx-community/Qwen3-ASR-1.7B-bf16"])
+    }
+
+    @Test @MainActor func missingConfiguredModelOffersDownloadOfThatModel() {
+        var snapshot = makeSnapshot(transcriptionModel: "mlx-community/Confucius4-R2T2-8bit")
+        snapshot.transcriptionModelInstalled = false
+        let store = SettingsStore(snapshot: snapshot)
+        var downloaded: [String] = []
+        store.onDownloadModel = { downloaded.append($0) }
+
+        #expect(store.configuredModelDownloadRepoId == "mlx-community/Confucius4-R2T2-8bit")
+        #expect(store.installedModelChoices.isEmpty)
+        store.downloadConfiguredModel()
+        #expect(downloaded == ["mlx-community/Confucius4-R2T2-8bit"])
+
+        snapshot.transcriptionDownloadStatus = "Confucius4-R2T2-8bit 10% — Downloading…"
+        snapshot.isModelDownloadInProgress = true
+        store.sync(snapshot)
+        #expect(store.configuredModelDownloadButtonTitle == "Downloading…")
+        store.downloadConfiguredModel()
+        #expect(downloaded.count == 1)
+
+        snapshot.transcriptionDownloadStatus = nil
+        snapshot.isModelDownloadInProgress = false
+        snapshot.transcriptionModelInstalled = true
+        store.sync(snapshot)
+        #expect(store.configuredModelDownloadRepoId == nil)
+
+        let missingFolder = makeSnapshot(transcriptionModel: "/tmp/yuwp-tests-no-such-model")
+        #expect(SettingsStore(snapshot: missingFolder).configuredModelDownloadRepoId == nil)
+    }
+
+    @Test @MainActor func longVocabularyShowsPreviewUntilShowAll() {
+        var snapshot = makeSnapshot()
+        snapshot.vocabularyHints = (1...60).map { "Phrase number \($0)" }
+        let store = SettingsStore(snapshot: snapshot)
+
+        #expect(store.vocabularyNeedsShowAll)
+        #expect(store.vocabularyText(showingAll: false).count < store.vocabularyText(showingAll: true).count)
+        #expect(store.vocabularyText(showingAll: true) == snapshot.vocabularyHints.joined(separator: ", "))
+
+        snapshot.vocabularyHints = ["Yuwp", "Oppi"]
+        store.sync(snapshot)
+        #expect(!store.vocabularyNeedsShowAll)
+        #expect(store.vocabularyText(showingAll: false) == "Yuwp, Oppi")
+    }
+
     @Test @MainActor func languagePopUpMapsToModeAndFixedLanguage() {
         let store = SettingsStore(snapshot: makeSnapshot())
         var modes: [DictationLanguageMode] = []
@@ -229,10 +297,10 @@ struct SettingsStoreTests {
     @Test @MainActor func wordTimestampsSayHTTPOnlyUnderStandardIO() {
         var snapshot = makeSnapshot()
         snapshot.asrTransport = .stdio
-        #expect(SettingsStore(snapshot: snapshot).alignerDescriptionText.contains("only over HTTP"))
+        #expect(SettingsStore(snapshot: snapshot).alignerDescriptionText.contains("Network (HTTP)"))
 
         snapshot.asrTransport = .http
-        #expect(!SettingsStore(snapshot: snapshot).alignerDescriptionText.contains("only over HTTP"))
+        #expect(!SettingsStore(snapshot: snapshot).alignerDescriptionText.contains("Network (HTTP)"))
     }
 
     @Test @MainActor func serverRestartIsReportedInline() {
@@ -252,6 +320,20 @@ struct SettingsStoreTests {
         snapshot.providerState = .error("Transcription model not found")
         store.sync(snapshot)
         #expect(store.serverActivityText?.isError == true)
+    }
+
+    @Test @MainActor func serverReadyStatusClearsWhenWindowCloses() {
+        var snapshot = makeSnapshot()
+        snapshot.providerState = .starting
+        let store = SettingsStore(snapshot: snapshot)
+        store.isWindowVisible = true
+        snapshot.providerState = .ready
+        store.sync(snapshot)
+        #expect(store.serverActivityText?.text == "Transcription server ready.")
+
+        store.isWindowVisible = false
+
+        #expect(store.serverActivityText == nil)
     }
 
     @Test @MainActor func dictationServerEndpointFollowsModeAndTransport() {

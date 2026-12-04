@@ -30,7 +30,7 @@ scripts/run.sh
 1. 从菜单栏打开 Yuwp。
 2. 点击 **Grant Accessibility Permission**，在「隐私与安全性」中允许 Yuwp 使用辅助功能。
 3. 按一次快捷键，触发 macOS 的**麦克风**权限提示。
-4. 在 **Settings… → Transcription** 的 Model 弹出菜单中选择模型；本机没有的模型会先下载。
+4. 本机没有所需模型时，Yuwp 会打开 **Settings… → Transcription**。点击模型旁的 **Download**，或在 Model 弹出菜单中选择其他模型；本机没有的模型会先下载。
 
 ## 使用
 
@@ -38,11 +38,11 @@ scripts/run.sh
 
 Settings 分三个面板：
 
-- **General**：快捷键、麦克风、开始与结束提示音、麦克风面板动画。
-- **Transcription**：模型、最终准确度校正、语言、词汇提示、实验性的直接输入。
-- **Advanced**：服务器可用范围、端口与传输方式、词级时间戳、保存录音、诊断日志与 **Show Logs**，以及本地服务器的只读状态（听写、:7937 语音、:7938 Drama 3）。
+- **General**：快捷键、麦克风、开始与结束提示音、麦克风面板动画、实验性的直接输入。
+- **Transcription**：模型（所选模型不在本机时显示 Download 按钮；并按[基准测试](#基准测试)标出一个 **Recommended for this Mac**：内存 16 GB 及以上为 Qwen3-ASR 1.7B bf16，否则为 Qwen3-ASR 0.6B 4-bit）、最终准确度校正、语言、词汇提示、词级时间戳。
+- **Advanced**：转写服务器（关闭、仅本机、局域网）及其连接方式与端口、保存录音、诊断日志与 **Show Logs**、本地服务器的只读状态（听写、:7937 语音、:7938 Drama 3），以及 Yuwp 会用到网络的场合。
 
-:7936 的 HTTP API（Live Voice、realtime、其他应用、词级时间戳）需要在 Advanced 中选择 **Transport: HTTP**；Standard I/O 不开放端口。
+:7936 的 HTTP API（Live Voice、realtime、其他应用、词级时间戳）需要在 Advanced 中选择 **Connection: Network (HTTP)**；**Private pipe (Standard I/O)** 不开放端口。词级时间戳只在 HTTP 下使用。
 
 ## 命令行工具与服务器
 
@@ -200,6 +200,15 @@ scripts/build.sh
 scripts/run.sh
 ```
 
+如需在已安装的应用旁边调试 Settings，可用 `YUWP_SETTINGS_PREVIEW=1` 运行未打包的构建。它只打开 Settings，不启动 `yuwp-asr`、快捷键、事件监听、权限提示或首次引导，并读写 `Yuwp` 偏好设置域，而不是已安装应用的：
+
+```bash
+scripts/build.sh release
+YUWP_SETTINGS_PREVIEW=1 YUWP_SETTINGS_INITIAL_SECTION=transcription .build/out/Products/Release/Yuwp
+```
+
+加上 `YUWP_SETTINGS_SNAPSHOT_PATH=/tmp/settings.png` 会把窗口保存为 PNG 后退出。
+
 Swift 6.4 的 SwiftPM 使用 Swift Build，二进制文件输出到 `.build/out/Products/{Debug,Release}`。`swift build` 需要 Metal 工具链（见「安装」）来编译 mlx-swift 着色器。
 
 ## 基准测试
@@ -256,7 +265,7 @@ M3U，`--batch-model` 加载 4-bit 版本。开发集共 27 段：12 段 LibriSp
 
 ## 隐私
 
-音频在 Mac 本地处理。默认不录音，只有开启 **Save recordings** 才会保存。详细诊断日志默认关闭，可在 **Settings… → Advanced** 中打开；那里的 **Show Logs** 会在 Finder 中显示 `~/Library/Logs/yuwp-asr.log`。
+音频在 Mac 本地处理。Yuwp 只在以下情况使用网络：你选择模型时从 Hugging Face 下载；向 GitHub 检查应用更新（Sparkle）；以及你把转写服务器设为局域网时接收局域网设备的音频。默认不录音，只有开启 **Save recordings** 才会保存。详细诊断日志默认关闭，可在 **Settings… → Advanced** 中打开；那里的 **Show Logs** 会在 Finder 中显示 `~/Library/Logs/yuwp-asr.log`。
 
 ## 致谢
 

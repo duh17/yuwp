@@ -172,7 +172,7 @@ struct AppState: Sendable, Equatable {
 
         if settings.serverMode == .off {
             return AppStatusDisplay(
-                title: "Server mode is off",
+                title: "Transcription server is off",
                 symbolName: "power",
                 isEnabled: false,
                 behavior: .none
@@ -207,7 +207,7 @@ struct AppState: Sendable, Equatable {
         let symbolName: String
         switch providerState {
         case .disabled:
-            title = "Server mode is off"
+            title = "Transcription server is off"
             symbolName = "power"
         case .stopped:
             title = "Stopped"
@@ -259,7 +259,7 @@ struct AppState: Sendable, Equatable {
         guard sessionPhase == .idle else { return [] }
 
         guard settings.serverMode != .off else {
-            return [.log("Server mode is off — enable This Mac only or Local network to dictate")]
+            return [.log("Transcription server is off — turn it on in Settings → Advanced to dictate")]
         }
 
         if microphonePermission == .notDetermined {
