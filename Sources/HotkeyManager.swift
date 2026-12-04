@@ -213,7 +213,9 @@ final class HotkeyManager {
             return nil
         }
 
-        if sessionActive, keyCode == 53 { // Esc
+        // Esc, unless Command, Option or Control makes it someone else's shortcut.
+        if sessionActive, keyCode == 53,
+           event.flags.isDisjoint(with: [.maskCommand, .maskAlternate, .maskControl]) {
             Task { @MainActor in HotkeyManager.instance?.onEscapeDuringSession?() }
             return nil
         }

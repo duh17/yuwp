@@ -14,10 +14,11 @@ struct EnterInterceptionTests {
 
     /// True when the tap swallows the key-down for `keyCode`.
     @MainActor
-    private func tapSwallows(keyCode: CGKeyCode, sessionActive: Bool) throws -> Bool {
+    private func tapSwallows(keyCode: CGKeyCode, flags: CGEventFlags = [], sessionActive: Bool) throws -> Bool {
         HotkeyManager.sessionActive = sessionActive
         defer { HotkeyManager.sessionActive = false }
         let event = try #require(CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: true))
+        event.flags = flags
         let proxy = try #require(OpaquePointer(bitPattern: 1))
         guard let passed = HotkeyManager.eventTapCallback(proxy, .keyDown, event, nil) else { return true }
         passed.release()
@@ -29,6 +30,16 @@ struct EnterInterceptionTests {
     func sessionKeysAreSwallowedOnlyWhileListening(keyCode: CGKeyCode) throws {
         #expect(try tapSwallows(keyCode: keyCode, sessionActive: true))
         #expect(try !tapSwallows(keyCode: keyCode, sessionActive: false))
+    }
+
+    @Test(arguments: [CGEventFlags.maskCommand, .maskAlternate, .maskControl])
+    @MainActor
+    func modifiedEscPassesThroughWhileListening(modifier: CGEventFlags) throws {
+        #expect(try !tapSwallows(keyCode: 53, flags: modifier, sessionActive: true))
+    }
+
+    @Test @MainActor func shiftEscIsSwallowedWhileListening() throws {
+        #expect(try tapSwallows(keyCode: 53, flags: .maskShift, sessionActive: true))
     }
 
     @Test @MainActor func otherKeysPassThroughWhileListening() throws {

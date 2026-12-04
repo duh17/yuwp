@@ -23,7 +23,7 @@ private final class LockedBox<T>: @unchecked Sendable {
     }
 }
 
-private final class NativeASRStdioBridge: @unchecked Sendable {
+final class NativeASRStdioBridge: @unchecked Sendable {
     private enum BridgeError: Error {
         case closed
         case timeout
@@ -881,7 +881,7 @@ fileprivate final class NativeASRUnavailableSession: SttSession, @unchecked Send
 
 /// Stdio-based STT session communicating with yuwp-asr over framed stdin/stdout.
 /// Audio feeds are serialized on a background queue to avoid blocking the audio thread.
-fileprivate final class NativeASRStdioSession: SttSession, @unchecked Sendable {
+final class NativeASRStdioSession: SttSession, @unchecked Sendable {
     var onUpdate: ((TranscriptUpdate) -> Void)?
     var onError: ((String) -> Void)?
     var debugSessionID: String? { sessionIDBox.get() }
@@ -950,9 +950,10 @@ fileprivate final class NativeASRStdioSession: SttSession, @unchecked Sendable {
         }
     }
 
+    /// Captures `self` strongly: the owner usually releases the session right after
+    /// cancelling, and the server must still hear the discard (one bounded request).
     func discard() {
-        queue.async { [weak self] in
-            guard let self else { return }
+        queue.async { [self] in
             self.pendingChunks.removeAll(keepingCapacity: false)
             guard let sid = self.sessionId else { return }
             self.sessionId = nil
@@ -1070,9 +1071,9 @@ final class NativeASRSession: SttSession, @unchecked Sendable {
         }
     }
 
+    /// Captures `self` strongly, like the stdio session: the discard outlives the owner.
     func discard() {
-        queue.async { [weak self] in
-            guard let self else { return }
+        queue.async { [self] in
             self.pendingChunks.removeAll(keepingCapacity: false)
             guard let sid = self.sessionId else { return }
             self.sessionId = nil

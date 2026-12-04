@@ -55,7 +55,7 @@ struct GeneralSettingsPane: View {
                 )) {
                     Text("Hold to talk")
                     Text(isDoubleTapShortcut
-                        ? "Double-tap shortcuts only start and stop with a tap."
+                        ? "Not available with a double-tap shortcut."
                         : "Hold the shortcut while you speak; release to finish. A quick tap still starts and stops.")
                 }
                 .disabled(isDoubleTapShortcut)
