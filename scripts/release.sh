@@ -2,7 +2,7 @@
 # Build, sign, notarize, and package a Yuwp release.
 #
 # Usage: release.sh <version>
-#   e.g.: release.sh 0.2.0
+#   e.g.: release.sh 0.4.0
 #
 # Required environment variables:
 #   YUWP_SIGN_IDENTITY  — Developer ID Application identity
