@@ -2,6 +2,14 @@
 
 Instructions for AI coding agents working on this codebase.
 
+## Goals
+
+- **Private:** audio and text never leave the Mac. No cloud fallback, no telemetry.
+- **Just works:** dictation is always available. Installs and updates never leave it broken; failures fall back instead of stopping.
+- **Fast:** text appears as you speak, and the final text lands within a fraction of a second of stopping.
+- **One local voice stack:** speech in (dictation, subtitles) and speech out (TTS, Live Voice) share one engine and one settings window.
+- **Simple:** good defaults; a setting earns its place only if people change it.
+
 ## Architecture
 
 Dictation flows from hotkey → AudioCapture → NativeASRProvider → `yuwp-asr serve` → text injection. StreamingSession owns encoder caching, KV reuse, and prefix rollback.
@@ -133,7 +141,10 @@ Override host/port with `--host` / `--port` flags.
 
 ### Swift
 - Swift 6 strict concurrency (swift-tools-version: 6.4, Xcode 27 / Swift 6.4)
-- No SwiftUI — pure AppKit for minimal overhead
+- AppKit app; SwiftUI only inside Settings. The panes (`SettingsView.swift`) are SwiftUI `Form`s that
+  `SettingsWindowController` hosts with `NSHostingController` in an AppKit `NSTabViewController`, and the
+  AppKit `ShortcutRecorderView` enters them through `NSViewRepresentable`. App lifecycle, menu bar, hotkeys,
+  `MicPanel`, text injection and everything else stay AppKit; add no SwiftUI outside Settings.
 - No Xcode project — Swift Package only (`swift build` / `swift run`)
 - Target macOS 14+
 - No force unwraps in production code

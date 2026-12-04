@@ -2,9 +2,11 @@
 
 [中文](README.zh.md)
 
-Yuwp is a local dictation app for macOS. Press a hotkey and speak to enter text in the app you're using.
+Yuwp is free, open-source (MIT) dictation for Apple Silicon Macs. Press a hotkey and talk: your words appear in the app you're using as you speak, and the final text lands a fraction of a second after you stop ([benchmarks](#benchmarks)).
 
-It runs Qwen3-ASR or Confucius4-R2T2 on Apple Silicon using Swift and MLX. Once the model is on disk, audio stays on the Mac. Yuwp inserts text through the Accessibility API, uses key events in terminals, and falls back to the clipboard if those methods fail.
+Qwen3-ASR or Confucius4-R2T2 runs on the Mac, ported to Swift and MLX. There is no account, no subscription, no cloud fallback and no telemetry; Yuwp goes online only to download models and check for updates ([Privacy](#privacy)). It inserts text through the Accessibility API, uses key events in terminals, and falls back to the clipboard if those methods fail.
+
+The same engine is a local OpenAI-compatible voice API for your scripts and agents: realtime transcription with end-of-turn detection, file transcription and subtitles, and text-to-speech.
 
 ## Requirements
 
