@@ -25,7 +25,7 @@ let package = Package(
                 "YuwpVocabulary",
             ],
             path: "Sources",
-            exclude: ["NativeASR", "NativeTTS", "NativeMusic", "yuwp-music", "YuwpHTTPServerSupport", "ASRServerSupport", "ASRIPC", "asr-test", "tts-test", "yuwp-tts", "asr-bench", "asr-stream-test", "yuwp-asr", "align-test", "asr-stitch-debug", "NemotronTranscribe", "YuwpVocabulary"]
+            exclude: ["NativeASR", "NativeTTS", "NativeMusic", "yuwp-music", "YuwpHTTPServerSupport", "ASRServerSupport", "ASRIPC", "asr-test", "tts-test", "yuwp-tts", "asr-bench", "asr-stream-test", "yuwp-asr", "align-test", "asr-stitch-debug", "NemotronTranscribe", "CohereTranscribe", "YuwpVocabulary"]
         ),
         .target(
             name: "YuwpHTTPServerSupport",
@@ -63,6 +63,19 @@ let package = Package(
                 .product(name: "Transformers", package: "swift-transformers"),
             ],
             path: "Sources/NemotronTranscribe"
+        ),
+        .target(
+            name: "CohereTranscribe",
+            dependencies: [
+                "NativeASR",
+                .product(name: "MLX", package: "mlx-swift"),
+                .product(name: "MLXNN", package: "mlx-swift"),
+                .product(name: "MLXFast", package: "mlx-swift"),
+                .product(name: "MLXFFT", package: "mlx-swift"),
+                .product(name: "MLXRandom", package: "mlx-swift"),
+                .product(name: "Transformers", package: "swift-transformers"),
+            ],
+            path: "Sources/CohereTranscribe"
         ),
         .target(
             name: "NativeTTS",
@@ -133,7 +146,7 @@ let package = Package(
         ),
         .target(
             name: "ASRServerSupport",
-            dependencies: ["NativeASR", "NemotronTranscribe", "ASRIPC", "YuwpVocabulary"],
+            dependencies: ["NativeASR", "NemotronTranscribe", "CohereTranscribe", "ASRIPC", "YuwpVocabulary"],
             path: "Sources/ASRServerSupport"
         ),
         .executableTarget(
@@ -153,7 +166,7 @@ let package = Package(
         ),
         .testTarget(
             name: "YuwpTests",
-            dependencies: ["Yuwp", "NativeASR", "NemotronTranscribe", "NativeTTS", "NativeMusic", "ASRServerSupport", "ASRIPC", "YuwpHTTPServerSupport", "yuwp_tts", "YuwpVocabulary"],
+            dependencies: ["Yuwp", "NativeASR", "NemotronTranscribe", "CohereTranscribe", "NativeTTS", "NativeMusic", "ASRServerSupport", "ASRIPC", "YuwpHTTPServerSupport", "yuwp_tts", "YuwpVocabulary"],
             path: "Tests",
             exclude: ["fixtures"]
         ),

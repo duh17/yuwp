@@ -1,0 +1,293 @@
+// Cohere Transcribe 2 — prompt, greedy decoding and the batch-role API.
+//
+// The decoder prompt is the processor's template
+// `▁<|startofcontext|><|startoftranscript|><|pnc|><|verbatim|><|<lang>|>`, built
+// from the checkpoint's own tokenizer. `<|unklang|>` lets the model detect the
+// language. Decoding is greedy and stops at `<|endoftext|>`; the prompt is not
+// part of the output. Audio longer than 35 s is split at quiet points, as the
+// reference feature extractor does, so a long file is never silently truncated.
+
+import Foundation
+import MLX
+import NativeASR
+import Tokenizers
+
+public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
+    /// The 14 languages the checkpoint serves (`processor_config.json`).
+    static let languages: Set<String> = [
+        "ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh",
+    ]
+    /// Chinese and Japanese are written without spaces, which decides how the
+    /// chunks of a long audio are joined.
+    static let noSpaceLanguages: Set<String> = ["ja", "zh"]
+    /// The processor's prompt template, up to the transcript mode and language slots.
+    static let promptStart = ["▁", "<|startofcontext|>", "<|startoftranscript|>", "<|pnc|>"]
+    /// generation_config.json's `max_length`: the prompt plus the transcript.
+    static let maxSequenceLength = 512
+
+    public let descriptor: ASRModelDescriptor
+    private let config: CohereTranscribeConfig
+    private let encoder: CohereEncoder
+    private let decoder: CohereDecoder
+    private let tokenizer: any Tokenizer
+    private let frontEnd = CohereAudioFrontEnd()
+    private let promptIDs: CoherePromptIDs
+
+    /// The checkpoint's two transcript styles. The batch API asks for verbatim
+    /// today; `clean` drops fillers and repetitions instead of keeping them.
+    enum TranscriptMode: String {
+        case verbatim
+        case clean
+    }
+
+    private struct CoherePromptIDs {
+        let verbatim: Int
+        let clean: Int
+        let unknownLanguage: Int
+        let languages: [String: Int]
+        let start: [Int]
+
+        func tokens(language: String?, mode: TranscriptMode) -> [Int] {
+            start + [
+                mode == .clean ? clean : verbatim,
+                language.flatMap { languages[$0] } ?? unknownLanguage,
+            ]
+        }
+    }
+
+    private init(
+        descriptor: ASRModelDescriptor,
+        config: CohereTranscribeConfig,
+        encoder: CohereEncoder,
+        decoder: CohereDecoder,
+        tokenizer: any Tokenizer,
+        promptIDs: CoherePromptIDs
+    ) {
+        self.descriptor = descriptor
+        self.config = config
+        self.encoder = encoder
+        self.decoder = decoder
+        self.tokenizer = tokenizer
+        self.promptIDs = promptIDs
+    }
+
+    // MARK: - Loading
+
+    public static func load(_ descriptor: ASRModelDescriptor) throws -> CohereTranscriber {
+        let directory = descriptor.directory
+        fputs("[Cohere] Loading model from \(directory.path)...\n", stderr)
+        let started = Date()
+        let config = try CohereTranscribeConfig.load(from: directory)
+        let tokenizer = try loadTokenizer(directory)
+        let weights = try CohereWeights(directory: directory)
+        let encoder = try CohereEncoder(config: config.encoder, weights: weights)
+        let decoder = try CohereDecoder(config: config.decoder, weights: weights)
+        let promptIDs = try promptIDs(config: config, tokenizer: tokenizer)
+        eval(weights.all)
+        fputs("[Cohere] Model loaded in \(String(format: "%.1f", Date().timeIntervalSince(started)))s"
+            + " (\(weights.convLayout == .mlx ? "converted MLX" : "official PyTorch") weight layout)\n", stderr)
+        return CohereTranscriber(
+            descriptor: descriptor, config: config, encoder: encoder, decoder: decoder, tokenizer: tokenizer,
+            promptIDs: promptIDs
+        )
+    }
+
+    static func loadTokenizer(_ directory: URL) throws -> any Tokenizer {
+        final class Box: @unchecked Sendable { var result: Result<any Tokenizer, Error>? }
+        let box = Box()
+        let done = DispatchSemaphore(value: 0)
+        Task.detached {
+            do { box.result = .success(try await AutoTokenizer.from(modelFolder: directory)) }
+            catch { box.result = .failure(error) }
+            done.signal()
+        }
+        done.wait()
+        guard let result = box.result else { throw CohereTranscribeError.unusableTokenizer("load did not finish") }
+        return try result.get()
+    }
+
+    /// The prompt's six ids: the `▁` decoder start, then the template's tokens from
+    /// the checkpoint's own tokenizer (one id each, or the checkpoint is unusable).
+    private static func promptIDs(
+        config: CohereTranscribeConfig, tokenizer: any Tokenizer
+    ) throws -> CoherePromptIDs {
+        func id(_ token: String) throws -> Int {
+            guard let value = tokenizer.convertTokenToId(token) else {
+                throw CohereTranscribeError.unusableTokenizer("\(token) is not a single token")
+            }
+            return value
+        }
+        var start: [Int] = []
+        for token in promptStart {
+            start.append(try id(token))
+        }
+        var languageIDs: [String: Int] = [:]
+        for language in languages {
+            languageIDs[language] = try id("<|\(language)|>")
+        }
+        let promptIDs = CoherePromptIDs(
+            verbatim: try id("<|verbatim|>"),
+            clean: try id("<|clean|>"),
+            unknownLanguage: try id("<|unklang|>"),
+            languages: languageIDs,
+            start: start
+        )
+        guard start.first == config.decoder.decoderStartTokenID else {
+            throw CohereTranscribeError.unusableTokenizer(
+                "\(promptStart[0]) is token \(start.first ?? -1), the config's decoder start is "
+                    + "\(config.decoder.decoderStartTokenID)"
+            )
+        }
+        return promptIDs
+    }
+
+    // MARK: - Warmup
+
+    public func warmup() throws {
+        let started = Date()
+        // Two seconds of quiet noise: enough to run the encoder, a few decoder steps.
+        let noise = (0 ..< CohereAudioFrontEnd.sampleRate * 2).map { _ in Float.random(in: -0.001 ... 0.001) }
+        _ = try transcribe(audio: noise, request: BatchASRRequest(language: "en"), maxNewTokens: 4)
+        MLX.Memory.clearCache()
+        fputs("[Cohere] Warmup complete in \(String(format: "%.1f", Date().timeIntervalSince(started)))s\n", stderr)
+    }
+
+    // MARK: - Transcription
+
+    public func transcribe(audio: [Float], request: BatchASRRequest) throws -> TranscriptionResult {
+        try transcribe(audio: audio, request: request, maxNewTokens: nil)
+    }
+
+    func transcribe(audio: [Float], request: BatchASRRequest, maxNewTokens: Int?) throws -> TranscriptionResult {
+        guard request.task == .transcribe else { throw BatchASRError.unsupportedTask(family: descriptor.family) }
+        let started = Date()
+        let duration = Double(audio.count) / Double(CohereAudioFrontEnd.sampleRate)
+        let language = Self.promptLanguage(request.language)
+        func result(_ text: String) -> TranscriptionResult {
+            TranscriptionResult(
+                text: text, language: request.language, audioDuration: duration,
+                processingTime: Date().timeIntervalSince(started)
+            )
+        }
+        guard audio.count >= CohereAudioFrontEnd.hopLength else { return result("") }
+
+        var texts: [String] = []
+        for range in CohereAudioFrontEnd.chunkRanges(audio) {
+            let ids = try transcribeTokens(
+                audio: Array(audio[range]), language: language, maxNewTokens: maxNewTokens
+            )
+            texts.append(
+                tokenizer.decode(tokens: ids, skipSpecialTokens: true)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+        }
+        return result(Self.join(texts, language: language))
+    }
+
+    /// The prompt language: one of the checkpoint's 14 codes, or nil to let the
+    /// model detect it.
+    static func promptLanguage(_ language: String?) -> String? {
+        guard let normalized = normalizeLanguageCode(language)?.lowercased(),
+              let code = normalized.split(separator: "-").first.map(String.init),
+              languages.contains(code)
+        else { return nil }
+        return code
+    }
+
+    /// Join the transcripts of a long audio's chunks: without a space for Chinese
+    /// and Japanese (and for a detected language whose text is mostly CJK/kana),
+    /// with one otherwise.
+    static func join(_ texts: [String], language: String?) -> String {
+        let nonEmpty = texts.filter { !$0.isEmpty }
+        guard let first = nonEmpty.first else { return "" }
+        guard nonEmpty.count > 1 else { return first }
+        let joined = ([first.trimmedEnd()] + nonEmpty.dropFirst().map { $0.trimmed() }).joined()
+        if let language { return noSpaceLanguages.contains(language) ? joined : spaced(nonEmpty) }
+        return isMostlyChineseOrJapanese(joined) ? joined : spaced(nonEmpty)
+    }
+
+    private static func spaced(_ texts: [String]) -> String {
+        guard let first = texts.first else { return "" }
+        return ([first.trimmedEnd()] + texts.dropFirst().map { $0.trimmed() }).joined(separator: " ")
+    }
+
+    static func isMostlyChineseOrJapanese(_ text: String) -> Bool {
+        var letters = 0
+        var cjk = 0
+        for scalar in text.unicodeScalars where CharacterSet.letters.contains(scalar) {
+            letters += 1
+            if isChineseOrJapanese(scalar) { cjk += 1 }
+        }
+        return 2 * cjk > letters
+    }
+
+    private static func isChineseOrJapanese(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x4E00 ... 0x9FFF, 0x3400 ... 0x4DBF, 0x20000 ... 0x2A6DF, 0x2A700 ... 0x2B73F,
+             0x2B740 ... 0x2B81F, 0x2B820 ... 0x2CEAF, 0xF900 ... 0xFAFF, 0x2F800 ... 0x2FA1F,
+             0x3040 ... 0x30FF, 0x31F0 ... 0x31FF, 0xFF66 ... 0xFF9F:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// The decoder prompt for a request language (exposed for tests).
+    func promptTokenIDs(language: String?, mode: TranscriptMode = .verbatim) -> [Int] {
+        promptIDs.tokens(language: Self.promptLanguage(language), mode: mode)
+    }
+
+    // MARK: - One chunk
+
+    /// The encoder pass for one chunk of audio: its last hidden state and how many
+    /// frames the audio really has.
+    func encode(_ audio: [Float]) -> (hidden: MLXArray, validFrames: Int) {
+        let (features, validFrames) = frontEnd.features(audio)
+        guard validFrames > 0, features.dim(0) > 0 else {
+            return (MLXArray.zeros([1, 0, config.encoder.hiddenSize]), 0)
+        }
+        return encoder(features.asType(.bfloat16), validFrames: validFrames)
+    }
+
+    /// Greedy token ids for one chunk of audio (at most 35 s).
+    func transcribeTokens(audio: [Float], language: String?, maxNewTokens: Int?) throws -> [Int] {
+        let (hidden, encodedFrames) = encode(audio)
+        guard encodedFrames > 0, hidden.dim(1) > 0 else { return [] }
+        let cross = decoder.crossState(encoderHidden: hidden, validFrames: encodedFrames)
+
+        let prompt = promptIDs.tokens(language: language, mode: .verbatim)
+        var cache = CohereDecoderCache(layers: config.decoder.layers)
+        var logits = decoder(
+            inputIDs: prompt.map(Int32.init), cachedTokens: 0, cache: &cache, cross: cross
+        )
+        let limit = min(
+            maxNewTokens ?? Self.maxSequenceLength,
+            max(0, Self.maxSequenceLength - prompt.count),
+            config.decoder.maxPositionEmbeddings - prompt.count
+        )
+        var generated: [Int] = []
+        var cached = prompt.count
+        while generated.count < limit {
+            let next = argMax(logits, axis: -1).item(Int.self)
+            if next == config.decoder.eosTokenID { break }
+            generated.append(next)
+            guard generated.count < limit else { break }
+            logits = decoder(
+                inputIDs: [Int32(next)], cachedTokens: cached, cache: &cache, cross: cross
+            )
+            cached += 1
+            if generated.count % 64 == 0 { MLX.Memory.clearCache() }
+        }
+        return generated
+    }
+}
+
+private extension String {
+    func trimmed() -> String { trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    func trimmedEnd() -> String {
+        var text = self
+        while let last = text.last, last.isWhitespace { text.removeLast() }
+        return text
+    }
+}

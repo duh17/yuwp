@@ -1,3 +1,4 @@
+import CohereTranscribe
 import Foundation
 import NativeASR
 import NemotronTranscribe
@@ -52,5 +53,7 @@ public func loadBatchTranscriber(at directory: URL) throws -> any BatchASRTransc
         return try Qwen3ASRTranscriber.load(descriptor)
     case .nemotronTranscribe:
         return try NemotronTranscriber.load(descriptor)
+    case .cohereTranscribe2:
+        return try CohereTranscriber.load(descriptor)
     }
 }

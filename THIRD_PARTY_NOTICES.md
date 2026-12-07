@@ -79,6 +79,15 @@ The packaged macOS app also ships these notices plus the vendored license files 
   The generation-loop guardrail follows the Nemotron model card, which adapts Qwen3-ASR's
   repetition fix (Apache License 2.0).
 
+### Cohere Transcribe 2 (native port)
+
+- Upstream model card: <https://huggingface.co/CohereLabs/cohere-transcribe-2.0>
+- What Yuwp ships: a Swift/MLX port in `Sources/CohereTranscribe` of the model's reference
+  implementation (`modeling_cohere_asr_v2.py`, `feature_extraction_cohere_asr.py`): log-mel front end,
+  FastConformer encoder, Transformer decoder and the transcription prompt
+- License: Apache License 2.0
+- Vendored license text: `third_party/licenses/Apache-2.0.txt`
+
 ### Swift Transformers / Hugging Face Swift
 
 - Upstreams:
@@ -238,6 +247,13 @@ party dependencies of the product.
 - Role in Yuwp: optional runtime-downloaded streaming ASR weights. Same Qwen3-ASR graph; Yuwp selects the 160 ms longest-stable-prefix loop when the model card's `base_model` is `netease-youdao/Confucius4-R2T2`.
 - License: NetEase Youdao Model Use License (personal / small commercial use as published with the weights). Not Apache 2.0.
 - Weights are not bundled in the DMG; users download them from Hugging Face.
+
+### Cohere Transcribe 2
+
+- Upstream model card: <https://huggingface.co/CohereLabs/cohere-transcribe-2.0>
+- Role in Yuwp: optional batch-role ASR weights (`--batch-model`, `yuwp-asr transcribe --model`)
+- License: Apache License 2.0
+- Weights are not bundled in the repository or DMG; users download them from Hugging Face.
 
 ### NVIDIA Nemotron 3.5 Transcribe
 

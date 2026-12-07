@@ -191,6 +191,8 @@ With the sidecar, the batch role reports `native_timestamps: true`, and subtitle
 
 Batch requests can also set `speaker_labels=true` (transcript with `<spk:N>` tags, IDs local to each chunk) or `translate_to=<language>`, with `response_format` `json` or `text`. A batch model that lacks the capability returns a 400 whose `param` names the field. `GET /v1/info` reports `roles.live` and `roles.batch` with each model's family and capabilities.
 
+[Cohere Transcribe 2](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) is a second optional batch-role family: a 2B FastConformer encoder with a Transformer decoder that transcribes the 14 languages `ar de el en es fr it ja ko nl pl pt vi zh` and detects the language when none is given. It is offline only (`streaming: none`), so it cannot be the live model. Yuwp loads either the official snapshot or a converted MLX directory (told apart by the `conversion.json` marker file), and splits audio longer than 35 s at quiet points rather than truncating it. It has no prompt context, no speaker tags and no timestamp head, so `speaker_labels` and `translate_to` are its 400s and subtitles fall back to the forced aligner.
+
 `--batch-chunking automatic|vad|energy` affects batch jobs, not live streaming. Explicit `vad` falls back to energy if batch VAD cannot load. The legacy `--disable-vad` flag also turns off streaming VAD. `GET /v1/info` reports the requested batch mode, the plain-transcription resolution, and whether batch VAD is available. Subtitle JSON with `debug=true` shows the actual subtitle chunk boundaries.
 
 TTS HTTP server:

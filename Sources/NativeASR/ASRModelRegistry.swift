@@ -9,6 +9,8 @@ public enum ASRModelFamily: String, Sendable, CaseIterable {
     case confucius4R2T2 = "confucius4-r2t2"
     /// NVIDIA's offline speech LM: speech and Sortformer experts with a Nemotron-H decoder.
     case nemotronTranscribe = "nemotron-transcribe"
+    /// Cohere's 2B offline FastConformer encoder + Transformer decoder, 14 languages.
+    case cohereTranscribe2 = "cohere-transcribe-2"
 }
 
 /// How a model can serve live dictation.
@@ -56,6 +58,13 @@ public extension ASRModelFamily {
             return ASRModelCapabilities(
                 streaming: .none, batch: true, contextHints: true, speakerLabels: true,
                 translation: true, nativeTimestamps: timestampHead, approximateMemoryBytes: weightBytes
+            )
+        case .cohereTranscribe2:
+            // An encoder-decoder over the whole utterance: batch only, its own 14
+            // languages, and no prompt context, speakers or word timing.
+            return ASRModelCapabilities(
+                streaming: .none, batch: true, contextHints: false, speakerLabels: false,
+                translation: false, nativeTimestamps: false, approximateMemoryBytes: weightBytes
             )
         }
     }
@@ -113,6 +122,8 @@ public struct ASRModelDescriptor: Sendable, Equatable {
             family = declaresR2T2Lineage(directory) ? .confucius4R2T2 : .qwen3ASR
         case "nemotron_transcribe":
             family = .nemotronTranscribe
+        case "cohere_asr_v2":
+            family = .cohereTranscribe2
         default:
             throw ASRModelDescriptorError.unsupportedModelType(modelType, directory)
         }
