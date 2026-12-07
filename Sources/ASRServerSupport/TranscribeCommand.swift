@@ -4,7 +4,7 @@ import NativeASR
 public enum YuwpTranscribeSupport {
     public static func runCLI(arguments: [String], programName: String = "yuwp-asr transcribe") -> Int32 {
         do {
-            let config = try parseCLI(arguments: arguments)
+            let config = try parseTranscribeCLI(arguments: arguments)
             try run(config: config)
             return 0
         } catch CLIError.help {
@@ -24,14 +24,24 @@ public enum YuwpTranscribeSupport {
     }
 }
 
-private enum OutputFormat: String {
+enum OutputFormat: String {
     case text
     case json
     case srt
     case vtt
 }
 
-private struct CLIConfig {
+/// What times the words. `none` keeps `--format json` on the plain transcription
+/// path, so no aligner is loaded and no second model pass runs.
+enum TranscribeTimestampSource: String {
+    case native
+    case aligner
+    /// `--timestamp-source none`: transcribe only. Spelled `disabled` in code because a
+    /// bare `.none` on an optional of this type means `Optional.none`.
+    case disabled = "none"
+}
+
+struct CLIConfig {
     let audioPath: String
     let modelSpec: String?
     let format: OutputFormat
@@ -39,7 +49,7 @@ private struct CLIConfig {
     let language: String?
     let debug: Bool
     /// nil: the model's own timestamps when it has them, else the aligner.
-    let timestampSource: String?
+    let timestampSource: TranscribeTimestampSource?
 }
 
 private struct JSONSegment: Codable {
@@ -59,7 +69,7 @@ private struct JSONOutput: Codable {
     let debug: BatchSubtitleDebug?
 }
 
-private enum CLIError: LocalizedError {
+enum CLIError: LocalizedError {
     case help
     case usage
     case missingModel
@@ -67,6 +77,7 @@ private enum CLIError: LocalizedError {
     case invalidFormat
     case unknownOption(String)
     case alignerRequired(format: String)
+    case timestampsDisabled(format: String)
     case debugRequiresJSON
     case invalidTimestampSource
     case noNativeTimestamps
@@ -85,10 +96,12 @@ private enum CLIError: LocalizedError {
             return "Unknown option: \(flag)"
         case .alignerRequired(let format):
             return "\(format) output requires the Qwen3 forced aligner model to be installed locally."
+        case .timestampsDisabled(let format):
+            return "\(format) output needs word timing; drop --no-timestamps / --timestamp-source none."
         case .debugRequiresJSON:
             return "--debug currently requires --format json"
         case .invalidTimestampSource:
-            return "--timestamp-source must be native or aligner"
+            return "--timestamp-source must be native, aligner or none"
         case .noNativeTimestamps:
             return "--timestamp-source native needs a model with its own timestamp head (Nemotron Transcribe with ctc_timestamp/)."
         }
@@ -105,9 +118,11 @@ private func printUsage(programName: String) {
       --output <path>               Write output to a file instead of stdout
       --language <lang>             Language hint
       --debug                       Include chunk/alignment debug metadata in JSON output
-      --timestamp-source <native|aligner>
+      --timestamp-source <native|aligner|none>
                                     Word timing for json/srt/vtt (default: the model's own
                                     timestamp head when it has one, else the forced aligner)
+      --no-timestamps               Same as --timestamp-source none: transcribe only, so
+                                    no forced aligner is loaded (json or text)
 
     Examples:
       \(programName) sample.m4a
@@ -118,7 +133,7 @@ private func printUsage(programName: String) {
     """, stderr)
 }
 
-private func parseCLI(arguments: [String]) throws -> CLIConfig {
+func parseTranscribeCLI(arguments: [String]) throws -> CLIConfig {
     var args = arguments
     if args.contains("--help") || args.contains("-h") {
         throw CLIError.help
@@ -133,7 +148,7 @@ private func parseCLI(arguments: [String]) throws -> CLIConfig {
     var outputPath: String?
     var language: String?
     var debug = false
-    var timestampSource: String?
+    var timestampSource: TranscribeTimestampSource?
 
     while !args.isEmpty {
         let flag = args.removeFirst()
@@ -157,9 +172,12 @@ private func parseCLI(arguments: [String]) throws -> CLIConfig {
             debug = true
         case "--timestamp-source":
             guard !args.isEmpty else { throw CLIError.missingValue(flag) }
-            let value = args.removeFirst().lowercased()
-            guard value == "native" || value == "aligner" else { throw CLIError.invalidTimestampSource }
+            guard let value = TranscribeTimestampSource(rawValue: args.removeFirst().lowercased()) else {
+                throw CLIError.invalidTimestampSource
+            }
             timestampSource = value
+        case "--no-timestamps":
+            timestampSource = .disabled
         default:
             throw CLIError.unknownOption(flag)
         }
@@ -167,6 +185,9 @@ private func parseCLI(arguments: [String]) throws -> CLIConfig {
 
     if debug, format != .json {
         throw CLIError.debugRequiresJSON
+    }
+    if timestampSource == .disabled, format == .srt || format == .vtt {
+        throw CLIError.timestampsDisabled(format: format.rawValue)
     }
 
     return CLIConfig(
@@ -300,6 +321,25 @@ private final class LocalBatchTranscriptionService: BatchTranscriptionServing, @
     }
 }
 
+/// Which mechanism times the words for this invocation. Planning it separately from
+/// loading keeps `none` provably off the aligner path: only `.aligner` loads it.
+enum SubtitleTimingPlan: Equatable {
+    case none
+    case native
+    case aligner
+}
+
+func subtitleTimingPlan(
+    format: OutputFormat,
+    requested: TranscribeTimestampSource?,
+    hasNativeTimestamps: Bool
+) -> SubtitleTimingPlan {
+    guard format != .text, requested != .disabled else { return .none }
+    if requested == .aligner { return .aligner }
+    if requested == .native || hasNativeTimestamps { return .native }
+    return .aligner
+}
+
 private func run(config: CLIConfig) throws {
     let audioURL = try validatePathExists(config.audioPath, label: "Audio file")
     guard let modelURL = YuwpModelSupport.resolveConfiguredModelURL(explicitSpec: config.modelSpec) else {
@@ -308,11 +348,21 @@ private func run(config: CLIConfig) throws {
 
     let transcriber = try loadBatchTranscriber(at: modelURL)
     let hasNativeTimestamps = transcriber.descriptor.capabilities.nativeTimestamps
-    if config.timestampSource == "native", !hasNativeTimestamps { throw CLIError.noNativeTimestamps }
-    // The aligner loads only when it will time the words.
-    let useNative = config.timestampSource == "native" || (config.timestampSource == nil && hasNativeTimestamps)
-    let timestamps: SubtitleTimestampSource? = config.format == .text ? nil
-        : useNative ? .native : try loadDefaultAligner().map { .aligner($0) }
+    if config.timestampSource == .native, !hasNativeTimestamps { throw CLIError.noNativeTimestamps }
+    // The aligner loads only when it will time the words; `none` never loads it.
+    let timestamps: SubtitleTimestampSource?
+    switch subtitleTimingPlan(
+        format: config.format,
+        requested: config.timestampSource,
+        hasNativeTimestamps: hasNativeTimestamps
+    ) {
+    case .none:
+        timestamps = nil
+    case .native:
+        timestamps = .native
+    case .aligner:
+        timestamps = try loadDefaultAligner().map { .aligner($0) }
+    }
     let vad = loadDefaultVAD()
     let service = LocalBatchTranscriptionService(transcriber: transcriber)
 

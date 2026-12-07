@@ -187,7 +187,7 @@ Nemotron's own word timestamps come from its CTC timestamp head, which quantized
 scripts/fetch_nemotron_timestamp_head.py --model-dir <nemotron-dir>
 ```
 
-With the sidecar, the batch role reports `native_timestamps: true`, and subtitles and word timings use the head by default. The head reuses the encoder pass that produced the transcript and force-aligns that transcript to its CTC frames (40 ms). Chinese and Japanese are timed per character, other languages per word. Alignment follows NeMo's `MultiSpeakerSOTWordTimestampAligner` in its no-speaker mode and matches it word for word. A request field `timestamp_source=native|aligner` picks the timing (json, srt and vtt only). `aligner` needs `--aligner-model`; `native` needs the sidecar, otherwise the 400 names `timestamp_source`. `GET /v1/info` reports the default as `timestamp_source`, and `yuwp-asr transcribe` takes `--timestamp-source`.
+With the sidecar, the batch role reports `native_timestamps: true`, and subtitles and word timings use the head by default. The head reuses the encoder pass that produced the transcript and force-aligns that transcript to its CTC frames (40 ms). Chinese and Japanese are timed per character, other languages per word. Alignment follows NeMo's `MultiSpeakerSOTWordTimestampAligner` in its no-speaker mode and matches it word for word. A request field `timestamp_source=native|aligner` picks the timing (json, srt and vtt only). `aligner` needs `--aligner-model`; `native` needs the sidecar, otherwise the 400 names `timestamp_source`. `GET /v1/info` reports the default as `timestamp_source`, and `yuwp-asr transcribe` takes `--timestamp-source` (or `--no-timestamps`, which skips word timing and the aligner).
 
 Batch requests can also set `speaker_labels=true` (transcript with `<spk:N>` tags, IDs local to each chunk) or `translate_to=<language>`, with `response_format` `json` or `text`. A batch model that lacks the capability returns a 400 whose `param` names the field. `GET /v1/info` reports `roles.live` and `roles.batch` with each model's family and capabilities.
 
@@ -386,14 +386,34 @@ Given identical log-mels and MLX's own `mlx.metallib`, the Swift port matches ml
 
 ### Cohere Transcribe 2 vs R2T2 (batch)
 
-M3U. One process per clip through `yuwp-asr transcribe`, so every clock carries the model load a fresh final pass would carry. RTF is the model pass alone (`audio / processingTime`, higher is faster); `/usr/bin/time` wall over audio, load included, is 0.148 for Cohere and 0.107 for R2T2. Peak memory is `/usr/bin/time`'s peak memory footprint, which also counts MLX's GPU buffers, next to the maximum resident set size. Reproduce both sets with `scripts/cohere_asr_bench.py` (`--corpus librispeech`, `--corpus samples`).
+M3U. One process per clip through `yuwp-asr transcribe --format json --timestamp-source none`, so no forced aligner loads and every clock and both memory figures belong to the batch model alone. Inference speed is `audio / processingTime` from the CLI's own JSON, the model pass without process start or load (higher is faster); cold wall/audio is `/usr/bin/time` wall over audio for that same process, which adds start, model load and audio decode (lower is faster). Peak memory is `/usr/bin/time`'s peak memory footprint, which also counts MLX's GPU buffers, next to the maximum resident set size. Load is the second of two runs on half a second of silence with the weights in page cache. All numbers were measured while the 1-minute load average stayed below 6. Reproduce both sets with `scripts/cohere_asr_bench.py` (`--corpus librispeech`, `--corpus samples`); it passes `--timestamp-source none`, fails any clip whose JSON still carries word timings, and contrasts one timed run per set to log the aligner's footprint.
 
-| Model | English WER, 50 clips | Mean RTF | Peak memory | Load |
-| --- | ---: | ---: | ---: | ---: |
-| Cohere Transcribe 2 bf16 | 1.54% | 21.6× | 7.9 GiB footprint, 5.3 GiB RSS | 0.65 s |
-| R2T2 8-bit | 2.03% | 23.8× | 6.4 GiB footprint, 3.6 GiB RSS | 0.37 s |
+| Model | English WER, 50 clips | Inference speed | Cold wall/audio | Peak memory | Load |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Cohere Transcribe 2 bf16 | 1.54% | 32.2× | 0.080 | 4.8 GiB footprint, 4.0 GiB RSS | 0.31 s |
+| R2T2 8-bit | 2.03% | 34.2× | 0.089 | 5.3 GiB footprint, 2.4 GiB RSS | 0.34 s |
 
-The 50 English clips are LibriSpeech test-clean (38 speakers, 2–26 s), scored after upper-casing, dropping punctuation and collapsing whitespace, identically for both models; these are this Mac's numbers, not the vendor's. On the 28 FLEURS clips in Cohere's own snapshot (two per language across its 14 languages, each given its own language code) Cohere's mean per-language error rate is 12.7% against R2T2's 16.9%, better in 10 languages, worse in Korean, tied in three.
+The 50 English clips are LibriSpeech test-clean (38 speakers, 2–26 s), scored after upper-casing, dropping punctuation and collapsing whitespace, identically for both models; these are this Mac's numbers, not the vendor's. On the 28 FLEURS clips in Cohere's own snapshot (two per language across its 14 languages) each model got the language prompt its own tokenizer reads: Cohere the two-letter code its native `<|lang|>` tokens take, R2T2 the English language name Yuwp's own language setting sends (`Chinese`, `Japanese`, …), which makes its prompt `language Chinese<asr_text>`. That matters because the Qwen3 tokenizer family maps only `en`/`english` and pastes anything else into the prompt verbatim, so the bare codes R2T2 used to receive were malformed prompts on 13 of the 14 languages. Cohere's mean per-language error rate is 12.7% against R2T2's 17.9%: better in 11 languages, worse in Korean, tied in German and English. Handing R2T2 the bare codes again gives a 17.1% mean, under a point away, because the prompt form mostly changes formatting — spelled-out numerals on Chinese and Polish clips — rather than how much of the speech it gets right.
+
+| Language | Cohere | R2T2 |
+| --- | ---: | ---: |
+| Arabic | 7.4% | 11.1% |
+| Chinese | 21.4% | 26.2% |
+| Dutch | 2.3% | 11.5% |
+| English | 7.9% | 7.9% |
+| French | 6.2% | 14.8% |
+| German | 8.5% | 8.5% |
+| Greek | 10.3% | 28.2% |
+| Italian | 0.0% | 4.8% |
+| Japanese | 4.0% | 7.9% |
+| Korean | 35.9% | 33.3% |
+| Polish | 9.5% | 20.6% |
+| Portuguese | 52.4% | 57.1% |
+| Spanish | 2.8% | 4.2% |
+| Vietnamese | 9.0% | 14.9% |
+| Mean of 14 languages | 12.7% | 17.9% |
+
+Chinese and Japanese are character error rates; the other twelve are word error rates. The peak-memory column is the English set: on the FLEURS clips R2T2 reaches 8.7 GiB of peak footprint on one 25 s Greek clip, the same in both runs.
 
 ### Long-form subtitles: en, zh, ja
 

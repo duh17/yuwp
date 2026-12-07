@@ -666,6 +666,64 @@ struct ASRServerSupportTests {
         #expect(parts[0].contains("hello world"))
         #expect(parts[1].hasSuffix("you."))
     }
+
+    @Test func transcribeCLIParsesNoTimestamps() throws {
+        let config = try parseTranscribeCLI(arguments: [
+            "clip.wav", "--format", "json", "--timestamp-source", "none",
+        ])
+        #expect(config.format == .json)
+        #expect(config.timestampSource == .disabled)
+        // `.none` on an optional of the enum is Optional.none, which is why the case is
+        // spelled `disabled`: the explicit flag must not read as "no flag".
+        #expect(config.timestampSource != nil)
+    }
+
+    @Test func transcribeCLIAcceptsNoTimestampsAlias() throws {
+        let config = try parseTranscribeCLI(arguments: ["clip.wav", "--format", "json", "--no-timestamps"])
+        #expect(config.timestampSource == .disabled)
+    }
+
+    @Test func transcribeCLIKeepsTimestampsWhenNotAsked() throws {
+        let config = try parseTranscribeCLI(arguments: ["clip.wav", "--format", "json"])
+        #expect(config.timestampSource == nil)
+        #expect(
+            subtitleTimingPlan(format: config.format, requested: config.timestampSource, hasNativeTimestamps: false)
+                == .aligner
+        )
+    }
+
+    @Test func transcribeCLIRejectsUnknownTimestampSource() {
+        #expect(throws: CLIError.self) {
+            try parseTranscribeCLI(arguments: ["clip.wav", "--timestamp-source", "bogus"])
+        }
+    }
+
+    @Test func transcribeCLIRejectsNoTimestampsForSubtitleFormats() {
+        #expect(throws: CLIError.self) {
+            try parseTranscribeCLI(arguments: ["clip.wav", "--format", "srt", "--no-timestamps"])
+        }
+    }
+
+    @Test func subtitleTimingPlanSkipsTheAlignerForNoTimestamps() {
+        // `--no-timestamps` never plans the aligner, whatever the model offers.
+        #expect(
+            subtitleTimingPlan(format: .json, requested: .disabled, hasNativeTimestamps: false) == .none
+        )
+        #expect(
+            subtitleTimingPlan(format: .json, requested: .disabled, hasNativeTimestamps: true) == .none
+        )
+        // The default is unchanged: the model's own timing when it has one, else the aligner.
+        #expect(
+            subtitleTimingPlan(format: .json, requested: nil, hasNativeTimestamps: true) == .native
+        )
+        #expect(
+            subtitleTimingPlan(format: .json, requested: .aligner, hasNativeTimestamps: true) == .aligner
+        )
+        // Plain text output never times words.
+        #expect(
+            subtitleTimingPlan(format: .text, requested: nil, hasNativeTimestamps: false) == .none
+        )
+    }
 }
 
 private final class FakeManager: ASRServing, @unchecked Sendable {

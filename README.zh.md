@@ -123,7 +123,7 @@ Nemotron 自己的词级时间戳来自它的 CTC 时间戳头，量化导出会
 scripts/fetch_nemotron_timestamp_head.py --model-dir <nemotron-dir>
 ```
 
-有了它，批量角色报告 `native_timestamps: true`，字幕和词级时间默认用这个头：复用生成转写的那次编码，把转写强制对齐到 40 ms 的 CTC 帧上；中文和日文按字计时，其他语言按词。对齐算法遵循 NeMo 的 `MultiSpeakerSOTWordTimestampAligner`（无说话人模式），结果逐词一致。请求字段 `timestamp_source=native|aligner` 选择计时方式（仅 json、srt、vtt）：`aligner` 需要 `--aligner-model`，`native` 需要上述目录，否则返回 400，`param` 为 `timestamp_source`。`GET /v1/info` 的 `timestamp_source` 报告默认值，`yuwp-asr transcribe` 对应 `--timestamp-source`。
+有了它，批量角色报告 `native_timestamps: true`，字幕和词级时间默认用这个头：复用生成转写的那次编码，把转写强制对齐到 40 ms 的 CTC 帧上；中文和日文按字计时，其他语言按词。对齐算法遵循 NeMo 的 `MultiSpeakerSOTWordTimestampAligner`（无说话人模式），结果逐词一致。请求字段 `timestamp_source=native|aligner` 选择计时方式（仅 json、srt、vtt）：`aligner` 需要 `--aligner-model`，`native` 需要上述目录，否则返回 400，`param` 为 `timestamp_source`。`GET /v1/info` 的 `timestamp_source` 报告默认值，`yuwp-asr transcribe` 对应 `--timestamp-source`（或 `--no-timestamps`，跳过词级时间和对齐器）。
 
 批量请求还可以设置 `speaker_labels=true`（带 `<spk:N>` 标签的转写，编号仅在每个分块内有效）或 `translate_to=<语言>`，`response_format` 须为 `json` 或 `text`。批量模型不支持该能力时返回 400，`param` 字段指明对应参数。`GET /v1/info` 会在 `roles.live` 和 `roles.batch` 中报告各模型的模型族和能力。
 
@@ -288,14 +288,34 @@ M3U，`--batch-model` 加载 4-bit 版本。开发集共 27 段：12 段 LibriSp
 
 ### Cohere Transcribe 2 与 R2T2（批量）
 
-M3U。每段音频单独跑一次 `yuwp-asr transcribe`，所以每个数字都带着新进程的模型加载时间。实时比只算模型本身（`音频 / processingTime`，越大越快）；把加载算进去的墙钟/音频是 Cohere 0.148、R2T2 0.107。峰值内存取 `/usr/bin/time` 的 peak memory footprint（含 MLX 的 GPU 缓冲），后面是 maximum resident set size。两节都用 `scripts/cohere_asr_bench.py` 复现（`--corpus librispeech`、`--corpus samples`）。
+M3U。每段音频单独跑一次 `yuwp-asr transcribe --format json --timestamp-source none`，不加载强制对齐器，所以每个时钟和两个内存数字都只属于批量模型本身。推理速度是 CLI 自己 JSON 里的 `音频 / processingTime`，只算模型本身，不含进程启动和加载（越大越快）；冷墙钟/音频是同一个进程用 `/usr/bin/time` 测得的墙钟除以音频时长，含启动、模型加载和音频解码（越小越快）。峰值内存取 `/usr/bin/time` 的 peak memory footprint（含 MLX 的 GPU 缓冲），后面是 maximum resident set size。加载时间是半秒静音连跑两次中的第二次，权重已在页缓存中。所有数字都是在 1 分钟负载均值低于 6 时测的。两节都用 `scripts/cohere_asr_bench.py` 复现（`--corpus librispeech`、`--corpus samples`）；脚本会传 `--timestamp-source none`，某个片段仍带回词级时间就判为失败，并在每组开头跑一次带时间的对照，记下对齐器的内存占用。
 
-| 模型 | 50 段英文 WER | 平均实时比 | 峰值内存 | 加载 |
-| --- | ---: | ---: | ---: | ---: |
-| Cohere Transcribe 2 bf16 | 1.54% | 21.6× | 7.9 GiB footprint / 5.3 GiB RSS | 0.65 s |
-| R2T2 8-bit | 2.03% | 23.8× | 6.4 GiB footprint / 3.6 GiB RSS | 0.37 s |
+| 模型 | 50 段英文 WER | 推理速度 | 冷墙钟/音频 | 峰值内存 | 加载 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Cohere Transcribe 2 bf16 | 1.54% | 32.2× | 0.080 | 4.8 GiB footprint，4.0 GiB RSS | 0.31 s |
+| R2T2 8-bit | 2.03% | 34.2× | 0.089 | 5.3 GiB footprint，2.4 GiB RSS | 0.34 s |
 
-英文集是 LibriSpeech test-clean 的 50 段（38 位说话人，2–26 秒），评分前统一转大写、去标点、合并空白，两个模型完全相同；这些是这台 Mac 的数字，不是厂商的。Cohere 快照自带的 28 段 FLEURS 样本（14 种语言各 2 段，每段都带自己的语言码）上，Cohere 各语言错误率平均 12.7%，R2T2 为 16.9%：10 种语言更好，韩语更差，3 种持平。
+英文集是 LibriSpeech test-clean 的 50 段（38 位说话人，2–26 秒），评分前统一转大写、去标点、合并空白，两个模型完全相同；这些是这台 Mac 的数字，不是厂商的。Cohere 快照自带的 28 段 FLEURS 样本（14 种语言各 2 段）上，每个模型收到的都是它自己 tokenizer 能读的语言提示：Cohere 是原生 `<|lang|>` token 对应的两字母代码，R2T2 是 Yuwp 自己的语言设置会发送的英文语言名（`Chinese`、`Japanese` 等），提示因此是 `language Chinese<asr_text>` 这样。这很关键：Qwen3 tokenizer 只映射 `en`/`english`，其余字符串原样拼进提示词，所以 R2T2 以前收到的两字母代码让 14 种语言里的 13 种变成了畸形提示。Cohere 的各语言错误率平均 12.7%，R2T2 为 17.9%：11 种语言更好，韩语更差，德语和英语持平。把旧的两字母代码再发给 R2T2 得到平均 17.1%，相差不到 1 个百分点，因为提示形式主要改变的是格式——中文和波兰语片段里的数字被写成汉字或单词——而不是它听对了多少。
+
+| 语言 | Cohere | R2T2 |
+| --- | ---: | ---: |
+| 阿拉伯语 | 7.4% | 11.1% |
+| 中文 | 21.4% | 26.2% |
+| 荷兰语 | 2.3% | 11.5% |
+| 英语 | 7.9% | 7.9% |
+| 法语 | 6.2% | 14.8% |
+| 德语 | 8.5% | 8.5% |
+| 希腊语 | 10.3% | 28.2% |
+| 意大利语 | 0.0% | 4.8% |
+| 日语 | 4.0% | 7.9% |
+| 韩语 | 35.9% | 33.3% |
+| 波兰语 | 9.5% | 20.6% |
+| 葡萄牙语 | 52.4% | 57.1% |
+| 西班牙语 | 2.8% | 4.2% |
+| 越南语 | 9.0% | 14.9% |
+| 14 种语言平均 | 12.7% | 17.9% |
+
+中文和日文按字计错误率，其余十二种按词计。峰值内存一列是英文集：在 FLEURS 片段上，R2T2 有一段 25 秒希腊语音频的峰值 footprint 达到 8.7 GiB，两次运行一致。
 
 ### 长视频字幕：en、zh、ja
 
