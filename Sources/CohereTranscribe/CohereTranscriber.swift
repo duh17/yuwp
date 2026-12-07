@@ -30,7 +30,7 @@ public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
     private let encoder: CohereEncoder
     private let decoder: CohereDecoder
     private let tokenizer: any Tokenizer
-    private let frontEnd = CohereAudioFrontEnd()
+    let frontEnd = CohereAudioFrontEnd()
     private let promptIDs: CoherePromptIDs
 
     /// The checkpoint's verbatim transcript style; the batch API never asks for
@@ -239,28 +239,50 @@ public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
     /// frames the audio really has.
     func encode(_ audio: [Float]) -> (hidden: MLXArray, validFrames: Int) {
         let (features, validFrames) = frontEnd.features(audio)
+        return encode(features: features, validFrames: validFrames)
+    }
+
+    /// The encoder pass for features the caller already computed (a live step
+    /// reuses its own front end so it can time the phases).
+    func encode(features: MLXArray, validFrames: Int) -> (hidden: MLXArray, validFrames: Int) {
         guard validFrames > 0, features.dim(0) > 0 else {
             return (MLXArray.zeros([1, 0, config.encoder.hiddenSize]), 0)
         }
-        return encoder(features.asType(encoder.weightDType), validFrames: validFrames)
+        let (hidden, encodedFrames) = encoder(features.asType(encoder.weightDType), validFrames: validFrames)
+        return (hidden, encodedFrames)
     }
 
     /// Greedy token ids for one chunk of audio (at most 35 s).
     func transcribeTokens(audio: [Float], language: String?, maxNewTokens: Int?) throws -> [Int] {
         let (hidden, encodedFrames) = encode(audio)
-        guard encodedFrames > 0, hidden.dim(1) > 0 else { return [] }
+        return decodeTokens(
+            hidden: hidden, encodedFrames: encodedFrames, language: language, maxNewTokens: maxNewTokens
+        ).tokens
+    }
+
+    /// Cross-attention state, prompt prefill and the greedy loop over an encoded
+    /// utterance, with the prefill and token-loop clocks a live step reports.
+    func decodeTokens(
+        hidden: MLXArray, encodedFrames: Int, language: String?, maxNewTokens: Int?
+    ) -> (tokens: [Int], prefillMs: Double, decodeMs: Double) {
+        guard encodedFrames > 0, hidden.dim(1) > 0 else { return ([], 0, 0) }
         let cross = decoder.crossState(encoderHidden: hidden, validFrames: encodedFrames)
 
         let prompt = promptIDs.tokens(language: language)
         var cache = CohereDecoderCache(layers: config.decoder.layers)
+        let prefillStart = Date()
         var logits = decoder(
             inputIDs: prompt.map(Int32.init), cachedTokens: 0, cache: &cache, cross: cross
         )
+        eval(logits)
+        let prefillMs = Date().timeIntervalSince(prefillStart) * 1000
+
         let limit = min(
             maxNewTokens ?? Self.maxSequenceLength,
             max(0, Self.maxSequenceLength - prompt.count),
             config.decoder.maxPositionEmbeddings - prompt.count
         )
+        let decodeStart = Date()
         var generated: [Int] = []
         var cached = prompt.count
         while generated.count < limit {
@@ -271,9 +293,34 @@ public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
             logits = decoder(
                 inputIDs: [Int32(next)], cachedTokens: cached, cache: &cache, cross: cross
             )
+            eval(logits)
             cached += 1
         }
-        return generated
+        return (generated, prefillMs, Date().timeIntervalSince(decodeStart) * 1000)
+    }
+
+    /// The transcript of `tokens`, as the app shows it.
+    func decodeText(_ tokens: [Int]) -> String {
+        tokenizer.decode(tokens: tokens, skipSpecialTokens: true)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+extension CohereTranscriber: LiveASRModel {
+    /// A live session re-encodes a bounded window each step. It is reachable
+    /// only with the family's experimental opt-in (see `loadLiveTranscriber`).
+    public func makeLiveSession(
+        config: StreamConfig,
+        language: String?,
+        vocabularyHints: [String],
+        systemContext: String?,
+        batchTranscriber: (any BatchASRTranscriber)?
+    ) -> any LiveTranscriptionSession {
+        CohereStreamingSession(
+            transcriber: self,
+            batchTranscriber: batchTranscriber,
+            config: CohereLiveConfig(stepSec: config.chunkSec), language: language
+        )
     }
 }
 

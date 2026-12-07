@@ -724,6 +724,37 @@ struct ASRServerSupportTests {
             subtitleTimingPlan(format: .text, requested: nil, hasNativeTimestamps: false) == .none
         )
     }
+
+    /// The stop-time final pass must run on the batch role, not on whatever live
+    /// model happens to be loaded: a server started with a distinct `--batch-model`
+    /// used to stop-pass on the live model instead.
+    @Test func liveSessionsStopPassUsesTheServersBatchModel() throws {
+        let live = MockLiveASRModel(name: "live")
+        let batch = MockBatchTranscriber(name: "batch", text: "from the batch role")
+        let manager = StreamingSessionManager(transcriber: live, batchTranscriber: batch)
+
+        let sid = try #require(manager.create() as String?)
+        _ = manager.feed(sid, pcmData: Data(repeating: 0, count: 640))
+        let stopped = try #require(manager.stop(sid))
+
+        #expect(live.sessionBatches == ["batch"])
+        #expect(stopped["text"] as? String == "from the batch role")
+        #expect(batch.passes == [0])
+
+        // With the final accuracy pass off the session gets no batch role and
+        // the live model's own text stands, as before.
+        let offLive = MockLiveASRModel(name: "live")
+        let offManager = StreamingSessionManager(
+            transcriber: offLive, batchTranscriber: batch, batchRetranscribeEnabled: false
+        )
+        let offSID = try #require(offManager.create() as String?)
+        _ = offManager.feed(offSID, pcmData: Data(repeating: 0, count: 640))
+        let offStopped = try #require(offManager.stop(offSID))
+
+        #expect(offLive.sessionBatches == [nil])
+        #expect(offStopped["text"] as? String == "live")
+        #expect(batch.passes.count == 1)
+    }
 }
 
 private final class FakeManager: ASRServing, @unchecked Sendable {

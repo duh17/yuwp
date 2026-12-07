@@ -144,7 +144,7 @@ private extension SpeechActivityHint {
 }
 
 private final class ManagedStreamingSession: @unchecked Sendable {
-    let session: StreamingSession
+    let session: any LiveTranscriptionSession
     let gate = SessionOperationGate()
     var pendingAudio = StreamingAudioAccumulator()
     var preview = FirstPartialPreview()
@@ -161,7 +161,7 @@ private final class ManagedStreamingSession: @unchecked Sendable {
     let previewsFirstPartial: Bool
 
     init(
-        session: StreamingSession,
+        session: any LiveTranscriptionSession,
         startedAt: Date,
         language: String?,
         contextualStrings: [String],
@@ -181,7 +181,7 @@ private final class ManagedStreamingSession: @unchecked Sendable {
 }
 
 final class StreamingSessionManager: @unchecked Sendable {
-    private let transcriber: Qwen3ASRTranscriber
+    private let transcriber: any LiveASRModel
     private let batchTranscriber: (any BatchASRTranscriber)?
     private let batchRetranscribeEnabled: Bool
     private var sessions: [String: ManagedStreamingSession] = [:]
@@ -201,7 +201,7 @@ final class StreamingSessionManager: @unchecked Sendable {
     let defaultHints: VocabularyHintSource?
 
     init(
-        transcriber: Qwen3ASRTranscriber,
+        transcriber: any LiveASRModel,
         batchTranscriber: (any BatchASRTranscriber)? = nil,
         batchRetranscribeEnabled: Bool = true,
         vad: SileroVAD? = nil,
@@ -271,13 +271,15 @@ final class StreamingSessionManager: @unchecked Sendable {
         previewsFirstPartial: Bool
     ) -> String {
         let sid = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12).lowercased())
-        let session = StreamingSession(
-            transcriber: transcriber,
-            batchTranscriber: batchTranscriber,
+        // The stop-time final pass runs on the batch role when that pass is on,
+        // and on nothing when `--disable-batch-retranscribe` turned it off. The
+        // batch role is the live model unless `--batch-model` names another.
+        let session = transcriber.makeLiveSession(
             config: streamConfig,
             language: language,
             vocabularyHints: contextualStrings,
-            systemContext: systemContext
+            systemContext: systemContext,
+            batchTranscriber: batchRetranscribeEnabled ? batchModel : nil
         )
         let startedAt = Date()
         let managedSession = ManagedStreamingSession(
@@ -400,6 +402,7 @@ final class StreamingSessionManager: @unchecked Sendable {
 
     private func attemptPreview(_ managedSession: ManagedStreamingSession, sid: String) {
         guard !streamConfig.isStablePrefix,
+              let qwen = transcriber as? Qwen3ASRTranscriber,
               managedSession.previewsFirstPartial,
               let vad,
               managedSession.preview.reserveInspection(
@@ -412,7 +415,7 @@ final class StreamingSessionManager: @unchecked Sendable {
         else { return }
 
         let previewSession = StreamingSession(
-            transcriber: transcriber,
+            transcriber: qwen,
             batchTranscriber: batchTranscriber,
             config: StreamConfig(
                 maxNewTokens: FirstPartialPreview.maxNewTokens,
@@ -530,7 +533,7 @@ final class StreamingSessionManager: @unchecked Sendable {
     }
 
     private func transcriptPayload(
-        session: StreamingSession,
+        session: any LiveTranscriptionSession,
         kind: String,
         isFinal: Bool,
         batchCorrected: Bool,

@@ -1,5 +1,7 @@
 import Foundation
 import Testing
+@testable import ASRServerSupport
+import NativeASR
 @testable import Yuwp
 
 // MARK: - Mock STT Session
@@ -145,4 +147,96 @@ final class EventCollector {
     func handler(_ event: DictationEvent) {
         events.append(event)
     }
+}
+
+// MARK: - ASR roles
+
+/// The batch role as a server hands it to a live session. Records the audio of
+/// every stop pass, so a test can tell which model produced the final text.
+final class MockBatchTranscriber: BatchASRTranscriber, @unchecked Sendable {
+    let name: String
+    let text: String
+    let descriptor: ASRModelDescriptor
+    private(set) var passes: [Int] = []
+
+    init(name: String, text: String) {
+        self.name = name
+        self.text = text
+        descriptor = ASRModelDescriptor(
+            family: .qwen3ASR, directory: URL(fileURLWithPath: "/models/\(name)"), weightBytes: 0
+        )
+    }
+
+    func transcribe(audio: [Float], request: BatchASRRequest) throws -> TranscriptionResult {
+        passes.append(audio.count)
+        return TranscriptionResult(
+            text: text, language: request.language, audioDuration: 0, processingTime: 0
+        )
+    }
+
+    func warmup() throws {}
+}
+
+/// A live model that records the batch role the server gave each session.
+final class MockLiveASRModel: LiveASRModel, @unchecked Sendable {
+    let name: String
+    let descriptor: ASRModelDescriptor
+    private(set) var sessionBatches: [String?] = []
+
+    init(name: String) {
+        self.name = name
+        descriptor = ASRModelDescriptor(
+            family: .qwen3ASR, directory: URL(fileURLWithPath: "/models/\(name)"), weightBytes: 0
+        )
+    }
+
+    func makeLiveSession(
+        config: StreamConfig,
+        language: String?,
+        vocabularyHints: [String],
+        systemContext: String?,
+        batchTranscriber: (any BatchASRTranscriber)?
+    ) -> any LiveTranscriptionSession {
+        sessionBatches.append((batchTranscriber as? MockBatchTranscriber)?.name)
+        return MockLiveSession(live: self, batch: batchTranscriber)
+    }
+
+    func transcribe(audio: [Float], request: BatchASRRequest) throws -> TranscriptionResult {
+        TranscriptionResult(text: "live", language: request.language, audioDuration: 0, processingTime: 0)
+    }
+
+    func warmup() throws {}
+}
+
+/// A live session whose stop pass reports the batch role it was given, the way
+/// `StreamingSession` does (`batchTranscriber ?? transcriber`).
+final class MockLiveSession: LiveTranscriptionSession, @unchecked Sendable {
+    private let live: MockLiveASRModel
+    private let batch: (any BatchASRTranscriber)?
+    private var text = ""
+
+    init(live: MockLiveASRModel, batch: (any BatchASRTranscriber)?) {
+        self.live = live
+        self.batch = batch
+    }
+
+    func processChunk(_ audioChunk: [Float], speechHint: SpeechActivityHint?) -> ChunkResult {
+        ChunkResult(text: text, isPartial: true)
+    }
+
+    func committedSegmentText() -> String { text }
+    func activeSegmentText() -> String { "" }
+    func finalText() -> String { text }
+
+    func finishOnStop(pendingAudio: [Float], speechHint: SpeechActivityHint?) -> StopFinishResult {
+        let batcher: any BatchASRTranscriber = batch ?? live
+        text = (try? batcher.transcribe(audio: [], request: BatchASRRequest()))?.text ?? ""
+        return StopFinishResult(
+            text: text, skippedProvisionalDecode: false, usedFallbackDecode: false,
+            pendingSampleCount: pendingAudio.count, sessionSampleCount: 0
+        )
+    }
+
+    func finalize() -> String { finishOnStop(pendingAudio: [], speechHint: nil).text }
+    var processedChunkCount: Int { 0 }
 }

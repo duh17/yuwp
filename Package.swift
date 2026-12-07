@@ -135,7 +135,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "asr-stream-test",
-            dependencies: ["NativeASR"],
+            dependencies: ["NativeASR", "ASRServerSupport"],
             path: "Sources/asr-stream-test"
         ),
         .target(

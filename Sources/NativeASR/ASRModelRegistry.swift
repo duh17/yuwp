@@ -13,12 +13,27 @@ public enum ASRModelFamily: String, Sendable, CaseIterable {
     case cohereTranscribe2 = "cohere-transcribe-2"
 }
 
+/// Opt-in live roles that are not production defaults yet. Set
+/// `YUWP_EXPERIMENTAL_LIVE_COHERE=1` to let Cohere Transcribe 2 fill the live
+/// role with `ASRStreamingMode.windowRedecode`; without it the family stays
+/// batch-only and the server still refuses it as `--model`.
+public enum ASRExperimentalLiveModels {
+    public static let cohereEnvironmentKey = "YUWP_EXPERIMENTAL_LIVE_COHERE"
+
+    public static var cohereTranscribe2: Bool {
+        ProcessInfo.processInfo.environment[cohereEnvironmentKey] == "1"
+    }
+}
+
 /// How a model can serve live dictation.
 public enum ASRStreamingMode: String, Sendable {
     /// Re-decode with token rollback and batch correction (Qwen3-ASR).
     case rollback
     /// Append-only longest stable prefix (R2T2).
     case stablePrefix = "stable_prefix"
+    /// Re-decode a bounded audio window each step and commit the words two
+    /// consecutive decodes agree on (Cohere Transcribe 2, behind an opt-in).
+    case windowRedecode = "window_redecode"
     /// Offline only: the model cannot serve the live role.
     case none
 }
@@ -40,8 +55,14 @@ public struct ASRModelCapabilities: Sendable, Equatable {
 
 public extension ASRModelFamily {
     /// `timestampHead`: the checkpoint ships the optional timestamp head the
-    /// family needs for native timestamps.
-    func capabilities(weightBytes: Int64, timestampHead: Bool) -> ASRModelCapabilities {
+    /// family needs for native timestamps. `liveCohereOptIn`: the experimental
+    /// Cohere live switch, read from the environment in production and pinned by
+    /// callers (tests) that must not depend on it.
+    func capabilities(
+        weightBytes: Int64,
+        timestampHead: Bool,
+        liveCohereOptIn: Bool = ASRExperimentalLiveModels.cohereTranscribe2
+    ) -> ASRModelCapabilities {
         switch self {
         case .qwen3ASR:
             return ASRModelCapabilities(
@@ -60,10 +81,13 @@ public extension ASRModelFamily {
                 translation: true, nativeTimestamps: timestampHead, approximateMemoryBytes: weightBytes
             )
         case .cohereTranscribe2:
-            // An encoder-decoder over the whole utterance: batch only, its own 14
-            // languages, and no prompt context, speakers or word timing.
+            // An encoder-decoder over the whole utterance: batch by default, its
+            // own 14 languages, and no prompt context, speakers or word timing.
+            // The experimental live path re-encodes a bounded window per step, so
+            // it is offered only when the opt-in asks for it.
             return ASRModelCapabilities(
-                streaming: .none, batch: true, contextHints: false, speakerLabels: false,
+                streaming: liveCohereOptIn ? .windowRedecode : .none,
+                batch: true, contextHints: false, speakerLabels: false,
                 translation: false, nativeTimestamps: false, approximateMemoryBytes: weightBytes
             )
         }
@@ -98,7 +122,14 @@ public struct ASRModelDescriptor: Sendable, Equatable {
         return directory.lastPathComponent
     }
     public var capabilities: ASRModelCapabilities {
-        family.capabilities(weightBytes: weightBytes, timestampHead: hasTimestampHead)
+        capabilities(liveCohereOptIn: ASRExperimentalLiveModels.cohereTranscribe2)
+    }
+
+    /// The same capabilities with the experimental live opt-in chosen by the caller.
+    public func capabilities(liveCohereOptIn: Bool) -> ASRModelCapabilities {
+        family.capabilities(
+            weightBytes: weightBytes, timestampHead: hasTimestampHead, liveCohereOptIn: liveCohereOptIn
+        )
     }
 
     /// Resolve the family from `config.json`. Qwen3-ASR and its R2T2 fine-tune

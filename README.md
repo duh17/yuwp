@@ -170,7 +170,7 @@ Plain batch transcription uses VAD for short files and energy boundaries for fil
 
 ### Batch models and Nemotron 3.5 Transcribe
 
-A server has two model roles. `--model` is the live model for dictation and realtime sessions; it must stream (Qwen3-ASR or R2T2). `--batch-model` (default: the live model) serves `/v1/audio/transcriptions`, subtitles, and the stop-time final pass of dictation sessions. It can be any batch-capable family, including NVIDIA's offline [Nemotron 3.5 Transcribe](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B) (30B-A4B speech LM: speech and Sortformer speaker experts, Nemotron-H Mamba/attention/MoE decoder), run natively in Swift/MLX. Yuwp loads the MLX 4-bit export [`nativ-community/Nemotron-3.5-Transcribe-30B-A4B-EA-4bit`](https://huggingface.co/nativ-community/Nemotron-3.5-Transcribe-30B-A4B-EA-4bit) (about 19 GB on disk, 20–23 GB peak):
+A server has two model roles. `--model` is the live model for dictation and realtime sessions; it must stream (Qwen3-ASR or R2T2, or Cohere Transcribe 2 with `YUWP_EXPERIMENTAL_LIVE_COHERE=1`). `--batch-model` (default: the live model) serves `/v1/audio/transcriptions`, subtitles, and the stop-time final pass of dictation sessions. It can be any batch-capable family, including NVIDIA's offline [Nemotron 3.5 Transcribe](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B) (30B-A4B speech LM: speech and Sortformer speaker experts, Nemotron-H Mamba/attention/MoE decoder), run natively in Swift/MLX. Yuwp loads the MLX 4-bit export [`nativ-community/Nemotron-3.5-Transcribe-30B-A4B-EA-4bit`](https://huggingface.co/nativ-community/Nemotron-3.5-Transcribe-30B-A4B-EA-4bit) (about 19 GB on disk, 20–23 GB peak):
 
 ```bash
 hf download nativ-community/Nemotron-3.5-Transcribe-30B-A4B-EA-4bit
@@ -414,6 +414,34 @@ The 50 English clips are LibriSpeech test-clean (38 speakers, 2–26 s), scored 
 | Mean of 14 languages | 12.7% | 17.9% |
 
 Chinese and Japanese are character error rates; the other twelve are word error rates. The peak-memory column is the English set: on the FLEURS clips R2T2 reaches 8.7 GiB of peak footprint on one 25 s Greek clip, the same in both runs.
+
+### Cohere Transcribe 2 (experimental live)
+
+Cohere is batch-only unless `YUWP_EXPERIMENTAL_LIVE_COHERE=1` is set for `yuwp-asr`; that switch is the only way to load it as `--model`, and `/v1/info` then reports `streaming: window_redecode`. The live path is affordable because one pass is cheap at a short window — the encoder has a floor near 35 ms and the decoder is paid per generated token, not per audio frame — while a full utterance is not (see the table below). Each 160 ms step re-encodes the last two seconds of audio — the FastConformer has no cache, so no encoder frame survives the next step — decodes that window's transcript from the prompt, and commits only the text two consecutive decodes agree on, holding one word (one character for Chinese and Japanese) back. A commit re-bases the window at the committed boundary plus 0.8 s of context, so a step costs a window, not the utterance; at the cap the remaining text is committed in one step. A pause commits nothing, so the boundary stops moving; the window is capped on every step regardless and re-bases on its 0.8 s context tail. A pause therefore costs a cap-sized step, not a pause-sized one. Nothing commits before the window holds 0.5 s of speech, because a 0.16 s window transcribes room tone into "Yeah." and a second decode repeats it; until then the text is a preview.
+
+M3U, the clocks of the tables above: `benchmarks/cli.py asr headline` for first text (100 ms stdio packets, energy onset 0.30 s) and stop → final; `asr-stream-test` for speech-active 160 ms chunk compute, first commit and stream-vs-batch WER. "First commit" is wall audio time when the committed transcript gets its first word; the earlier partial is a preview the next decodes may replace. Committed is not final: at stop the batch role replaces the whole transcript with one full-audio pass, which can rewrite words the live path had committed (`--disable-batch-retranscribe` skips that pass and leaves the live transcript). Stream vs batch therefore scores the transcript as it stands before the stop pass.
+
+| Model | First text | First committed word | Stop → final | Speech-active chunk median / p99 | Stream vs batch WER jfk / asr_zh, before the stop pass |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Cohere Transcribe 2 bf16, opt-in live | 254 ms | 660 ms | 232 ms | 62 / 72 ms | 0.18 / 0 |
+| R2T2 8-bit | 990 ms | 990 ms | 171 ms | 47 / 60 ms | 0 / 0 |
+
+R2T2's first text is already its committed text (append-only, no preview); Cohere's first text is a preview hypothesis the next steps may replace, and its first committed word lands 660 ms after the energy onset on `jfk.wav`. The live transcript is not the batch one: on `jfk.wav` it loses "Americans," and then "ask what you" — 4 of 22 words, WER 0.18 — because the window's boundary estimate trims past audio it had not committed yet; on `asr_zh.wav` it matches the batch pass exactly. The stop pass repairs that.
+
+Agreement is a burst, not a drizzle: on `jfk.wav` a step commits 0.37 words on average and 30 of the 46 speech-active steps commit nothing.
+
+One step of the live path over a warm process, bf16, this Mac: encoder + decoder + prompt prefill, no IPC. The encoder has a floor of about 35 ms — 48 layers, a little over 0.6 ms each, whatever the window holds — and grows slowly with frames (13 frames at 1 s is 35 ms, 375 at 30 s is 136 ms); the decoder costs about 3.6 ms per generated token, so it, not the encoder, makes a long window expensive.
+
+| Window | Encoder frames | Tokens decoded | Encoder | Decoder | One pass |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 s | 13 | 3 | 35 ms | 11 ms | 51 ms |
+| 2 s | 25 | 7 | 43 ms | 25 ms | 74 ms |
+| 4 s | 50 | 9 | 49 ms | 32 ms | 87 ms |
+| 6 s | 75 | 11 | 61 ms | 39 ms | 105 ms |
+| 10 s | 125 | 26 | 67 ms | 93 ms | 166 ms |
+| 30 s | 375 | 69 | 136 ms | 269 ms | 413 ms |
+
+At the 160 ms cadence the live session's steps stay inside it: median 62 ms and p99 72 ms on `jfk.wav`, 78 and 93 ms on `asr_zh.wav`, with an encoder median of 42 ms and a decoder median of 18 ms on the English clip (31 ms on the Chinese one). The same steps on a machine at load average ~59 (a parallel build) were 72 / 135 ms and 93 / 132 ms, so contention eats the headroom but not the cadence. A 2 s cap is what makes that hold; an unbounded window cannot (a 10 s window alone is 166 ms). A pause costs a cap-sized step, not a pause-sized one: after five seconds of room tone appended to `jfk.wav`, the silence steps decode at 53 ms median and 63 ms p99 (60 / 82 ms with digital silence).
 
 ### Long-form subtitles: en, zh, ja
 

@@ -68,6 +68,10 @@ public struct StreamConfig: Sendable {
         switch descriptor.capabilities.streaming {
         case .stablePrefix:
             return .stablePrefix()
+        case .windowRedecode:
+            // Only the cadence: the window, its context and the holdback live in
+            // the re-decode session's own `CohereLiveConfig`.
+            return StreamConfig(chunkSec: 0.16)
         case .rollback, .none:
             return StreamConfig(batchRetranscribe: batchRetranscribe)
         }
@@ -197,6 +201,27 @@ public struct ChunkResult: Sendable {
     public var batchCorrected: Bool = false
     public var encodeMs: Double = 0, prefillMs: Double = 0, decodeMs: Double = 0
     public var totalMs: Double = 0, reusePct: Double = 0
+
+    /// Live sessions other than `StreamingSession` build their own chunk result.
+    public init(
+        text: String,
+        isPartial: Bool,
+        batchCorrected: Bool = false,
+        encodeMs: Double = 0,
+        prefillMs: Double = 0,
+        decodeMs: Double = 0,
+        totalMs: Double = 0,
+        reusePct: Double = 0
+    ) {
+        self.text = text
+        self.isPartial = isPartial
+        self.batchCorrected = batchCorrected
+        self.encodeMs = encodeMs
+        self.prefillMs = prefillMs
+        self.decodeMs = decodeMs
+        self.totalMs = totalMs
+        self.reusePct = reusePct
+    }
 }
 
 public enum StopBatchStrategy: Sendable, Equatable {
@@ -211,6 +236,27 @@ struct SessionASRContext: Equatable, Sendable {
     let vocabularyHints: [String]
     /// Verbatim system message; replaces the `vocabularyHints` header when non-nil.
     let systemContext: String?
+}
+
+extension StreamingSession: LiveTranscriptionSession {}
+
+extension Qwen3ASRTranscriber: LiveASRModel {
+    public func makeLiveSession(
+        config: StreamConfig,
+        language: String?,
+        vocabularyHints: [String],
+        systemContext: String?,
+        batchTranscriber: (any BatchASRTranscriber)?
+    ) -> any LiveTranscriptionSession {
+        StreamingSession(
+            transcriber: self,
+            batchTranscriber: batchTranscriber,
+            config: config,
+            language: language,
+            vocabularyHints: vocabularyHints,
+            systemContext: systemContext
+        )
+    }
 }
 
 public final class StreamingSession: @unchecked Sendable {

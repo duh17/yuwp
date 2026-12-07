@@ -33,13 +33,25 @@ public enum ASRModelRoleError: LocalizedError, Equatable {
     }
 }
 
-/// Load the live role. Live dictation runs the Qwen3-ASR streaming session.
-public func loadLiveTranscriber(at directory: URL) throws -> Qwen3ASRTranscriber {
+/// Load the live role. Qwen3-ASR and R2T2 run the incremental streaming session;
+/// Cohere Transcribe 2 runs the re-decode session, and only when its experimental
+/// opt-in is set (`YUWP_EXPERIMENTAL_LIVE_COHERE=1`).
+public func loadLiveTranscriber(
+    at directory: URL,
+    liveCohereOptIn: Bool = ASRExperimentalLiveModels.cohereTranscribe2
+) throws -> any LiveASRModel {
     let descriptor = try ASRModelDescriptor.resolve(at: directory)
-    guard descriptor.capabilities.streaming != .none else {
+    guard descriptor.capabilities(liveCohereOptIn: liveCohereOptIn).streaming != .none else {
         throw ASRModelRoleError.notStreamingCapable(descriptor)
     }
-    return try Qwen3ASRTranscriber.load(descriptor)
+    switch descriptor.family {
+    case .cohereTranscribe2:
+        return try CohereTranscriber.load(descriptor)
+    case .qwen3ASR, .confucius4R2T2:
+        return try Qwen3ASRTranscriber.load(descriptor)
+    case .nemotronTranscribe:
+        throw ASRModelRoleError.notStreamingCapable(descriptor)
+    }
 }
 
 /// Load the batch role for any batch-capable family.

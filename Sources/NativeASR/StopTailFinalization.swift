@@ -36,6 +36,21 @@ public struct StopFinishResult: Sendable {
     public let usedFallbackDecode: Bool
     public let pendingSampleCount: Int
     public let sessionSampleCount: Int
+
+    /// Live sessions other than `StreamingSession` plan their own stop tail.
+    public init(
+        text: String,
+        skippedProvisionalDecode: Bool,
+        usedFallbackDecode: Bool,
+        pendingSampleCount: Int,
+        sessionSampleCount: Int
+    ) {
+        self.text = text
+        self.skippedProvisionalDecode = skippedProvisionalDecode
+        self.usedFallbackDecode = usedFallbackDecode
+        self.pendingSampleCount = pendingSampleCount
+        self.sessionSampleCount = sessionSampleCount
+    }
 }
 
 enum StopTailExecutor {

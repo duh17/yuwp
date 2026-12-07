@@ -1,0 +1,39 @@
+// The live role's surface: what the ASR server drives, independent of family.
+//
+// `StreamingSession` is Qwen3's incremental KV-reuse session; Cohere's
+// `CohereStreamingSession` re-decodes a bounded window each step. The server
+// only needs these members, so it holds the protocol, never a concrete session.
+
+import Foundation
+
+/// One live dictation session. Not thread-safe: the server serializes calls
+/// through its inference lock.
+public protocol LiveTranscriptionSession: AnyObject, Sendable {
+    func processChunk(_ audioChunk: [Float], speechHint: SpeechActivityHint?) -> ChunkResult
+    /// The part of the transcript the model will not rewrite.
+    func committedSegmentText() -> String
+    /// The uncommitted tail shown after `committedSegmentText()`.
+    func activeSegmentText() -> String
+    /// Committed text plus the active tail: the full visible transcript.
+    func finalText() -> String
+    func finishOnStop(pendingAudio: [Float], speechHint: SpeechActivityHint?) -> StopFinishResult
+    /// Finish with no pending audio: the same text `finishOnStop` would return.
+    func finalize() -> String
+    var processedChunkCount: Int { get }
+}
+
+/// A model that can fill the live role, and its factory for one session.
+/// Live models are also batch transcribers, so a server can reuse the loaded
+/// weights for the stop-time final pass.
+public protocol LiveASRModel: AnyObject, BatchASRTranscriber {
+    /// - Parameter batchTranscriber: the server's batch role for the stop-time
+    ///   final pass, or nil when that pass is off (`--disable-batch-retranscribe`).
+    ///   Passing it keeps `--batch-model` honoured for every family.
+    func makeLiveSession(
+        config: StreamConfig,
+        language: String?,
+        vocabularyHints: [String],
+        systemContext: String?,
+        batchTranscriber: (any BatchASRTranscriber)?
+    ) -> any LiveTranscriptionSession
+}

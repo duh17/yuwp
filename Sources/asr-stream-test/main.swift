@@ -3,12 +3,12 @@
 //
 // Usage: asr-stream-test <wav-file> [model-dir] [options]
 
+import ASRServerSupport
 import Foundation
 import MLX
 import NativeASR
 
 private let yuwpDefaultsDomain = "com.yuwp.app"
-private let requiredModelFiles = ["config.json", "model.safetensors", "vocab.json", "merges.txt"]
 private let speechRMS: Float = 0.020
 
 private struct ToolConfig: Codable {
@@ -324,8 +324,12 @@ private func parseArgs() -> ParsedArgs {
     )
 }
 
+/// Every family ships `config.json` and its weights; the tokenizer files differ
+/// (Qwen3's `vocab.json`/`merges.txt`, the HF tokenizer Cohere and Nemotron ship).
 private func isValidModelDirectory(_ url: URL) -> Bool {
-    requiredModelFiles.allSatisfy { FileManager.default.fileExists(atPath: url.appendingPathComponent($0).path) }
+    let exists = { (name: String) in FileManager.default.fileExists(atPath: url.appendingPathComponent(name).path) }
+    guard exists("config.json"), exists("model.safetensors") else { return false }
+    return (exists("vocab.json") && exists("merges.txt")) || exists("tokenizer.json")
 }
 
 private func looksLikePath(_ spec: String) -> Bool {
@@ -601,7 +605,7 @@ private func runMain() throws {
     fputs("[stream-test] WAV:   \(wavURL.path)\n", stderr)
     fputs("[stream-test] Model: \(modelURL.path)\n", stderr)
 
-    let transcriber = try Qwen3ASRTranscriber.load(from: modelURL)
+    let transcriber = try loadLiveTranscriber(at: modelURL)
     let vad = try? SileroVAD()
     if parsed.warmup {
         try transcriber.warmup()
@@ -627,12 +631,17 @@ private func runMain() throws {
             finalizationPass: parsed.finalizationPass
         )
     case nil:
-        if transcriber.descriptor.capabilities.streaming == .stablePrefix {
+        switch transcriber.descriptor.capabilities.streaming {
+        case .stablePrefix:
             config = .stablePrefix(
                 chunkSec: parsed.chunkSecExplicit ? parsed.chunkSec : 0.16,
                 finalizationPass: parsed.finalizationPass
             )
-        } else {
+        case .windowRedecode:
+            var liveConfig = StreamConfig.forModel(transcriber.descriptor)
+            if parsed.chunkSecExplicit { liveConfig.chunkSec = parsed.chunkSec }
+            config = liveConfig
+        case .rollback, .none:
             config = StreamConfig(
                 chunkSec: parsed.chunkSec,
                 batchRetranscribe: parsed.doBatchRetranscribe,
@@ -640,8 +649,11 @@ private func runMain() throws {
             )
         }
     }
-    let session = StreamingSession(
-        transcriber: transcriber, config: config, language: parsed.language
+    let session = transcriber.makeLiveSession(
+        config: config, language: parsed.language, vocabularyHints: [], systemContext: nil,
+        // Mirror the server: the stop pass is on unless it was turned off, and it
+        // runs on the live weights when no separate batch model is loaded.
+        batchTranscriber: parsed.doBatchRetranscribe ? transcriber : nil
     )
     let memBefore = MLX.Memory.activeMemory
     let steadyChunkSize = Int(config.chunkSec * Double(ASRAudio.sampleRate))
@@ -847,7 +859,8 @@ private func runMain() throws {
 
     if parsed.doBatch {
         fputs("\n[stream-test] === Batch baseline ===\n", stderr)
-        let batchResult = try transcriber.transcribe(audio: audio)
+        let batchResult = try transcriber.transcribe(
+            audio: audio, request: BatchASRRequest(language: parsed.language))
         batch = BatchReport(
             elapsedSec: batchResult.processingTime,
             audioDurationSec: batchResult.audioDuration,
@@ -858,17 +871,20 @@ private func runMain() throws {
         fputs("[stream-test] Batch time: \(batchTimeText)s\n", stderr)
 
         let batchWords = normalizedWords(batchResult.text)
-        let streamWords = normalizedWords(finalText)
+        // Score the transcript as it stands before the stop pass: the stop pass
+        // is a full-audio batch decode in every family, so comparing its output
+        // with the batch baseline would be zero by construction.
+        let streamWords = normalizedWords(preFinalizeText)
         let batchChars = normalizedChars(batchResult.text)
-        let streamChars = normalizedChars(finalText)
+        let streamChars = normalizedChars(preFinalizeText)
         let wordEdits = editSummary(reference: batchWords, hypothesis: streamWords)
         let charEdits = editSummary(reference: batchChars, hypothesis: streamChars)
         let wordDenom = max(batchWords.count, 1)
         let charDenom = max(batchChars.count, 1)
-        let normalizedExactMatch = normalize(batchResult.text) == normalize(finalText)
+        let normalizedExactMatch = normalize(batchResult.text) == normalize(preFinalizeText)
 
         accuracy = AccuracyMetrics(
-            exactMatch: batchResult.text == finalText,
+            exactMatch: batchResult.text == preFinalizeText,
             normalizedExactMatch: normalizedExactMatch,
             wordErrorRate: batchWords.isEmpty && streamWords.isEmpty ? 0 : Double(wordEdits.total) / Double(wordDenom),
             charErrorRate: batchChars.isEmpty && streamChars.isEmpty ? 0 : Double(charEdits.total) / Double(charDenom),
@@ -890,7 +906,7 @@ private func runMain() throws {
 
         let werText = fmt(accuracy?.wordErrorRate ?? 0, "%.3f")
         let cerText = fmt(accuracy?.charErrorRate ?? 0, "%.3f")
-        fputs("\n[stream-test] === Quality summary ===\n", stderr)
+        fputs("\n[stream-test] === Quality summary (pre-finalize vs batch) ===\n", stderr)
         fputs("[stream-test] Normalized exact match: \(normalizedExactMatch ? "yes" : "no")\n", stderr)
         fputs(
             "[stream-test] WER: \(werText) "

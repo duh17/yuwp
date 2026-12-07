@@ -271,7 +271,9 @@ struct CohereTranscribeTests {
 
         let descriptor = try ASRModelDescriptor.resolve(at: directory)
         #expect(descriptor.family == .cohereTranscribe2)
-        #expect(descriptor.capabilities.streaming == .none)
+        // The experimental live opt-in is pinned off, so an exported
+        // YUWP_EXPERIMENTAL_LIVE_COHERE cannot flip this case.
+        #expect(descriptor.capabilities(liveCohereOptIn: false).streaming == .none)
         #expect(descriptor.capabilities.batch)
         #expect(!descriptor.capabilities.contextHints)
         #expect(!descriptor.capabilities.speakerLabels)
@@ -280,7 +282,7 @@ struct CohereTranscribeTests {
 
         // Offline only: the live role rejects it with the existing role error.
         #expect(throws: ASRModelRoleError.notStreamingCapable(descriptor)) {
-            _ = try loadLiveTranscriber(at: directory)
+            _ = try loadLiveTranscriber(at: directory, liveCohereOptIn: false)
         }
     }
 
@@ -682,6 +684,70 @@ struct CohereTranscribeTests {
         }
     }
 
+    // MARK: - Live path (bounded window, batch stop pass)
+
+    /// Public 11 s speech clip; the README's live numbers use it too.
+    static let jfk = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()
+        .appendingPathComponent("fixtures/jfk.wav")
+
+    /// The stop pass is the batch role's full-audio decode. A distinct batch
+    /// model must be the one that runs it, and with none the live transcript
+    /// stands (`--disable-batch-retranscribe`).
+    @Test(.enabled(if: CohereTranscribeTests.convertedDirectory != nil))
+    func liveStopPassRunsOnTheBatchRoleOnly() throws {
+        let transcriber = try Self.loadTranscriber(try #require(Self.convertedDirectory))
+        let audio = try loadAudioFile(Self.jfk)
+        let batch = MockBatchTranscriber(name: "batch", text: "batch text")
+        func session(_ batchTranscriber: (any BatchASRTranscriber)?) -> any LiveTranscriptionSession {
+            transcriber.makeLiveSession(
+                config: StreamConfig(chunkSec: CohereLiveConfig().stepSec), language: "en",
+                vocabularyHints: [], systemContext: nil, batchTranscriber: batchTranscriber
+            )
+        }
+
+        #expect(session(batch).finishOnStop(pendingAudio: audio, speechHint: nil).text == "batch text")
+        #expect(batch.passes == [audio.count])
+
+        // No live step ran, so only a batch pass could produce text: it is skipped.
+        #expect(session(nil).finishOnStop(pendingAudio: audio, speechHint: nil).text.isEmpty)
+        #expect(batch.passes.count == 1)
+    }
+
+    /// A pause after speech decodes every step and commits nothing, so the
+    /// boundary stops moving. The window must still stay inside the cap: a 10 s
+    /// window alone is 166 ms, over the 160 ms cadence, and past ~35 s it no
+    /// longer fits one Cohere chunk.
+    @Test(.enabled(if: CohereTranscribeTests.convertedDirectory != nil))
+    func longPauseKeepsTheWindowInsideTheCap() throws {
+        let config = CohereLiveConfig()
+        let transcriber = try Self.loadTranscriber(try #require(Self.convertedDirectory))
+        let session = CohereStreamingSession(transcriber: transcriber, config: config, language: "en")
+        let step = Int(config.stepSec * 16_000)
+        let cap = Int(config.windowSec * 16_000)
+        var largestWindow = 0
+
+        func feed(_ samples: [Float], speechHint: SpeechActivityHint?) {
+            var offset = 0
+            while offset < samples.count {
+                let end = min(offset + step, samples.count)
+                _ = session.processChunk(Array(samples[offset ..< end]), speechHint: speechHint)
+                largestWindow = max(largestWindow, session.decodedWindowSamples)
+                offset = end
+            }
+        }
+
+        feed(try loadAudioFile(Self.jfk), speechHint: SpeechActivityHint(hasSpeech: true, speechDurationSec: 0.16))
+        let committed = session.committedSegmentText()
+        #expect(!committed.isEmpty, "a live pass over jfk.wav commits words")
+
+        // Five seconds of pause: twice the cap, with nothing new to commit.
+        feed([Float](repeating: 0, count: step * 31), speechHint: nil)
+        #expect(session.committedSegmentText() == committed, "a pause commits nothing")
+        #expect(largestWindow <= cap, "a step decoded \(largestWindow) samples, cap is \(cap)")
+        #expect(largestWindow >= cap - step, "the pause reached the cap (\(largestWindow) samples)")
+    }
+
     private static func diff(_ ours: [Float], _ reference: [Float]) -> (max: Float, rms: Float) {
         let count = min(ours.count, reference.count)
         guard count > 0 else { return (0, 0) }
@@ -704,5 +770,70 @@ private extension Array where Element == Float {
     var valuesRMS: Float {
         guard !isEmpty else { return 0 }
         return (reduce(0) { $0 + $1 * $1 } / Float(count)).squareRoot()
+    }
+}
+
+/// The live path's text rule, exercised without a checkpoint: the encoder and
+/// decoder only decide what each step's hypothesis says.
+@Suite("Cohere Transcribe 2 live agreement")
+struct CohereLiveAgreementTests {
+    @Test func commitsAnAgreedPrefixAndHoldsTheNewestWord() {
+        var agreement = CohereTextAgreement(holdback: 1, characterMode: false)
+        #expect(agreement.apply("And") == "")
+        #expect(agreement.apply("And so") == "")
+        #expect(agreement.apply("And so my") == "And")
+        #expect(agreement.apply("And so my fellow") == "so")
+        #expect(agreement.committedText == "And so")
+        #expect(agreement.activeTail == "my fellow")
+    }
+
+    @Test func anchorsOnTheLastRunOfCommittedText() {
+        // "two" appears twice; the window repeats the committed phrase, so the
+        // uncommitted region starts after its last occurrence, not its first.
+        #expect(CohereTextAgreement.anchor(
+            committed: ["one", "two"], hypothesis: ["two", "three", "two", "four"]) == 3)
+        var agreement = CohereTextAgreement(holdback: 0, characterMode: false)
+        #expect(agreement.apply("one two", forced: true) == "one two")
+        #expect(agreement.apply("two three two four") == "")
+        #expect(agreement.activeTail == "four")
+    }
+
+    @Test func anchorsOnCommittedTextInsteadOfCommittingItTwice() {
+        var agreement = CohereTextAgreement(holdback: 1, characterMode: false)
+        #expect(agreement.apply("And so, my fellow", forced: true) == "And so, my")
+        #expect(agreement.committedText == "And so, my")
+        // The window slid past the start of the sentence: only the new words commit.
+        #expect(agreement.apply("Oh, my fellow Americans, ask") == "")
+        #expect(agreement.apply("Oh, my fellow Americans, ask") == "fellow Americans,")
+        #expect(agreement.committedText == "And so, my fellow Americans,")
+    }
+
+    @Test func agreementsSurvivePunctuationAndCaseRewrites() {
+        var agreement = CohereTextAgreement(holdback: 1, characterMode: false)
+        #expect(agreement.apply("Ask not.", forced: true) == "Ask")
+        // The held word needs a successor before agreement can commit it.
+        #expect(agreement.apply("ask not!") == "")
+        #expect(agreement.apply("ask not! really") == "")
+        #expect(agreement.apply("ask not! really") == "not!")
+        #expect(agreement.committedText == "Ask not!")
+    }
+
+    @Test func chineseAgreesOnCharacters() {
+        #expect(CohereTextAgreement.usesCharacters(language: "Chinese", sample: "甚至"))
+        #expect(CohereTextAgreement.usesCharacters(language: "zh", sample: ""))
+        #expect(!CohereTextAgreement.usesCharacters(language: "English", sample: "even so"))
+        var agreement = CohereTextAgreement(holdback: 1, characterMode: true)
+        #expect(agreement.apply("甚至") == "")
+        #expect(agreement.apply("甚至出") == "甚")
+        #expect(agreement.apply("甚至出现") == "至")
+        #expect(agreement.committedText == "甚至")
+        #expect(agreement.activeTail == "出现")
+    }
+
+    @Test func forcedCommitDrainsTheWindowAndKeepsTheHeldWord() {
+        var agreement = CohereTextAgreement(holdback: 1, characterMode: false)
+        #expect(agreement.apply("one two three", forced: true) == "one two")
+        #expect(agreement.activeTail == "")
+        #expect(agreement.committedText == "one two")
     }
 }

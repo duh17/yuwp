@@ -88,6 +88,35 @@ struct ASRModelRegistryTests {
         #expect(json["final_accuracy_pass_model"] as? String == "qwen")
     }
 
+    /// The experimental Cohere live role is exactly the opt-in: refused without
+    /// it, accepted with it. Both directions are pinned, so a developer's exported
+    /// `YUWP_EXPERIMENTAL_LIVE_COHERE` cannot flip either.
+    @Test func cohereFillsTheLiveRoleOnlyWhenTheOptInIsSet() throws {
+        let directory = try modelDirectory(
+            named: "cohere", config: ["model_type": "cohere_asr_v2"], readme: nil
+        )
+        let descriptor = try ASRModelDescriptor.resolve(at: directory)
+
+        let refused = descriptor.capabilities(liveCohereOptIn: false)
+        #expect(refused.streaming == .none)
+        #expect(refused.batch)
+        #expect(refused.contextHints == false)
+        #expect(throws: ASRModelRoleError.notStreamingCapable(descriptor)) {
+            _ = try loadLiveTranscriber(at: directory, liveCohereOptIn: false)
+        }
+
+        // `/v1/info` prints this raw value for the live role.
+        #expect(descriptor.capabilities(liveCohereOptIn: true).streaming.rawValue == "window_redecode")
+        // Accepted as the live role, then refused by the checkpoint load: the
+        // directory holds config.json only.
+        do {
+            _ = try loadLiveTranscriber(at: directory, liveCohereOptIn: true)
+            Issue.record("a checkpoint without weights cannot load")
+        } catch {
+            #expect(!(error is ASRModelRoleError), "live role accepted Cohere, load failed: \(error)")
+        }
+    }
+
     @Test func nemotronIsAnOfflineBatchFamilyThatCannotBeTheLiveModel() throws {
         let directory = try modelDirectory(named: "nemotron", config: ["model_type": "nemotron_transcribe"], readme: nil)
         let descriptor = try ASRModelDescriptor.resolve(at: directory)
