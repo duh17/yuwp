@@ -38,7 +38,8 @@ uv run benchmarks/cli.py asr subtitles --file sample.wav
 uv run benchmarks/cli.py asr prepare-long-form earnings21
 
 # Long-form en/zh/ja subtitles vs human tracks: Nemotron (native timestamps or
-# aligner), Qwen3-ASR 1.7B, R2T2, each on a scratch `yuwp-asr serve`
+# aligner), Qwen3-ASR 1.7B, R2T2, Cohere Transcribe 2 (batch), each on a scratch
+# `yuwp-asr serve`
 uv run benchmarks/cli.py asr multilingual-subtitles prepare
 uv run benchmarks/cli.py asr multilingual-subtitles run --run-id <id>
 uv run benchmarks/cli.py asr multilingual-subtitles score --run-id <id>

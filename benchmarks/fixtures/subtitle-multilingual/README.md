@@ -25,12 +25,16 @@ characters), an SRT, and the wall time and memory peak under
 | `nemotron-aligner` | same | `timestamp_source=aligner` |
 | `qwen3-1.7b-aligner` | `--model Qwen3-ASR-1.7B-bf16 --aligner-model ForcedAligner` | — |
 | `r2t2-8bit-aligner` | `--model Confucius4-R2T2-8bit --aligner-model ForcedAligner` | — |
+| `cohere-2-aligner` | `--model Qwen3-ASR-0.6B-bf16 --batch-model cohere-transcribe-2.0-mlx-bf16 --aligner-model ForcedAligner` | — |
 
-The Nemotron servers carry the 0.6B live model because `serve` needs a
-streaming live role. Its ~1.2 GB is part of their memory peak. No request sets
-`language`, so each system sees the same unhinted input that a user would send.
-Every system uses its default subtitle chunking (VAD pauses, then a hard 30 s
-cap).
+The Nemotron and Cohere servers carry the 0.6B live model because `serve` needs
+a streaming live role; those families are batch-only. Its ~1.2 GB is part of
+their memory peak. No request sets `language`, so each system sees the same
+unhinted input that a user would send. Every system uses its default subtitle
+chunking (VAD pauses, then a hard 30 s cap). `--send-language` sends each
+recording's language as the request's `language` field instead; the README
+paragraph quotes that run for Cohere (`--system cohere-2-aligner`, with and
+without `--send-language`).
 
 ## Recordings
 

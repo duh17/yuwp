@@ -405,11 +405,14 @@ M3U. The test set has twelve CC BY YouTube recordings of 15 to 38 minutes, four 
 | Nemotron + forced aligner | 9.9% | 88.2% | 18.1% | 98.8 / 94.9 / 87.4% | 0.063–0.084 | 26 GiB |
 | Qwen3-ASR 1.7B bf16 + aligner | 6.4% | 20.3% | 16.1% | 98.6 / 97.3 / 87.5% | 0.044–0.048 | 10.5 GiB |
 | R2T2 8-bit + aligner | 5.3% | 20.5% | 34.8% | 98.5 / 97.3 / 86.6% | 0.043–0.055 | 9–18 GiB |
+| Cohere Transcribe 2 bf16 + aligner | 7.6% | 20.2% | 13.6% | 98.7 / 97.3 / 87.3% | 0.033–0.034 | 11 GiB |
 
 Native timestamps time words as well as the forced aligner, with one model pass instead of two. Nemotron's error rates come from its transcripts, not the timing:
 
 - **English:** it keeps the fillers that edited subtitles drop (191 of them against 1 for Qwen). NVIDIA's readable-text prompt brings its WER to 7.1%.
 - **Chinese:** on two of four recordings, roughly half of the clips come back as English translations. On the other two it is within 1.6 points of Qwen.
+
+Cohere never falls back to English on Chinese or Japanese audio, the failure behind Nemotron's 88% Chinese error: no zh or ja recording came back translated, and the largest share of mostly-Latin segments on any of them is 6 of 611, all of them names or loanwords inside the line (`ChatGPT的API`, `YouTube`). One clip, `zh-animal-thought-roundtable-1`, returned three Vietnamese segments out of 596 (`Đưa lão dậy.`); sending each recording's `language` code instead removes them, moves no corpus rate by more than 0.1 points (en 7.6%, zh 20.2%, ja 13.7%) and no single clip by more than half a point. Its English trails Qwen and R2T2 and leads Nemotron; its Japanese is the table's best. Chinese matches Qwen and R2T2 because the same roundtable dominates all three at 47–49%, a recording whose human track leaves much of the talk unsubtitled.
 
 More scenarios: [`benchmarks/`](benchmarks/README.md).
 

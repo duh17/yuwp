@@ -53,6 +53,7 @@ NEMOTRON = (
 QWEN_17 = MODELS / "mlx-community--Qwen3-ASR-1.7B-bf16"
 QWEN_06 = MODELS / "mlx-community--Qwen3-ASR-0.6B-bf16"
 R2T2 = MODELS / "mlx-community--Confucius4-R2T2-8bit"
+COHERE = MODELS / "cohere-transcribe-2.0-mlx-bf16"
 ALIGNER = MODELS / "mlx-community--Qwen3-ForcedAligner-0.6B-8bit"
 
 # Live model for batch-only Nemotron servers: the smallest streaming model.
@@ -75,6 +76,12 @@ SYSTEMS: dict[str, dict[str, Any]] = {
     "r2t2-8bit-aligner": {
         "label": "R2T2 8-bit + aligner",
         "serve": ["--model", R2T2, "--aligner-model", ALIGNER],
+        "fields": {},
+    },
+    # Batch-only family: no timestamp head, so subtitles take the forced aligner.
+    "cohere-2-aligner": {
+        "label": "Cohere Transcribe 2 bf16 + aligner",
+        "serve": ["--model", QWEN_06, "--batch-model", COHERE, "--aligner-model", ALIGNER],
         "fields": {},
     },
 }
