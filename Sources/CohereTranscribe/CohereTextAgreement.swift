@@ -25,6 +25,10 @@ public struct CohereTextAgreement: Sendable {
     private var uncommitted: [String] = []
     /// Committed units that overlap the current window, for the caller's audio trim.
     public private(set) var lastOverlap = 0
+    /// Whether the last preview decode still contained committed text. One that
+    /// did is the continuation of real speech; one that did not is entirely new
+    /// audio, and on a silent window that is a guess about room tone.
+    public private(set) var lastPreviewAnchored = true
 
     public init(holdback: Int = 1, characterMode: Bool) {
         self.holdback = holdback
@@ -37,6 +41,10 @@ public struct CohereTextAgreement: Sendable {
     public var activeTail: String { uncommitted.joined(separator: characterMode ? "" : " ") }
 
     public var committedUnitCount: Int { committed.count }
+
+    /// Drop the uncommitted tail: a step that decoded no speech has nothing new
+    /// to show, and the last preview is stale. Committed text is untouched.
+    public mutating func discardActiveTail() { uncommitted = [] }
 
     /// Commit what this decode and the previous one agree on.
     /// - Parameters:
@@ -55,13 +63,16 @@ public struct CohereTextAgreement: Sendable {
         let tail = anchored ?? (forced ? units : [])
         guard commits else {
             // An unanchored decode is entirely new audio: show all of it.
+            lastPreviewAnchored = (overlap ?? 0) > 0
             uncommitted = anchored ?? units
             return ""
         }
         let candidate: [String]
         if forced {
             candidate = Array(tail.dropLast(min(holdback, tail.count)))
-            uncommitted = []
+            // The held-back units stay active: the next decode confirms them, and
+            // a stop right after a cap step must not lose them.
+            uncommitted = Array(tail.dropFirst(candidate.count))
         } else {
             let agreed = max(
                 0, Self.commonPrefix(Self.normalized(uncommitted), Self.normalized(tail)) - holdback)
@@ -74,41 +85,61 @@ public struct CohereTextAgreement: Sendable {
 
     // MARK: - Units
 
-    /// Word units, or characters for Chinese and Japanese.
+    /// Word units, or characters for Chinese and Japanese. A character unit
+    /// carries its trailing punctuation, so a mark is never a unit of its own:
+    /// its normalized form would be empty and it would match any other mark.
     static func units(_ text: String, characterMode: Bool) -> [String] {
-        if characterMode { return text.filter { !$0.isWhitespace }.map(String.init) }
-        return text.split(whereSeparator: \.isWhitespace).map(String.init)
-    }
-
-    /// Whether a transcript is written without word separators. The language may
-    /// arrive as a code (`zh`, `ja`) or a name (`Chinese`, `Japanese`).
-    public static func usesCharacters(language: String?, sample: String) -> Bool {
-        if let language = language?.lowercased() {
-            if language.hasPrefix("zh") || language.hasPrefix("ja")
-                || language.hasPrefix("chinese") || language.hasPrefix("japanese") {
-                return true
+        guard characterMode else { return text.split(whereSeparator: \.isWhitespace).map(String.init) }
+        var units: [String] = []
+        var leading = ""
+        for character in text where !character.isWhitespace {
+            if startsUnit(character) {
+                units.append(leading + String(character))
+                leading = ""
+            } else if units.isEmpty {
+                leading.append(character)
+            } else {
+                units[units.count - 1].append(character)
             }
         }
-        guard !sample.contains(" ") else { return false }
-        let letters = sample.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }
-        guard !letters.isEmpty else { return false }
-        let cjk = letters.filter { (0x4E00 ... 0x9FFF).contains($0.value) }.count
-        return 2 * cjk > letters.count
+        // A transcript of nothing but marks still needs one unit to display.
+        if !leading.isEmpty { units.append(leading) }
+        return units
+    }
+
+    private static func startsUnit(_ character: Character) -> Bool {
+        guard let scalar = character.unicodeScalars.first else { return false }
+        return CharacterSet.alphanumerics.contains(scalar)
+    }
+
+    /// The script an explicit language names, or nil when the request leaves it
+    /// open (no hint, or a language the checkpoint's prompt does not know).
+    public static func charactersForLanguage(_ language: String?) -> Bool? {
+        guard let language, let code = CohereTranscriber.promptLanguage(language) else { return nil }
+        return CohereTranscriber.noSpaceLanguages.contains(code)
+    }
+
+    /// Whether a transcript is written without word separators. An explicit
+    /// language decides; only an unhinted session falls back to what the sample
+    /// looks like, and that decision waits for a commit-eligible window (the
+    /// caller's job), because a short window's decode is a guess.
+    public static func usesCharacters(language: String?, sample: String) -> Bool {
+        charactersForLanguage(language) ?? CohereTranscriber.isMostlyChineseOrJapanese(sample)
     }
 
     /// Comparison form of a unit: casefolded, without punctuation.
     static func normalized(_ units: [String]) -> [String] {
         units.map { unit in
-            String(unit.lowercased().unicodeScalars.filter { scalar in
-                CharacterSet.alphanumerics.contains(scalar)
-                    || (0x4E00 ... 0x9FFF).contains(scalar.value)
-            }.map(Character.init))
+            String(unit.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }
+                .map(Character.init))
         }
     }
 
     static func commonPrefix(_ a: [String], _ b: [String]) -> Int {
+        let lhs = normalized(a)
+        let rhs = normalized(b)
         var count = 0
-        while count < a.count, count < b.count, a[count] == b[count] { count += 1 }
+        while count < lhs.count, count < rhs.count, lhs[count] == rhs[count] { count += 1 }
         return count
     }
 
@@ -116,21 +147,36 @@ public struct CohereTextAgreement: Sendable {
     /// (at most six) that this hypothesis also contains. The last such run wins,
     /// so a decode that repeats an earlier committed phrase does not re-commit
     /// it. Nil when the hypothesis does not reach back to anything committed.
+    /// Units with no comparable content are skipped, and the match maps back to
+    /// the unit index the caller drops from.
     static func anchor(committed: [String], hypothesis: [String]) -> Int? {
-        let lhs = normalized(committed)
-        let rhs = normalized(hypothesis)
-        guard !rhs.isEmpty else { return nil }
+        let lhs = normalized(committed).filter { !$0.isEmpty }
+        let rhs = indexed(normalized(hypothesis))
+        guard !hypothesis.isEmpty, !rhs.values.isEmpty else { return nil }
         if lhs.isEmpty { return 0 }
-        var count = min(6, lhs.count, rhs.count)
+        var count = min(6, lhs.count, rhs.values.count)
         while count > 0 {
             let needle = Array(lhs.suffix(count))
-            var start = rhs.count - count
+            var start = rhs.values.count - count
             while start >= 0 {
-                if Array(rhs[start ..< (start + count)]) == needle { return start + count }
+                if Array(rhs.values[start ..< (start + count)]) == needle {
+                    return rhs.indices[start + count - 1] + 1
+                }
                 start -= 1
             }
             count -= 1
         }
         return nil
+    }
+
+    /// The comparable units and the unit index each came from.
+    private static func indexed(_ units: [String]) -> (values: [String], indices: [Int]) {
+        var values: [String] = []
+        var indices: [Int] = []
+        for (index, unit) in units.enumerated() where !unit.isEmpty {
+            values.append(unit)
+            indices.append(index)
+        }
+        return (values, indices)
     }
 }

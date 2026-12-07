@@ -8,10 +8,11 @@
 // trimming the window at the committed boundary (plus `contextSec` of already
 // committed audio) and force-committing when it reaches the cap. A pause
 // commits nothing, so the cap is enforced on every step and the window re-bases
-// on its context tail: a pause costs a cap-sized step, not a pause-sized one.
+// on its context tail; once the window holds no speech, the step decodes nothing
+// at all.
 //
 // Measured on this Mac (M3 Ultra, bf16): a 2 s window with 0.8 s of context is
-// 64 ms median / 76 ms p99 per 160 ms step on jfk.wav and 78 / 99 ms on
+// 61 ms median / 70 ms p99 per 160 ms step on jfk.wav and 75 / 88 ms on
 // asr_zh.wav, against the 160 ms cadence (README, "Cohere Transcribe 2
 // (experimental live)").
 
@@ -45,6 +46,8 @@ public final class CohereStreamingSession: LiveTranscriptionSession, @unchecked 
     private let stepSamples: Int
     private let windowSamples: Int
     private let contextSamples: Int
+    /// Generated-token cap for one live decode (the cap test observes it).
+    let maxNewTokens: Int
 
     /// Every sample of the session, for the stop-time final pass.
     private var audio: [Float] = []
@@ -61,8 +64,15 @@ public final class CohereStreamingSession: LiveTranscriptionSession, @unchecked 
     /// at most a cap long, so this stays small.
     private var speechLog: [(start: Int, end: Int, samples: Int)] = []
     private var lastResult: ChunkResult
+    /// Whether the last decode had enough speech to commit. A held-back word is
+    /// real text; a preview from a short window is a guess.
+    private var lastStepCommitted = false
     private var finalizedText: String?
     private var chunkCount = 0
+    /// Tokens the last live decode generated; never more than `maxNewTokens`.
+    private(set) var lastDecodedTokenCount = 0
+    /// Full passes the session ran, so a pause's skipped steps are observable.
+    private(set) var decodeCount = 0
 
     public init(
         transcriber: CohereTranscriber,
@@ -77,7 +87,18 @@ public final class CohereStreamingSession: LiveTranscriptionSession, @unchecked 
         stepSamples = Int(config.stepSec * 16_000)
         windowSamples = Int(config.windowSec * 16_000)
         contextSamples = Int(config.contextSec * 16_000)
-        agreement = CohereTextAgreement(holdback: config.holdback, characterMode: false)
+        // A window holds at most a few seconds of speech: anything past this many
+        // generated tokens is a decoder loop, and a loop on a noisy window would
+        // hold inferenceLock for ten times the step cadence.
+        maxNewTokens = max(32, Int(config.windowSec * 32))
+        // An explicit language decides the script now; an unhinted session keeps
+        // its first commit-eligible window's hypothesis (see `decodeStep`).
+        if let characters = CohereTextAgreement.charactersForLanguage(language) {
+            agreement = CohereTextAgreement(holdback: config.holdback, characterMode: characters)
+            unitsDecided = true
+        } else {
+            agreement = CohereTextAgreement(holdback: config.holdback, characterMode: false)
+        }
         lastResult = ChunkResult(text: "", isPartial: true)
     }
 
@@ -90,25 +111,23 @@ public final class CohereStreamingSession: LiveTranscriptionSession, @unchecked 
         audio.append(contentsOf: audioChunk)
         pending.append(contentsOf: audioChunk)
         chunkCount += 1
-        guard pending.count >= stepSamples, pending.count >= 1_600 else { return lastResult }
-        pending.removeAll(keepingCapacity: true)
-        // Speech evidence: the server's VAD hint when it has one, else energy.
+        // Speech evidence for every incoming chunk, not only the one that fills a
+        // step: a step covers several chunks and each one is as much audio.
         let start = audio.count - audioChunk.count
-        if let hint = speechHint, hint.hasSpeech {
-            addSpeech(from: start, to: audio.count, samples: max(audioChunk.count, Int(hint.speechDurationSec * 16_000)))
+        if let hint = speechHint {
+            // The server's VAD is authoritative: loud non-speech noise must not
+            // override a hint that says there is no speech.
+            if hint.hasSpeech {
+                addSpeech(from: start, to: audio.count, samples: Int(hint.speechDurationSec * 16_000))
+            }
         } else if Self.rms(audioChunk) >= Self.speechRMS {
             addSpeech(from: start, to: audio.count, samples: audioChunk.count)
         }
+        guard pending.count >= stepSamples, pending.count >= 1_600 else { return lastResult }
+        pending.removeAll(keepingCapacity: true)
         // A whisper of room tone is not speech: the encoder would otherwise
         // transcribe the leading silence into "Yeah." / "Mm-hmm.".
-        if !hasSpeech {
-            if speechHint?.hasSpeech == true || Self.rms(audioChunk) >= Self.speechRMS {
-                hasSpeech = true
-            } else {
-                if audio.count - windowStart > windowSamples { windowStart = audio.count - windowSamples }
-                return lastResult
-            }
-        }
+        guard hasSpeech else { return lastResult }
         lastResult = decodeStep()
         return lastResult
     }
@@ -120,6 +139,7 @@ public final class CohereStreamingSession: LiveTranscriptionSession, @unchecked 
     private func addSpeech(from start: Int, to end: Int, samples: Int) {
         guard end > start, samples > 0 else { return }
         speechLog.append((start, end, min(samples, end - start)))
+        hasSpeech = true
     }
 
     /// Speech samples inside `range`, prorating the chunks that straddle it.
@@ -142,12 +162,29 @@ public final class CohereStreamingSession: LiveTranscriptionSession, @unchecked 
 
     /// One full pass over the current window, then commit what agreement allows.
     private func decodeStep() -> ChunkResult {
+        let started = Date()
         let end = audio.count
         // One step never covers more than the cap: a longer window no longer fits
         // one Cohere chunk, and it already costs well past the 160 ms cadence.
         if end - windowStart > windowSamples { windowStart = end - windowSamples }
+        guard speech(in: windowStart ..< end) > 0 else {
+            // Nothing in this window is speech. Re-decoding room tone costs a full
+            // pass and can invent a clause ("Yeah."). A preview that does not reach
+            // back to committed text is the guess that must not survive the pause;
+            // an anchored tail is the continuation of real speech and stays. The
+            // step still reports its own (near-zero) cost, not the last decode's.
+            if !lastStepCommitted, !agreement.lastPreviewAnchored { agreement.discardActiveTail() }
+            if end - windowStart >= windowSamples {
+                windowStart = max(windowStart, end - max(contextSamples, stepSamples))
+            }
+            speechLog.removeAll { $0.end <= windowStart }
+            return ChunkResult(
+                text: finalText(), isPartial: true,
+                totalMs: Date().timeIntervalSince(started) * 1000
+            )
+        }
         decodedWindowSamples = end - windowStart
-        let started = Date()
+        decodeCount += 1
         let atCap = end - windowStart >= windowSamples
         let (features, validFrames) = transcriber.frontEnd.features(Array(audio[windowStart ..< end]))
         eval(features)
@@ -158,9 +195,17 @@ public final class CohereStreamingSession: LiveTranscriptionSession, @unchecked 
         let encodeMs = Date().timeIntervalSince(encode0) * 1000
 
         let (tokens, prefillMs, tokenMs) = transcriber.decodeTokens(
-            hidden: hidden, encodedFrames: encodedFrames, language: language, maxNewTokens: nil)
+            hidden: hidden, encodedFrames: encodedFrames, language: language,
+            maxNewTokens: maxNewTokens, stopOnRepetition: true
+        )
+        lastDecodedTokenCount = tokens.count
         let hypothesis = transcriber.decodeText(tokens)
-        if !unitsDecided, !hypothesis.isEmpty {
+        // A short window's first decode is often a plausible-sounding guess
+        // ("Hey.") that a second decode repeats. Nothing commits until the window
+        // holds half a second of speech; until then the text is a preview. An
+        // unhinted session also waits for this window to decide its script.
+        let enoughSpeech = speech(in: windowStart ..< end) >= Self.minimumCommitSpeechSamples
+        if !unitsDecided, enoughSpeech, !hypothesis.isEmpty {
             // Chinese and Japanese have no word separators: agree on characters.
             agreement = CohereTextAgreement(
                 holdback: config.holdback,
@@ -170,11 +215,8 @@ public final class CohereStreamingSession: LiveTranscriptionSession, @unchecked 
         }
         let units = CohereTextAgreement.units(hypothesis, characterMode: agreement.characterMode)
         let before = agreement.committedUnitCount
-        // A short window's first decode is often a plausible-sounding guess
-        // ("Hey.") that a second decode repeats. Nothing commits until the window
-        // holds half a second of speech; until then the text is a preview.
-        let enoughSpeech = speech(in: windowStart ..< end) >= Self.minimumCommitSpeechSamples
         agreement.apply(hypothesis, forced: atCap, commits: enoughSpeech)
+        lastStepCommitted = enoughSpeech
         let added = agreement.committedUnitCount - before
 
         // Words are spread over the window, so the committed units bound the
@@ -211,9 +253,9 @@ public final class CohereStreamingSession: LiveTranscriptionSession, @unchecked 
         )
     }
 
-    public func committedSegmentText() -> String { agreement.committedText }
+    public func committedSegmentText() -> String { finalizedText ?? agreement.committedText }
 
-    public func activeSegmentText() -> String { agreement.activeTail }
+    public func activeSegmentText() -> String { finalizedText == nil ? agreement.activeTail : "" }
 
     public func finalText() -> String {
         if let finalizedText { return finalizedText }
@@ -229,7 +271,17 @@ public final class CohereStreamingSession: LiveTranscriptionSession, @unchecked 
     }
 
     public func finishOnStop(pendingAudio: [Float], speechHint: SpeechActivityHint?) -> StopFinishResult {
+        let previousCount = audio.count
         audio.append(contentsOf: pendingAudio)
+        let undecoded = !pending.isEmpty || !pendingAudio.isEmpty
+        pending.removeAll(keepingCapacity: true)
+        // The stop chunk is speech evidence like any other, whatever its length.
+        if let speechHint, speechHint.hasSpeech, !pendingAudio.isEmpty {
+            addSpeech(
+                from: previousCount, to: audio.count,
+                samples: Int(speechHint.speechDurationSec * 16_000)
+            )
+        }
         // The stop pass is the batch role's full-audio decode; without one
         // (`--disable-batch-retranscribe`) the live transcript stands.
         var batchText: String?
@@ -239,6 +291,10 @@ public final class CohereStreamingSession: LiveTranscriptionSession, @unchecked 
             batchText = try? batchTranscriber.transcribe(
                 audio: audio, request: BatchASRRequest(language: language)
             ).text
+        } else if undecoded, hasSpeech {
+            // No batch role: decode the audio no step has seen yet, or the tail
+            // after the last step is silently dropped.
+            lastResult = decodeStep()
         }
         let text = batchText ?? finalText()
         finalizedText = text

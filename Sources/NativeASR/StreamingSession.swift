@@ -12,6 +12,9 @@ public enum FinalizationPass: String, Sendable {
 public enum StreamDecodeMode: String, Sendable {
     case rollbackBatch
     case stablePrefix
+    /// No cache survives a step: the session re-encodes a bounded window and
+    /// re-decodes its transcript. `/v1/info` reports this for such a live model.
+    case windowRedecode
 }
 
 public struct StreamConfig: Sendable {
@@ -71,7 +74,7 @@ public struct StreamConfig: Sendable {
         case .windowRedecode:
             // Only the cadence: the window, its context and the holdback live in
             // the re-decode session's own `CohereLiveConfig`.
-            return StreamConfig(chunkSec: 0.16)
+            return StreamConfig(chunkSec: 0.16, decodeMode: .windowRedecode)
         case .rollback, .none:
             return StreamConfig(batchRetranscribe: batchRetranscribe)
         }

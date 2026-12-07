@@ -123,6 +123,11 @@ private struct EvalReport: Codable {
     let streaming: StreamingReport
     let batch: BatchReport?
     let accuracy: AccuracyMetrics?
+    /// The live transcript before the stop pass, scored against the same batch
+    /// baseline. `accuracy` is the final one, which is what `stream_quality.py`
+    /// reads; for a family whose stop pass replaces the whole transcript (Cohere)
+    /// this is the only stream-vs-batch number that is not the batch output.
+    let preFinalizeAccuracy: AccuracyMetrics?
 }
 
 private struct EditSummary {
@@ -443,6 +448,38 @@ private func normalizedChars(_ text: String) -> [Character] {
     Array(normalize(text).replacingOccurrences(of: " ", with: ""))
 }
 
+/// Stream-vs-batch error counts for one transcript.
+private func accuracyMetrics(batchText: String, streamText: String) -> AccuracyMetrics {
+    let batchWords = normalizedWords(batchText)
+    let streamWords = normalizedWords(streamText)
+    let batchChars = normalizedChars(batchText)
+    let streamChars = normalizedChars(streamText)
+    let wordEdits = editSummary(reference: batchWords, hypothesis: streamWords)
+    let charEdits = editSummary(reference: batchChars, hypothesis: streamChars)
+    let wordDenom = max(batchWords.count, 1)
+    let charDenom = max(batchChars.count, 1)
+    return AccuracyMetrics(
+        exactMatch: batchText == streamText,
+        normalizedExactMatch: normalize(batchText) == normalize(streamText),
+        wordErrorRate: batchWords.isEmpty && streamWords.isEmpty ? 0 : Double(wordEdits.total) / Double(wordDenom),
+        charErrorRate: batchChars.isEmpty && streamChars.isEmpty ? 0 : Double(charEdits.total) / Double(charDenom),
+        wordEdits: EditCounts(
+            substitutions: wordEdits.substitutions,
+            deletions: wordEdits.deletions,
+            insertions: wordEdits.insertions
+        ),
+        charEdits: EditCounts(
+            substitutions: charEdits.substitutions,
+            deletions: charEdits.deletions,
+            insertions: charEdits.insertions
+        ),
+        batchWordCount: batchWords.count,
+        streamWordCount: streamWords.count,
+        batchCharCount: batchChars.count,
+        streamCharCount: streamChars.count
+    )
+}
+
 private func editSummary<T: Equatable>(reference: [T], hypothesis: [T]) -> EditSummary {
     let m = reference.count
     let n = hypothesis.count
@@ -630,6 +667,10 @@ private func runMain() throws {
             batchRetranscribe: parsed.doBatchRetranscribe,
             finalizationPass: parsed.finalizationPass
         )
+    case .windowRedecode:
+        var liveConfig = StreamConfig.forModel(transcriber.descriptor)
+        if parsed.chunkSecExplicit { liveConfig.chunkSec = parsed.chunkSec }
+        config = liveConfig
     case nil:
         switch transcriber.descriptor.capabilities.streaming {
         case .stablePrefix:
@@ -659,7 +700,7 @@ private func runMain() throws {
     let steadyChunkSize = Int(config.chunkSec * Double(ASRAudio.sampleRate))
     let bootstrapChunkSec = min(config.chunkSec, 1.5)
     let bootstrapChunkSize = Int(bootstrapChunkSec * Double(ASRAudio.sampleRate))
-    let chunkSecText = fmt(parsed.chunkSec, "%.2f")
+    let chunkSecText = fmt(config.chunkSec, "%.2f")
     let bootstrapChunkSecText = fmt(bootstrapChunkSec, "%.2f")
 
     fputs("\n[stream-test] === Streaming (chunk=\(chunkSecText)s, bootstrap=\(bootstrapChunkSecText)s) ===\n", stderr)
@@ -856,6 +897,7 @@ private func runMain() throws {
 
     var batch: BatchReport? = nil
     var accuracy: AccuracyMetrics? = nil
+    var preFinalizeAccuracy: AccuracyMetrics? = nil
 
     if parsed.doBatch {
         fputs("\n[stream-test] === Batch baseline ===\n", stderr)
@@ -870,54 +912,39 @@ private func runMain() throws {
         fputs("[stream-test] Batch: \"\(batchResult.text)\"\n", stderr)
         fputs("[stream-test] Batch time: \(batchTimeText)s\n", stderr)
 
-        let batchWords = normalizedWords(batchResult.text)
-        // Score the transcript as it stands before the stop pass: the stop pass
-        // is a full-audio batch decode in every family, so comparing its output
-        // with the batch baseline would be zero by construction.
-        let streamWords = normalizedWords(preFinalizeText)
-        let batchChars = normalizedChars(batchResult.text)
-        let streamChars = normalizedChars(preFinalizeText)
-        let wordEdits = editSummary(reference: batchWords, hypothesis: streamWords)
-        let charEdits = editSummary(reference: batchChars, hypothesis: streamChars)
-        let wordDenom = max(batchWords.count, 1)
-        let charDenom = max(batchChars.count, 1)
-        let normalizedExactMatch = normalize(batchResult.text) == normalize(preFinalizeText)
+        // `accuracy` keeps scoring the final transcript: `benchmarks/lib/
+        // stream_quality.py` reads it and every earlier number was measured this
+        // way. The live path's own quality is the pre-stop pass transcript, and
+        // for Cohere it is the only one that is not the batch output.
+        let finalMetrics = accuracyMetrics(batchText: batchResult.text, streamText: finalText)
+        let liveMetrics = accuracyMetrics(batchText: batchResult.text, streamText: preFinalizeText)
+        accuracy = finalMetrics
+        preFinalizeAccuracy = liveMetrics
 
-        accuracy = AccuracyMetrics(
-            exactMatch: batchResult.text == preFinalizeText,
-            normalizedExactMatch: normalizedExactMatch,
-            wordErrorRate: batchWords.isEmpty && streamWords.isEmpty ? 0 : Double(wordEdits.total) / Double(wordDenom),
-            charErrorRate: batchChars.isEmpty && streamChars.isEmpty ? 0 : Double(charEdits.total) / Double(charDenom),
-            wordEdits: EditCounts(
-                substitutions: wordEdits.substitutions,
-                deletions: wordEdits.deletions,
-                insertions: wordEdits.insertions
-            ),
-            charEdits: EditCounts(
-                substitutions: charEdits.substitutions,
-                deletions: charEdits.deletions,
-                insertions: charEdits.insertions
-            ),
-            batchWordCount: batchWords.count,
-            streamWordCount: streamWords.count,
-            batchCharCount: batchChars.count,
-            streamCharCount: streamChars.count
-        )
-
-        let werText = fmt(accuracy?.wordErrorRate ?? 0, "%.3f")
-        let cerText = fmt(accuracy?.charErrorRate ?? 0, "%.3f")
-        fputs("\n[stream-test] === Quality summary (pre-finalize vs batch) ===\n", stderr)
-        fputs("[stream-test] Normalized exact match: \(normalizedExactMatch ? "yes" : "no")\n", stderr)
-        fputs(
-            "[stream-test] WER: \(werText) "
-                + "(S=\(wordEdits.substitutions) D=\(wordEdits.deletions) I=\(wordEdits.insertions), ref=\(batchWords.count))\n",
-            stderr
-        )
-        fputs(
-            "[stream-test] CER: \(cerText) "
-                + "(S=\(charEdits.substitutions) D=\(charEdits.deletions) I=\(charEdits.insertions), ref=\(batchChars.count))\n",
-            stderr
-        )
+        func qualitySummary(_ title: String, _ metrics: AccuracyMetrics) {
+            let werText = fmt(metrics.wordErrorRate, "%.3f")
+            let cerText = fmt(metrics.charErrorRate, "%.3f")
+            fputs("[stream-test] \(title)\n", stderr)
+            fputs(
+                "[stream-test] Normalized exact match: \(metrics.normalizedExactMatch ? "yes" : "no")\n",
+                stderr
+            )
+            fputs(
+                "[stream-test] WER: \(werText) "
+                    + "(S=\(metrics.wordEdits.substitutions) D=\(metrics.wordEdits.deletions) "
+                    + "I=\(metrics.wordEdits.insertions), ref=\(metrics.batchWordCount))\n",
+                stderr
+            )
+            fputs(
+                "[stream-test] CER: \(cerText) "
+                    + "(S=\(metrics.charEdits.substitutions) D=\(metrics.charEdits.deletions) "
+                    + "I=\(metrics.charEdits.insertions), ref=\(metrics.batchCharCount))\n",
+                stderr
+            )
+        }
+        fputs("\n[stream-test] === Quality summary (vs batch) ===\n", stderr)
+        qualitySummary("Final transcript:", finalMetrics)
+        qualitySummary("Pre-finalize transcript:", liveMetrics)
     }
 
     if let firstSpeechAudioSec {
@@ -962,7 +989,8 @@ private func runMain() throws {
         ),
         streaming: streaming,
         batch: batch,
-        accuracy: accuracy
+        accuracy: accuracy,
+        preFinalizeAccuracy: preFinalizeAccuracy
     )
 
     if let outputPath = parsed.jsonOutputPath {

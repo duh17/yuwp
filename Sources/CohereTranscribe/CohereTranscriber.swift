@@ -262,13 +262,18 @@ public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
 
     /// Cross-attention state, prompt prefill and the greedy loop over an encoded
     /// utterance, with the prefill and token-loop clocks a live step reports.
+    /// `stopOnRepetition` cuts a decoder loop short; the live path asks for it, the
+    /// batch pass keeps its previous greedy behaviour.
     func decodeTokens(
-        hidden: MLXArray, encodedFrames: Int, language: String?, maxNewTokens: Int?
+        hidden: MLXArray, encodedFrames: Int, language: String?, maxNewTokens: Int?,
+        stopOnRepetition: Bool = false
     ) -> (tokens: [Int], prefillMs: Double, decodeMs: Double) {
         guard encodedFrames > 0, hidden.dim(1) > 0 else { return ([], 0, 0) }
         let cross = decoder.crossState(encoderHidden: hidden, validFrames: encodedFrames)
 
-        let prompt = promptIDs.tokens(language: language)
+        // The batch pass normalizes the request language the same way: `Chinese`,
+        // `ja-JP` and `EN` all have to reach their prompt token, not `<|unklang|>`.
+        let prompt = promptTokenIDs(language: language)
         var cache = CohereDecoderCache(layers: config.decoder.layers)
         let prefillStart = Date()
         var logits = decoder(
@@ -286,17 +291,31 @@ public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
         var generated: [Int] = []
         var cached = prompt.count
         while generated.count < limit {
+            // `.item` evaluates the graph, so the logits need no extra eval here.
             let next = argMax(logits, axis: -1).item(Int.self)
             if next == config.decoder.eosTokenID { break }
             generated.append(next)
+            if stopOnRepetition, Self.isRepeating(generated) { break }
             guard generated.count < limit else { break }
             logits = decoder(
                 inputIDs: [Int32(next)], cachedTokens: cached, cache: &cache, cross: cross
             )
-            eval(logits)
             cached += 1
         }
         return (generated, prefillMs, Date().timeIntervalSince(decodeStart) * 1000)
+    }
+
+    /// A greedy decoder on noise can fall into an N-gram cycle. Detect one from
+    /// the generated ids: the same short phrase repeated four times.
+    static func isRepeating(_ tokens: [Int], cycle: Int = 4, repeats: Int = 4) -> Bool {
+        let span = cycle * repeats
+        guard tokens.count >= span else { return false }
+        let tail = Array(tokens.suffix(span))
+        let phrase = Array(tail[0 ..< cycle])
+        for start in stride(from: cycle, to: span, by: cycle) where Array(tail[start ..< start + cycle]) != phrase {
+            return false
+        }
+        return true
     }
 
     /// The transcript of `tokens`, as the app shows it.

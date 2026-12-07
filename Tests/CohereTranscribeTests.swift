@@ -686,6 +686,33 @@ struct CohereTranscribeTests {
 
     // MARK: - Live path (bounded window, batch stop pass)
 
+    /// The live decode builds its prompt through the same normalization as the
+    /// batch pass, so a language name or a regional code reaches its token
+    /// instead of `<|unklang|>`.
+    @Test(.enabled(
+        if: CohereTranscribeTests.convertedDirectory != nil && CohereTranscribeTests.testDataRoot != nil
+    ))
+    func liveDecodeNormalizesTheLanguageHint() throws {
+        let transcriber = try Self.loadTranscriber(try #require(Self.convertedDirectory))
+        let audio = try loadAudioFile(try #require(Self.audio("en_us-1671__row_000110.wav")))
+        for (name, code) in [("Chinese", "zh"), ("ja-JP", "ja"), ("EN", "en")] {
+            #expect(
+                transcriber.promptTokenIDs(language: name) == transcriber.promptTokenIDs(language: code),
+                "\(name) prompt differs from \(code)"
+            )
+        }
+        // The decode itself, not only the prompt helper: a name and its code are
+        // the same run.
+        let (hidden, frames) = transcriber.encode(audio)
+        let named = transcriber.decodeTokens(
+            hidden: hidden, encodedFrames: frames, language: "Chinese", maxNewTokens: 8
+        ).tokens
+        let coded = transcriber.decodeTokens(
+            hidden: hidden, encodedFrames: frames, language: "zh", maxNewTokens: 8
+        ).tokens
+        #expect(named == coded, "the live decode ignored the language name")
+    }
+
     /// Public 11 s speech clip; the README's live numbers use it too.
     static let jfk = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent()
@@ -693,7 +720,8 @@ struct CohereTranscribeTests {
 
     /// The stop pass is the batch role's full-audio decode. A distinct batch
     /// model must be the one that runs it, and with none the live transcript
-    /// stands (`--disable-batch-retranscribe`).
+    /// stands (`--disable-batch-retranscribe`). After the stop pass the segments
+    /// describe the final transcript, as every other family's session does.
     @Test(.enabled(if: CohereTranscribeTests.convertedDirectory != nil))
     func liveStopPassRunsOnTheBatchRoleOnly() throws {
         let transcriber = try Self.loadTranscriber(try #require(Self.convertedDirectory))
@@ -706,18 +734,88 @@ struct CohereTranscribeTests {
             )
         }
 
-        #expect(session(batch).finishOnStop(pendingAudio: audio, speechHint: nil).text == "batch text")
+        let withBatch = session(batch)
+        #expect(withBatch.finishOnStop(pendingAudio: audio, speechHint: nil).text == "batch text")
         #expect(batch.passes == [audio.count])
+        #expect(withBatch.committedSegmentText() == "batch text")
+        #expect(withBatch.activeSegmentText().isEmpty)
+        #expect(withBatch.finalText() == "batch text")
 
         // No live step ran, so only a batch pass could produce text: it is skipped.
         #expect(session(nil).finishOnStop(pendingAudio: audio, speechHint: nil).text.isEmpty)
         #expect(batch.passes.count == 1)
     }
 
+    /// Unhinted Japanese is the case that says the session has to agree on
+    /// characters: Japanese prose is mostly kana, no words are separated, and a
+    /// word-mode session commits nothing for the whole clip.
+    @Test(.enabled(
+        if: CohereTranscribeTests.convertedDirectory != nil && CohereTranscribeTests.testDataRoot != nil
+    ))
+    func unhintedJapaneseCommitsCharacters() throws {
+        let transcriber = try Self.loadTranscriber(try #require(Self.convertedDirectory))
+        let url = try #require(Self.audio("ja_jp-1744__row_000641.wav"), "missing ja_jp test audio")
+        let audio = Array(try loadAudioFile(url).prefix(16_000 * 6))
+        let session = CohereStreamingSession(transcriber: transcriber, language: nil)
+        let step = Int(CohereLiveConfig().stepSec * 16_000)
+        var offset = 0
+        while offset < audio.count {
+            let end = min(offset + step, audio.count)
+            _ = session.processChunk(
+                Array(audio[offset ..< end]),
+                speechHint: SpeechActivityHint(hasSpeech: true, speechDurationSec: CohereLiveConfig().stepSec)
+            )
+            offset = end
+        }
+
+        let committed = session.committedSegmentText()
+        #expect(!committed.isEmpty, "unhinted Japanese committed nothing")
+        #expect(session.finalText().contains(where: { $0.unicodeScalars.contains { (0x3040 ... 0x30FF).contains($0.value) } }),
+                "the live transcript holds no kana: \"\(session.finalText())\"")
+        #expect(session.activeSegmentText().isEmpty || session.finalText().hasPrefix(committed))
+    }
+
+    /// A token loop in the decoder is what could hold `inferenceLock` for ten
+    /// times the step cadence, so one step's tokens are bounded by the window.
+    @Test(.enabled(if: CohereTranscribeTests.convertedDirectory != nil))
+    func aDegenerateWindowDecodesWithinTheWindowTokenBudget() throws {
+        let config = CohereLiveConfig()
+        let transcriber = try Self.loadTranscriber(try #require(Self.convertedDirectory))
+        // One-time Metal compilation must not be mistaken for a slow step.
+        try transcriber.warmup()
+        let session = CohereStreamingSession(transcriber: transcriber, config: config, language: "en")
+        let step = Int(config.stepSec * 16_000)
+
+        // Deterministic loud noise: the speech gate passes it, the decoder can make
+        // nothing of it, and it is the input a repetition loop shows up on.
+        var seed: UInt64 = 0x9E37_79B9_7F4A_7C15
+        func noise(_ count: Int) -> [Float] {
+            (0 ..< count).map { _ in
+                seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+                let unit = Float((seed >> 33) & 0xFFFFFF) / Float(0xFFFFFF)
+                return (unit - 0.5) * 0.4
+            }
+        }
+
+        var slowest = 0.0
+        for _ in 0 ..< 14 {
+            let result = session.processChunk(
+                noise(step),
+                speechHint: SpeechActivityHint(hasSpeech: true, speechDurationSec: config.stepSec)
+            )
+            slowest = max(slowest, result.totalMs)
+            #expect(session.lastDecodedTokenCount <= session.maxNewTokens)
+        }
+        #expect(session.maxNewTokens == max(32, Int(config.windowSec * 32)))
+        #expect(session.decodedWindowSamples <= Int(config.windowSec * 16_000))
+        #expect(slowest < 1_200, "a degenerate step took \(slowest) ms")
+    }
+
     /// A pause after speech decodes every step and commits nothing, so the
     /// boundary stops moving. The window must still stay inside the cap: a 10 s
     /// window alone is 166 ms, over the 160 ms cadence, and past ~35 s it no
-    /// longer fits one Cohere chunk.
+    /// longer fits one Cohere chunk. Once the window holds no speech the session
+    /// skips the decode entirely, so a pause costs no GPU pass at all.
     @Test(.enabled(if: CohereTranscribeTests.convertedDirectory != nil))
     func longPauseKeepsTheWindowInsideTheCap() throws {
         let config = CohereLiveConfig()
@@ -739,13 +837,24 @@ struct CohereTranscribeTests {
 
         feed(try loadAudioFile(Self.jfk), speechHint: SpeechActivityHint(hasSpeech: true, speechDurationSec: 0.16))
         let committed = session.committedSegmentText()
+        let decodedBeforeThePause = session.decodeCount
         #expect(!committed.isEmpty, "a live pass over jfk.wav commits words")
 
-        // Five seconds of pause: twice the cap, with nothing new to commit.
+        // Five seconds of pause: twice the cap, with nothing new to commit. Only
+        // the first steps still hold the clip's last speech in their window; once
+        // it has aged out, a step is decoding nothing at all.
         feed([Float](repeating: 0, count: step * 31), speechHint: nil)
+        let duringPause = session.decodeCount - decodedBeforeThePause
         #expect(session.committedSegmentText() == committed, "a pause commits nothing")
         #expect(largestWindow <= cap, "a step decoded \(largestWindow) samples, cap is \(cap)")
-        #expect(largestWindow >= cap - step, "the pause reached the cap (\(largestWindow) samples)")
+        #expect(duringPause <= 8, "a five-second pause ran \(duringPause) decodes, not 31")
+        // A held-back word from the last committing decode is real text: the pause
+        // keeps it, and the silent window after it changes nothing at all.
+        let tailAfterPause = session.activeSegmentText()
+        let afterPause = session.decodeCount
+        feed([Float](repeating: 0, count: step * 6), speechHint: nil)
+        #expect(session.decodeCount == afterPause, "a silent window ran a decode")
+        #expect(session.activeSegmentText() == tailAfterPause, "a silent window changed the held tail")
     }
 
     private static func diff(_ ours: [Float], _ reference: [Float]) -> (max: Float, rms: Float) {
@@ -830,10 +939,99 @@ struct CohereLiveAgreementTests {
         #expect(agreement.activeTail == "出现")
     }
 
+    /// Japanese prose is mostly kana, so a Han-only character count decides word
+    /// mode on it and an unhinted session then commits nothing at all.
+    @Test func unhintedJapaneseAgreesOnKanaCharacters() {
+        #expect(CohereTextAgreement.usesCharacters(language: nil, sample: "おはようございます"))
+        #expect(CohereTextAgreement.usesCharacters(language: nil, sample: "今日は良い天気です。"))
+        #expect(CohereTextAgreement.units("今日は良い天気です。", characterMode: true)
+            == ["今", "日", "は", "良", "い", "天", "気", "で", "す。"])
+        var agreement = CohereTextAgreement(holdback: 1, characterMode: true)
+        #expect(agreement.apply("おはよう") == "")
+        #expect(agreement.apply("おはようございます") == "おはよ")
+        #expect(agreement.committedText == "おはよ")
+    }
+
+    /// A character unit carries its punctuation. A mark must never be a unit of
+    /// its own: its normalized form is empty, and an empty needle matches any mark,
+    /// which drops a clause or re-commits one across two sliding windows.
+    @Test func chinesePunctuationSurvivesSlidingWindows() {
+        #expect(CohereTextAgreement.units("你好，世界。", characterMode: true) == ["你", "好，", "世", "界。"])
+        #expect(CohereTextAgreement.normalized(["好，", "界。"]) == ["好", "界"])
+
+        var agreement = CohereTextAgreement(holdback: 1, characterMode: true)
+        #expect(agreement.apply("你好，世界。", forced: true) == "你好，世")
+        #expect(agreement.activeTail == "界。")
+        // The next window still holds committed context and slides into a clause
+        // that starts with its own comma.
+        #expect(agreement.apply("世界。但是，我不想去") == "")
+        #expect(agreement.apply("世界。但是，我不想去") == "界。但是，我不想")
+        #expect(agreement.committedText == "你好，世界。但是，我不想")
+        #expect(agreement.activeTail == "去")
+
+        // The next decode drops the comma that ended the committed text.
+        var comma = CohereTextAgreement(holdback: 0, characterMode: true)
+        #expect(comma.apply("你好，", forced: true) == "你好，")
+        #expect(comma.apply("你好世界") == "")
+        #expect(comma.apply("你好世界") == "世界")
+        #expect(comma.committedText == "你好，世界")
+    }
+
+    /// An explicit language decides the script up front and never consults the
+    /// sample; an unhinted session lets the content decide, and a space is not
+    /// evidence either way.
+    @Test func anExplicitLanguageDecidesTheScript() {
+        #expect(CohereTextAgreement.charactersForLanguage(nil) == nil)
+        #expect(CohereTextAgreement.charactersForLanguage("ja-JP") == true)
+        #expect(CohereTextAgreement.charactersForLanguage("Chinese") == true)
+        #expect(CohereTextAgreement.charactersForLanguage("EN") == false)
+        // Sparse CJK with separating spaces is still character text.
+        #expect(CohereTextAgreement.usesCharacters(language: nil, sample: "今日は 良い天気です"))
+        // A code-switched window is decided by its character share, not its spaces.
+        #expect(!CohereTextAgreement.usesCharacters(language: nil, sample: "ChatGPT 的 API"))
+        // A hinted session never asks the sample, however it looks.
+        #expect(!CohereTextAgreement.usesCharacters(language: "en-US", sample: "おはよう"))
+        #expect(CohereTextAgreement.usesCharacters(language: "zh-CN", sample: "hello"))
+    }
+
+    @Test func aRepeatedPhraseStopsTheDecoder() {
+        let cycle = [1, 2, 3, 4]
+        #expect(!CohereTranscriber.isRepeating([1, 2, 3, 4, 5, 6, 7, 8]))
+        #expect(!CohereTranscriber.isRepeating(Array(repeating: cycle, count: 3).flatMap { $0 }))
+        #expect(CohereTranscriber.isRepeating(Array(repeating: cycle, count: 4).flatMap { $0 }))
+        // A phrase that holds the cycle once is not a loop.
+        #expect(!CohereTranscriber.isRepeating([9, 9, 1, 2, 3, 4, 5, 6, 7, 8, 8, 8, 8, 8, 8, 8]))
+    }
+
+    @Test func aDiscardedPreviewLeavesNoTail() {
+        // A short window's unanchored decode is shown as a preview and never
+        // committed; a silent window after it must not leave the guess on screen.
+        var agreement = CohereTextAgreement(holdback: 1, characterMode: false)
+        #expect(agreement.apply("Yeah.", commits: false) == "")
+        #expect(agreement.activeTail == "Yeah.")
+        #expect(!agreement.lastPreviewAnchored)
+        agreement.discardActiveTail()
+        #expect(agreement.activeTail == "")
+        #expect(agreement.committedText == "")
+
+        // A preview that still holds committed text is the continuation of real
+        // speech, not a guess about room tone.
+        var anchored = CohereTextAgreement(holdback: 1, characterMode: false)
+        #expect(anchored.apply("one two three", forced: true) == "one two")
+        #expect(anchored.apply("two three four", commits: false) == "")
+        #expect(anchored.lastPreviewAnchored)
+        #expect(anchored.activeTail == "three four")
+    }
+
     @Test func forcedCommitDrainsTheWindowAndKeepsTheHeldWord() {
         var agreement = CohereTextAgreement(holdback: 1, characterMode: false)
         #expect(agreement.apply("one two three", forced: true) == "one two")
-        #expect(agreement.activeTail == "")
         #expect(agreement.committedText == "one two")
+        #expect(agreement.activeTail == "three")
+        // A stop right now keeps it; a decode that confirms it commits it.
+        #expect(agreement.apply("one two three four") == "")
+        #expect(agreement.apply("one two three four") == "three")
+        #expect(agreement.committedText == "one two three")
+        #expect(agreement.activeTail == "four")
     }
 }
