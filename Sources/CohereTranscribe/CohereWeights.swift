@@ -12,17 +12,31 @@
 //    `key_map` renames the NeMo tensors to the transformers module names.
 //
 // Linear weights are `(out, in)` in both. The marker file, never a guess, picks
-// the layout.
+// the layout; any other format is refused rather than decoded as PyTorch. The
+// model must read every tensor it is given (`preprocessor.featurizer.*`,
+// `*.num_batches_tracked` and the unused `aux_ctc.*` heads aside), and every
+// tensor it reads must have a float dtype MLX can run.
 
 import Foundation
 import MLX
 
-final class CohereWeights: @unchecked Sendable {
+final class CohereWeights {
     enum ConvLayout {
         /// PyTorch: `(C_out, C_in, K...)`.
         case torch
         /// MLX: `(C_out, K..., C_in)`.
         case mlx
+    }
+
+    /// Whether a module has a bias tensor, from the module's definition in the
+    /// reference or from a `config.json` flag.
+    enum Bias {
+        /// The reference creates no bias; a bias tensor is a leftover.
+        case absent
+        /// Load it when the checkpoint has it (a NeMo subsampling module).
+        case optional
+        /// The config declares it; its absence is an error.
+        case required
     }
 
     private let arrays: [String: MLXArray]
@@ -31,6 +45,8 @@ final class CohereWeights: @unchecked Sendable {
     /// module names; its `conversion.json` declares that table as `key_map`
     /// (official name -> converted name), so nothing is guessed here.
     private let keyMap: [String: String]
+    /// The tensors the graph read, by their key in `arrays`.
+    private var used: Set<String> = []
 
     init(directory: URL) throws {
         let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
@@ -45,33 +61,34 @@ final class CohereWeights: @unchecked Sendable {
         // The word-timestamp / word-boundary heads are not used by this batch role.
         arrays = arrays.filter { !$0.key.hasPrefix("aux_ctc.") }
         self.arrays = arrays
-        let conversion = CohereWeights.conversion(in: directory)
-        convLayout = conversion.format == "mlx-bf16" ? .mlx : .torch
+        let conversion = try CohereWeights.conversion(in: directory)
+        convLayout = conversion.isMLX ? .mlx : .torch
         keyMap = conversion.keyMap
-    }
-
-    init(arrays: [String: MLXArray], convLayout: ConvLayout = .mlx, keyMap: [String: String] = [:]) {
-        self.arrays = arrays
-        self.convLayout = convLayout
-        self.keyMap = keyMap
     }
 
     /// What the converted directory's marker file declares: its weight layout and
     /// the rename table. An official snapshot has no marker, i.e. PyTorch layout
     /// under the NeMo names.
     struct Conversion {
-        var format: String?
+        var isMLX = false
         var keyMap: [String: String] = [:]
 
+        static let mlxFormat = "mlx-bf16"
         static let absent = Conversion()
     }
 
-    static func conversion(in directory: URL) -> Conversion {
-        guard let data = FileManager.default.contents(atPath: directory.appendingPathComponent("conversion.json").path),
-              let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        else { return .absent }
+    static func conversion(in directory: URL) throws -> Conversion {
+        let url = directory.appendingPathComponent("conversion.json")
+        guard FileManager.default.fileExists(atPath: url.path) else { return .absent }
+        guard let data = FileManager.default.contents(atPath: url.path),
+              let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let format = object["format"] as? String
+        else { throw CohereTranscribeError.unreadableConversion(url) }
+        guard format == Conversion.mlxFormat else {
+            throw CohereTranscribeError.unsupportedConversionFormat(format, url)
+        }
         var conversion = Conversion()
-        conversion.format = object["format"] as? String
+        conversion.isMLX = true
         if let map = object["key_map"] as? [String: String] {
             conversion.keyMap = map
         }
@@ -86,40 +103,70 @@ final class CohereWeights: @unchecked Sendable {
     }
 
     func optional(_ key: String) -> MLXArray? {
-        if let value = arrays[key] { return value }
-        guard let renamed = keyMap[key] else { return nil }
-        return arrays[renamed]
+        if let value = arrays[key] {
+            used.insert(key)
+            return value
+        }
+        guard let renamed = keyMap[key], let value = arrays[renamed] else { return nil }
+        used.insert(renamed)
+        return value
     }
 
-    func linear(_ prefix: String) throws -> CohereLinear {
-        CohereLinear(weight: try self(prefix + ".weight"), bias: optional(prefix + ".bias"))
+    /// The tensors the graph read and the dtypes it can run. A packed re-upload
+    /// (`uint32`) fails here, with a message, instead of inside the first pass.
+    func validate() throws {
+        for key in used.sorted() {
+            guard let array = arrays[key] else { continue }
+            guard array.dtype == .bfloat16 || array.dtype == .float16 || array.dtype == .float32 else {
+                throw CohereTranscribeError.unsupportedWeightType(
+                    key: key, type: String(describing: array.dtype)
+                )
+            }
+        }
+        let leftovers = arrays.keys.filter { key in
+            guard !used.contains(key), !key.hasSuffix(".num_batches_tracked") else { return false }
+            return !key.hasPrefix("aux_ctc.") && !key.hasPrefix("preprocessor.featurizer.")
+        }
+        guard leftovers.isEmpty else { throw CohereTranscribeError.unusedWeights(leftovers) }
+    }
+
+    private func biasArray(_ prefix: String, _ use: Bias) throws -> MLXArray? {
+        switch use {
+        case .absent: return nil
+        case .optional: return optional(prefix + ".bias")
+        case .required: return try self(prefix + ".bias")
+        }
+    }
+
+    func linear(_ prefix: String, bias use: Bias = .optional) throws -> CohereLinear {
+        CohereLinear(weight: try self(prefix + ".weight"), bias: try biasArray(prefix, use))
     }
 
     func rmsNorm(_ prefix: String, eps: Float) throws -> CohereRMSNorm {
         CohereRMSNorm(weight: try self(prefix + ".weight"), eps: eps)
     }
 
-    /// A 1-D convolution, in either layout (a bias is optional).
-    func conv1d(_ prefix: String, stride: Int, padding: Int, groups: Int) throws -> CohereConv1d {
+    /// A 1-D convolution, in either layout, with the bias its module declares.
+    func conv1d(_ prefix: String, bias use: Bias = .optional, stride: Int, padding: Int, groups: Int) throws -> CohereConv1d {
         var weight = try self(prefix + ".weight")
         if convLayout == .torch {
             // (C_out, C_in, K) -> (C_out, K, C_in)
             weight = weight.transposed(0, 2, 1).contiguous()
         }
         return CohereConv1d(
-            weight: weight, bias: optional(prefix + ".bias"), stride: stride, padding: padding, groups: groups
+            weight: weight, bias: try biasArray(prefix, use), stride: stride, padding: padding, groups: groups
         )
     }
 
-    /// A 2-D convolution, in either layout (a bias is optional).
-    func conv2d(_ prefix: String, stride: Int, padding: Int, groups: Int) throws -> CohereConv2d {
+    /// A 2-D convolution, in either layout, with the bias its module declares.
+    func conv2d(_ prefix: String, bias use: Bias = .optional, stride: Int, padding: Int, groups: Int) throws -> CohereConv2d {
         var weight = try self(prefix + ".weight")
         if convLayout == .torch {
             // (C_out, C_in, K_h, K_w) -> (C_out, K_h, K_w, C_in)
             weight = weight.transposed(0, 2, 3, 1).contiguous()
         }
         return CohereConv2d(
-            weight: weight, bias: optional(prefix + ".bias"), stride: stride, padding: padding, groups: groups
+            weight: weight, bias: try biasArray(prefix, use), stride: stride, padding: padding, groups: groups
         )
     }
 }

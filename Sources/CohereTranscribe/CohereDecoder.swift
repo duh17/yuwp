@@ -108,7 +108,7 @@ struct CohereDecoderLayer {
         crossAttention = try CohereDecoderCrossAttention(
             config: config, prefix: prefix + ".cross_attention", weights: weights
         )
-        mlp = try CohereFeedForward(prefix: prefix + ".ffn", weights: weights)
+        mlp = try CohereFeedForward(prefix: prefix + ".ffn", bias: .absent, weights: weights)
         selfNorm = try weights.rmsNorm(prefix + ".self_norm", eps: config.rmsNormEps)
         crossNorm = try weights.rmsNorm(prefix + ".cross_norm", eps: config.rmsNormEps)
         ffnNorm = try weights.rmsNorm(prefix + ".ffn_norm", eps: config.rmsNormEps)
@@ -152,10 +152,10 @@ struct CohereDecoderSelfAttention {
         heads = config.heads
         keyValueHeads = config.keyValueHeads
         headDim = config.headDim
-        qProj = try weights.linear(prefix + ".q_proj")
-        kProj = try weights.linear(prefix + ".k_proj")
-        vProj = try weights.linear(prefix + ".v_proj")
-        oProj = try weights.linear(prefix + ".o_proj")
+        qProj = try weights.linear(prefix + ".q_proj", bias: .absent)
+        kProj = try weights.linear(prefix + ".k_proj", bias: .absent)
+        vProj = try weights.linear(prefix + ".v_proj", bias: .absent)
+        oProj = try weights.linear(prefix + ".o_proj", bias: .absent)
         qNorm = try weights.rmsNorm(prefix + ".q_norm", eps: config.rmsNormEps)
         kNorm = try weights.rmsNorm(prefix + ".k_norm", eps: config.rmsNormEps)
         ropeBase = config.ropeTheta
@@ -209,10 +209,10 @@ struct CohereDecoderCrossAttention {
     init(config: CohereTranscribeConfig.Decoder, prefix: String, weights: CohereWeights) throws {
         heads = config.heads
         headDim = config.headDim
-        qProj = try weights.linear(prefix + ".q_proj")
-        kProj = try weights.linear(prefix + ".k_proj")
-        vProj = try weights.linear(prefix + ".v_proj")
-        oProj = try weights.linear(prefix + ".o_proj")
+        qProj = try weights.linear(prefix + ".q_proj", bias: .absent)
+        kProj = try weights.linear(prefix + ".k_proj", bias: .absent)
+        vProj = try weights.linear(prefix + ".v_proj", bias: .absent)
+        oProj = try weights.linear(prefix + ".o_proj", bias: .absent)
         qNorm = try weights.rmsNorm(prefix + ".q_norm", eps: config.rmsNormEps)
         kNorm = try weights.rmsNorm(prefix + ".k_norm", eps: config.rmsNormEps)
     }

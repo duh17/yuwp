@@ -9,8 +9,11 @@
 // 0–8000 Hz. Preemphasis is applied to the whole waveform before the STFT and
 // each utterance is normalized per bin over its valid frames.
 //
-// Dither is a training-time augmentation: it is not applied, matching the
-// reference's inference behavior.
+// Yuwp runs the dither-free path, which is the path the checkpoint's NeMo
+// lineage and our fp32 parity artifacts use. The official `transformers`
+// pipeline always adds 1e-5 torch-seeded noise; that RNG is not ported, so on
+// quiet clips the transcript can differ from the official pipeline in the last
+// word or two.
 
 import Foundation
 import MLX

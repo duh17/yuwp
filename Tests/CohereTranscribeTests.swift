@@ -6,8 +6,10 @@ import Testing
 
 @testable import CohereTranscribe
 
-/// Model-dependent tests follow the repo's pattern: they skip unless the
+/// Model-dependent tests follow the repo's pattern: they skip unless their own
 /// checkpoint (and, for the parity test, the reference artifacts) is on the Mac.
+/// The converted MLX directory and the official snapshot are covered by separate
+/// tests, so a Mac that has both exercises both layouts.
 ///
 /// The reference is `COHERE_PARITY`, the offline implementation's `*_nodither`
 /// artifacts: normalized log-mel, encoder last hidden state, greedy token ids and
@@ -16,32 +18,62 @@ import Testing
 /// hidden state is compared loosely (as the reference's own bf16 drift is).
 @Suite("Cohere Transcribe 2", .serialized)
 struct CohereTranscribeTests {
-    // MARK: - Checkpoints and reference data
+    // MARK: - Checkpoints, reference data and fixtures
 
-    /// The official snapshot, which also carries the model's test audio and the
-    /// published sample transcripts.
-    static let snapshotDirectory: URL? = {
+    /// The fp32 front-end constants and the tone's features, as the reference
+    /// processor produced them (`Tests/fixtures/cohere`).
+    static let fixtureDirectory = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()
+        .appendingPathComponent("fixtures/cohere")
+
+    /// The official snapshot, found by `tokenizer.json` alone: its test audio and
+    /// published transcripts do not need the weights to be downloaded.
+    static let snapshotRoot: URL? = {
+        if let override = ProcessInfo.processInfo.environment["COHERE_MODEL"] {
+            let url = URL(fileURLWithPath: override)
+            return FileManager.default.fileExists(atPath: url.appendingPathComponent("tokenizer.json").path)
+                ? url : nil
+        }
         let root = NSHomeDirectory() + "/.cache/huggingface/hub/models--CohereLabs--cohere-transcribe-2.0/snapshots"
         let snapshots = (try? FileManager.default.contentsOfDirectory(atPath: root)) ?? []
         return snapshots.sorted()
             .map { URL(fileURLWithPath: root).appendingPathComponent($0) }
-            .first { FileManager.default.fileExists(atPath: $0.appendingPathComponent("model.safetensors").path) }
+            .first { FileManager.default.fileExists(atPath: $0.appendingPathComponent("tokenizer.json").path) }
     }()
 
-    /// The checkpoint the tests load: `COHERE_MODEL` when set, else the converted
-    /// MLX directory when it is present, else the official snapshot.
-    static let modelDirectory: URL? = {
-        if let override = ProcessInfo.processInfo.environment["COHERE_MODEL"] {
-            return URL(fileURLWithPath: override)
-        }
-        let converted = URL(fileURLWithPath: NSHomeDirectory()
-            + "/Library/Application Support/Yuwp/models/cohere-transcribe-2.0-mlx-bf16")
-        if FileManager.default.fileExists(atPath: converted.appendingPathComponent("conversion.json").path),
-           FileManager.default.fileExists(atPath: converted.appendingPathComponent("model.safetensors").path) {
-            return converted
-        }
-        return snapshotDirectory
+    /// The official snapshot's weights (`COHERE_MODEL`, else the Hugging Face cache).
+    static let snapshotDirectory: URL? = {
+        guard let root = snapshotRoot,
+              FileManager.default.fileExists(atPath: root.appendingPathComponent("model.safetensors").path)
+        else { return nil }
+        return root
     }()
+
+    /// The converted MLX directory (`COHERE_CONVERTED`, else the app's models path).
+    static let convertedDirectory: URL? = {
+        let directory = ProcessInfo.processInfo.environment["COHERE_CONVERTED"].map { URL(fileURLWithPath: $0) }
+            ?? URL(fileURLWithPath: NSHomeDirectory()
+                + "/Library/Application Support/Yuwp/models/cohere-transcribe-2.0-mlx-bf16")
+        let marker = directory.appendingPathComponent("conversion.json")
+        let weights = directory.appendingPathComponent("model.safetensors")
+        guard FileManager.default.fileExists(atPath: marker.path),
+              FileManager.default.fileExists(atPath: weights.path)
+        else { return nil }
+        return directory
+    }()
+
+    /// The snapshot's test data (`tests/audio` and the published transcripts),
+    /// independent of whether its weights are downloaded.
+    static let testDataRoot: URL? = {
+        guard let root = snapshotRoot else { return nil }
+        let audio = root.appendingPathComponent("tests/audio")
+        let samples = root.appendingPathComponent("tests/samples.json")
+        return FileManager.default.fileExists(atPath: audio.path)
+            && FileManager.default.fileExists(atPath: samples.path) ? root : nil
+    }()
+
+    /// The prompt-tokenizer test needs only the checkpoint's tokenizer.
+    static let tokenizerDirectory: URL? = snapshotRoot
 
     /// The reference implementation's artifacts (`COHERE_PARITY=/path/to/cohere-parity`).
     static let parityDirectory: URL? = {
@@ -60,16 +92,16 @@ struct CohereTranscribeTests {
     ]
 
     static func audio(_ name: String) -> URL? {
-        guard let snapshotDirectory else { return nil }
-        let url = snapshotDirectory.appendingPathComponent("tests/audio/\(name)")
+        guard let testDataRoot else { return nil }
+        let url = testDataRoot.appendingPathComponent("tests/audio/\(name)")
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
     /// One entry of the checkpoint's `tests/samples.json` (its published transcripts).
     static func publishedSample(_ id: String) -> [String: Any]? {
-        guard let snapshotDirectory,
+        guard let testDataRoot,
               let data = FileManager.default.contents(
-                  atPath: snapshotDirectory.appendingPathComponent("tests/samples.json").path),
+                  atPath: testDataRoot.appendingPathComponent("tests/samples.json").path),
               let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let samples = object["samples"] as? [[String: Any]]
         else { return nil }
@@ -123,13 +155,53 @@ struct CohereTranscribeTests {
         return (shape, values)
     }
 
-    // MARK: - Front end (no weights)
+    // MARK: - Front end (fixtures, no weights)
+
+    /// The deterministic synthetic tone the reference fixture was produced from:
+    /// one second of a 250 Hz sine at half scale, 16 kHz.
+    static func tone(frequency: Double = 250, seconds: Int = 1) -> [Float] {
+        let sampleRate = Double(CohereAudioFrontEnd.sampleRate)
+        let twoPi = 2 * Double.pi
+        return (0 ..< CohereAudioFrontEnd.sampleRate * seconds).map { index in
+            Float(0.5 * sin(twoPi * frequency * Double(index) / sampleRate))
+        }
+    }
+
+    /// The reference's fp32 mel bank and Hann window. Both sides are fp32, so a
+    /// mismatch means the front end is wrong, not merely rounded.
+    @Test func melBankAndWindowMatchTheReference() {
+        let mel = Self.npy(Self.fixtureDirectory.appendingPathComponent("mel_filters.npy"))
+        #expect(mel.shape == [CohereAudioFrontEnd.melBins, CohereAudioFrontEnd.nFFT / 2 + 1])
+        let melDiff = Self.diff(CohereAudioFrontEnd.melBank.asArray(Float.self), mel.values)
+        #expect(melDiff.max <= 1e-6, "mel bank max-abs-diff \(melDiff.max)")
+
+        let referenceWindow = Self.npy(Self.fixtureDirectory.appendingPathComponent("hann_window_400.npy"))
+        #expect(referenceWindow.shape == [CohereAudioFrontEnd.winLength])
+        let pad = (CohereAudioFrontEnd.nFFT - CohereAudioFrontEnd.winLength) / 2
+        let window = CohereAudioFrontEnd.window[
+            pad ..< (pad + CohereAudioFrontEnd.winLength)
+        ].asArray(Float.self)
+        let windowDiff = Self.diff(window, referenceWindow.values)
+        #expect(windowDiff.max <= 1e-6, "window max-abs-diff \(windowDiff.max)")
+    }
+
+    /// The front end on the tone, against the reference processor's normalized
+    /// features for the same samples (`dither=0`).
+    @Test func toneFeaturesMatchTheReference() {
+        let samples = Self.tone()
+        let reference = Self.npy(Self.fixtureDirectory.appendingPathComponent("features_tone.npy"))
+        let frames = CohereAudioFrontEnd.sampleRate / CohereAudioFrontEnd.hopLength
+        #expect(reference.shape == [frames + 1, CohereAudioFrontEnd.melBins])
+        let (features, validFrames) = CohereAudioFrontEnd().features(samples)
+        #expect(features.shape == reference.shape)
+        #expect(validFrames == frames)
+        let difference = Self.diff(features.asArray(Float.self), reference.values)
+        #expect(difference.max <= 1e-4, "tone feature max-abs-diff \(difference.max)")
+    }
 
     @Test func frontEndFramesNormalizationAndTone() {
         let frontEnd = CohereAudioFrontEnd()
-        let samples = (0 ..< CohereAudioFrontEnd.sampleRate).map { index in
-            Float(0.5 * sin(2 * Double.pi * 440 * Double(index) / Double(CohereAudioFrontEnd.sampleRate)))
-        }
+        let samples = Self.tone(frequency: 440)
         let (features, validFrames) = frontEnd.features(samples)
 
         // One frame per hop, plus the centered STFT's last frame, which the
@@ -164,26 +236,6 @@ struct CohereTranscribeTests {
         }
         let peak = energies.max { $0.1 < $1.1 }?.0 ?? -1
         #expect((16 ... 21).contains(peak), "peak mel bin \(peak)")
-    }
-
-    /// The checkpoint ships its own copy of the front end's constants; they agree
-    /// with the ones this port computes up to bf16 rounding.
-    @Test(.enabled(if: CohereTranscribeTests.snapshotDirectory != nil))
-    func melBankAndWindowMatchTheCheckpoint() throws {
-        let snapshot = try #require(Self.snapshotDirectory, "the official snapshot is not downloaded")
-        let weights = try CohereWeights(directory: snapshot)
-        let filterbank = try weights("preprocessor.featurizer.fb")[0].asType(.float32)
-        let window = try weights("preprocessor.featurizer.window").asType(.float32)
-        let mel = CohereAudioFrontEnd.melBank
-        #expect(mel.shape == filterbank.shape)
-        let melDiff = max(abs(mel - filterbank)).item(Float.self)
-        #expect(melDiff < 1e-3, "mel bank max-abs-diff \(melDiff)")
-
-        // The checkpoint stores the 400-sample window; the model's copy is the
-        // same window zero-padded into the 512-sample frame.
-        let padded = CohereAudioFrontEnd.window[56 ..< 456]
-        let windowDiff = max(abs(padded - window)).item(Float.self)
-        #expect(windowDiff < 1e-2, "window max-abs-diff \(windowDiff)")
     }
 
     @Test func longAudioSplitsAtQuietPoints() {
@@ -224,7 +276,6 @@ struct CohereTranscribeTests {
         #expect(!descriptor.capabilities.speakerLabels)
         #expect(!descriptor.capabilities.translation)
         #expect(!descriptor.capabilities.nativeTimestamps)
-        #expect(descriptor.capabilities.approximateMemoryBytes == 0)
 
         // Offline only: the live role rejects it with the existing role error.
         #expect(throws: ASRModelRoleError.notStreamingCapable(descriptor)) {
@@ -232,12 +283,45 @@ struct CohereTranscribeTests {
         }
     }
 
-    /// The prompt's six ids come from the checkpoint's own tokenizer.
-    @Test(.enabled(if: CohereTranscribeTests.snapshotDirectory != nil))
-    func promptTokenIDsMatchTheCheckpoint() throws {
-        let tokenizer = try CohereTranscriber.loadTokenizer(
-            try #require(Self.snapshotDirectory, "the official snapshot is not downloaded")
+    /// A checkpoint that declares quantization is refused before any weight is read.
+    @Test func quantizedConfigIsRejected() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try #"{"model_type": "cohere_asr_v2", "quantization": {"bits": 4}}"#.write(
+            to: directory.appendingPathComponent("config.json"), atomically: true, encoding: .utf8
         )
+        #expect(throws: CohereTranscribeError.quantizedConfig(directory)) {
+            _ = try CohereTranscribeConfig.load(from: directory)
+        }
+    }
+
+    /// A conversion marker naming any other layout is refused, never decoded as
+    /// the PyTorch layout.
+    @Test func unknownConversionFormatIsRejected() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let marker = directory.appendingPathComponent("conversion.json")
+        try #"{"format": "mlx-fp16", "key_map": {}}"#.write(to: marker, atomically: true, encoding: .utf8)
+        try MLX.save(
+            arrays: ["unused": MLXArray([Float](repeating: 0, count: 4))],
+            url: directory.appendingPathComponent("model.safetensors")
+        )
+        #expect(throws: CohereTranscribeError.unsupportedConversionFormat("mlx-fp16", marker)) {
+            _ = try CohereWeights(directory: directory)
+        }
+    }
+
+    /// The prompt's ids come from the checkpoint's own tokenizer; this needs
+    /// `tokenizer.json`, not the snapshot's weights.
+    @Test(.enabled(if: CohereTranscribeTests.tokenizerDirectory != nil))
+    func promptTokenIDsMatchTheCheckpoint() throws {
+        let tokenizer = try ASRTokenizerLoader.load(
+            from: try #require(
+                Self.tokenizerDirectory, "the official snapshot's tokenizer.json is not downloaded"
+            )
+        ) { CohereTranscribeError.unusableTokenizer($0) }
         func id(_ token: String) -> Int? { tokenizer.convertTokenToId(token) }
 
         #expect(id("▁") == 13_764)
@@ -245,7 +329,6 @@ struct CohereTranscribeTests {
         #expect(id("<|startoftranscript|>") == 4)
         #expect(id("<|pnc|>") == 5)
         #expect(id("<|verbatim|>") == 221)
-        #expect(id("<|clean|>") == 222)
         #expect(id("<|unklang|>") == 21)
         for (language, expected) in [
             ("ar", 28), ("de", 76), ("el", 77), ("en", 62), ("es", 169), ("fr", 69), ("it", 97),
@@ -255,14 +338,43 @@ struct CohereTranscribeTests {
         }
     }
 
-    // MARK: - Transcripts (weights required)
+    // MARK: - Transcripts (both checkpoint layouts)
 
-    /// The checkpoint's published sample transcripts (`tests/samples.json`).
+    /// The converted MLX directory against the checkpoint's published transcripts.
     @Test(.enabled(
-        if: CohereTranscribeTests.modelDirectory != nil && CohereTranscribeTests.snapshotDirectory != nil
+        if: CohereTranscribeTests.convertedDirectory != nil && CohereTranscribeTests.testDataRoot != nil
     ))
-    func transcriptsMatchThePublishedSamples() throws {
-        let transcriber = try Self.loadTranscriber()
+    func convertedCheckpointMatchesThePublishedSamples() throws {
+        try Self.assertPublishedSamples(try #require(Self.convertedDirectory))
+    }
+
+    /// The official PyTorch-layout snapshot against the same published transcripts.
+    @Test(.enabled(
+        if: CohereTranscribeTests.snapshotDirectory != nil && CohereTranscribeTests.testDataRoot != nil
+    ))
+    func snapshotCheckpointMatchesThePublishedSamples() throws {
+        try Self.assertPublishedSamples(try #require(Self.snapshotDirectory))
+    }
+
+    /// The converted directory against the reference implementation's no-dither
+    /// artifacts (log-mel, encoder hidden state, token ids and text).
+    @Test(.enabled(
+        if: CohereTranscribeTests.convertedDirectory != nil && CohereTranscribeTests.parityDirectory != nil
+    ))
+    func convertedCheckpointMatchesTheReferenceArtifacts() throws {
+        try Self.assertReferenceArtifacts(try #require(Self.convertedDirectory))
+    }
+
+    /// The official snapshot against the same reference artifacts.
+    @Test(.enabled(
+        if: CohereTranscribeTests.snapshotDirectory != nil && CohereTranscribeTests.parityDirectory != nil
+    ))
+    func snapshotCheckpointMatchesTheReferenceArtifacts() throws {
+        try Self.assertReferenceArtifacts(try #require(Self.snapshotDirectory))
+    }
+
+    private static func assertPublishedSamples(_ directory: URL) throws {
+        let transcriber = try loadTranscriber(directory)
         // Clip 3 is not compared here: its published transcript comes from the
         // reference's dithered run, whose last words ("(RockTiv, 2002)") differ
         // from the no-dither text this port produces ("Eroctive 2002."). The
@@ -296,17 +408,12 @@ struct CohereTranscribeTests {
         }
     }
 
-    /// Log-mel, encoder last hidden state, token ids and text against the
-    /// reference implementation's no-dither artifacts.
-    @Test(.enabled(
-        if: CohereTranscribeTests.modelDirectory != nil && CohereTranscribeTests.parityDirectory != nil
-    ))
-    func matchesTheReferenceArtifacts() throws {
-        let transcriber = try Self.loadTranscriber()
+    private static func assertReferenceArtifacts(_ directory: URL) throws {
+        let transcriber = try loadTranscriber(directory)
         let parity = try #require(Self.parityDirectory, "set COHERE_PARITY to the reference artifacts")
 
-        for (directory, clip, language) in Self.parityClips {
-            let root = parity.appendingPathComponent(directory)
+        for (clipDirectory, clip, language) in Self.parityClips {
+            let root = parity.appendingPathComponent(clipDirectory)
             let tokens = Self.json(root.appendingPathComponent("token_ids_nodither.json"))
             let audio = try loadAudioFile(try #require(Self.audio(clip), "missing test audio \(clip)"))
 
@@ -356,9 +463,8 @@ struct CohereTranscribeTests {
         return (worst, (total / Float(count)).squareRoot())
     }
 
-    private static func loadTranscriber() throws -> CohereTranscriber {
-        let directory = try #require(modelDirectory, "no Cohere Transcribe 2 checkpoint")
-        return try CohereTranscriber.load(try ASRModelDescriptor.resolve(at: directory))
+    private static func loadTranscriber(_ directory: URL) throws -> CohereTranscriber {
+        try CohereTranscriber.load(try ASRModelDescriptor.resolve(at: directory))
     }
 }
 

@@ -21,6 +21,11 @@ struct CohereTranscribeConfig {
         var melBins = 128
         var rmsNormEps: Float = 2.44140625e-10
         var ropeTheta: Float = 10_000
+        /// The config declares which modules carry a bias; a missing declared
+        /// bias is an error, not a silently bias-free module.
+        var mlpBias = true
+        var convolutionBias = true
+        var attentionOutputBias = true
         /// NeMo scales both feed-forward residuals of a block by this factor.
         var feedForwardResidualScale: Float = 0.5
 
@@ -29,7 +34,6 @@ struct CohereTranscribeConfig {
     }
 
     struct Decoder {
-        var vocabSize = 16_384
         var hiddenSize = 1024
         var layers = 8
         var heads = 8
@@ -39,14 +43,12 @@ struct CohereTranscribeConfig {
         var rmsNormEps: Float = 2.44140625e-10
         var ropeTheta: Float = 10_000
         var maxPositionEmbeddings = 4096
-        var padTokenID = 2
         var eosTokenID = 3
         var decoderStartTokenID = 13_764
     }
 
     var encoder = Encoder()
     var decoder = Decoder()
-    var vocabSize = 16_384
 
     static func load(from directory: URL) throws -> CohereTranscribeConfig {
         let url = directory.appendingPathComponent("config.json")
@@ -57,6 +59,9 @@ struct CohereTranscribeConfig {
             throw CohereTranscribeError.unreadableConfig(url)
         }
         var config = CohereTranscribeConfig()
+        if root["quantization"] != nil || root["quantization_config"] != nil {
+            throw CohereTranscribeError.quantizedConfig(directory)
+        }
         let encoder = root["encoder_config"] as? [String: Any] ?? [:]
         let decoder = root["decoder_config"] as? [String: Any] ?? [:]
 
@@ -74,12 +79,15 @@ struct CohereTranscribeConfig {
             encoder, "subsampling_conv_stride", config.encoder.subsamplingConvStride)
         config.encoder.melBins = int(encoder, "num_mel_bins", config.encoder.melBins)
         config.encoder.rmsNormEps = float(encoder, "rms_norm_eps", config.encoder.rmsNormEps)
+        config.encoder.mlpBias = bool(encoder, "mlp_bias", config.encoder.mlpBias)
+        config.encoder.convolutionBias = bool(encoder, "convolution_bias", config.encoder.convolutionBias)
+        config.encoder.attentionOutputBias = bool(
+            encoder, "attention_output_bias", config.encoder.attentionOutputBias)
         config.encoder.feedForwardResidualScale = float(
             encoder, "feed_forward_residual_scale", config.encoder.feedForwardResidualScale)
         config.encoder.headDim = int(encoder, "head_dim", config.encoder.hiddenSize / config.encoder.heads)
         config.encoder.ropeTheta = ropeTheta(encoder, config.encoder.ropeTheta)
 
-        config.decoder.vocabSize = int(decoder, "vocab_size", config.decoder.vocabSize)
         config.decoder.hiddenSize = int(decoder, "hidden_size", config.decoder.hiddenSize)
         config.decoder.layers = int(decoder, "num_hidden_layers", config.decoder.layers)
         config.decoder.heads = int(decoder, "num_attention_heads", config.decoder.heads)
@@ -90,12 +98,9 @@ struct CohereTranscribeConfig {
         config.decoder.ropeTheta = ropeTheta(decoder, config.decoder.ropeTheta)
         config.decoder.maxPositionEmbeddings = int(
             decoder, "max_position_embeddings", config.decoder.maxPositionEmbeddings)
-        config.decoder.padTokenID = int(decoder, "pad_token_id", config.decoder.padTokenID)
         config.decoder.eosTokenID = int(decoder, "eos_token_id", config.decoder.eosTokenID)
 
-        config.vocabSize = int(root, "vocab_size", config.vocabSize)
         config.decoder.eosTokenID = int(root, "eos_token_id", config.decoder.eosTokenID)
-        config.decoder.padTokenID = int(root, "pad_token_id", config.decoder.padTokenID)
         config.decoder.decoderStartTokenID = int(
             root, "decoder_start_token_id", config.decoder.decoderStartTokenID)
         return config
@@ -116,13 +121,22 @@ struct CohereTranscribeConfig {
         if let text = dict[key] as? String, let value = Float(text) { return value }
         return fallback
     }
+
+    private static func bool(_ dict: [String: Any], _ key: String, _ fallback: Bool) -> Bool {
+        (dict[key] as? NSNumber)?.boolValue ?? fallback
+    }
 }
 
 enum CohereTranscribeError: LocalizedError, Equatable {
     case missingConfig(URL)
     case unreadableConfig(URL)
+    case quantizedConfig(URL)
     case missingWeights(URL)
     case missingWeight(String)
+    case unsupportedConversionFormat(String, URL)
+    case unreadableConversion(URL)
+    case unsupportedWeightType(key: String, type: String)
+    case unusedWeights([String])
     case unusableTokenizer(String)
 
     var errorDescription: String? {
@@ -131,10 +145,23 @@ enum CohereTranscribeError: LocalizedError, Equatable {
             return "No config.json in \(url.path)"
         case .unreadableConfig(let url):
             return "config.json in \(url.path) is not a JSON object"
+        case .quantizedConfig(let url):
+            return "Cohere Transcribe 2 checkpoint \(url.path) declares quantization; this port runs "
+                + "unquantized bf16, f16 or f32 weights"
         case .missingWeights(let url):
             return "No model*.safetensors in \(url.path)"
         case .missingWeight(let key):
             return "Cohere Transcribe 2 checkpoint is missing the tensor \(key)"
+        case .unsupportedConversionFormat(let format, let url):
+            return "\(url.path) declares weight format \(format); this port reads only mlx-bf16 "
+                + "converted directories"
+        case .unreadableConversion(let url):
+            return "\(url.path) has no readable format string"
+        case .unsupportedWeightType(let key, let type):
+            return "Cohere Transcribe 2 tensor \(key) is \(type); this port runs bf16, f16 or f32 weights"
+        case .unusedWeights(let keys):
+            return "Cohere Transcribe 2 checkpoint has tensors this port never reads: "
+                + keys.sorted().joined(separator: ", ")
         case .unusableTokenizer(let detail):
             return "Cohere Transcribe 2 tokenizer error: \(detail)"
         }

@@ -128,8 +128,9 @@ struct CohereEncoderBlock {
     private let residualScale: Float
 
     init(config: CohereTranscribeConfig.Encoder, prefix: String, weights: CohereWeights) throws {
-        feedForward1 = try CohereFeedForward(prefix: prefix + ".feed_forward1", weights: weights)
-        feedForward2 = try CohereFeedForward(prefix: prefix + ".feed_forward2", weights: weights)
+        let bias: CohereWeights.Bias = config.mlpBias ? .required : .absent
+        feedForward1 = try CohereFeedForward(prefix: prefix + ".feed_forward1", bias: bias, weights: weights)
+        feedForward2 = try CohereFeedForward(prefix: prefix + ".feed_forward2", bias: bias, weights: weights)
         attention = try CohereEncoderAttention(config: config, prefix: prefix + ".self_attn", weights: weights)
         convolution = try CohereConvolutionModule(config: config, prefix: prefix + ".conv", weights: weights)
         normFeedForward1 = try weights.rmsNorm(prefix + ".norm_feed_forward1", eps: config.rmsNormEps)
@@ -166,10 +167,10 @@ struct CohereFeedForward {
     private let up: CohereLinear
     private let down: CohereLinear
 
-    init(prefix: String, weights: CohereWeights) throws {
-        gate = try weights.linear(prefix + ".gate_proj")
-        up = try weights.linear(prefix + ".up_proj")
-        down = try weights.linear(prefix + ".down_proj")
+    init(prefix: String, bias use: CohereWeights.Bias = .optional, weights: CohereWeights) throws {
+        gate = try weights.linear(prefix + ".gate_proj", bias: use)
+        up = try weights.linear(prefix + ".up_proj", bias: use)
+        down = try weights.linear(prefix + ".down_proj", bias: use)
     }
 
     func callAsFunction(_ x: MLXArray) -> MLXArray {
@@ -192,10 +193,11 @@ struct CohereEncoderAttention {
     init(config: CohereTranscribeConfig.Encoder, prefix: String, weights: CohereWeights) throws {
         heads = config.heads
         headDim = config.headDim
-        qProj = try weights.linear(prefix + ".linear_q")
-        kProj = try weights.linear(prefix + ".linear_k")
-        vProj = try weights.linear(prefix + ".linear_v")
-        oProj = try weights.linear(prefix + ".linear_out")
+        let bias: CohereWeights.Bias = config.attentionOutputBias ? .required : .absent
+        qProj = try weights.linear(prefix + ".linear_q", bias: .absent)
+        kProj = try weights.linear(prefix + ".linear_k", bias: .absent)
+        vProj = try weights.linear(prefix + ".linear_v", bias: .absent)
+        oProj = try weights.linear(prefix + ".linear_out", bias: bias)
         qNorm = try weights.rmsNorm(prefix + ".q_norm", eps: config.rmsNormEps)
         kNorm = try weights.rmsNorm(prefix + ".k_norm", eps: config.rmsNormEps)
         ropeBase = config.ropeTheta
@@ -229,16 +231,19 @@ struct CohereConvolutionModule {
     init(config: CohereTranscribeConfig.Encoder, prefix: String, weights: CohereWeights) throws {
         let channels = config.hiddenSize
         let padding = (config.convKernelSize - 1) / 2
-        pointwise1 = try weights.conv1d(prefix + ".pointwise_conv1", stride: 1, padding: 0, groups: 1)
+        let bias: CohereWeights.Bias = config.convolutionBias ? .required : .absent
+        pointwise1 = try weights.conv1d(
+            prefix + ".pointwise_conv1", bias: bias, stride: 1, padding: 0, groups: 1)
         depthwise = try weights.conv1d(
-            prefix + ".depthwise_conv", stride: 1, padding: padding, groups: channels)
+            prefix + ".depthwise_conv", bias: bias, stride: 1, padding: padding, groups: channels)
         batchNorm = CohereBatchNorm(
             weight: try weights(prefix + ".batch_norm.weight"),
             bias: try weights(prefix + ".batch_norm.bias"),
             runningMean: try weights(prefix + ".batch_norm.running_mean"),
             runningVariance: try weights(prefix + ".batch_norm.running_var")
         )
-        pointwise2 = try weights.conv1d(prefix + ".pointwise_conv2", stride: 1, padding: 0, groups: 1)
+        pointwise2 = try weights.conv1d(
+            prefix + ".pointwise_conv2", bias: bias, stride: 1, padding: 0, groups: 1)
     }
 
     func callAsFunction(_ x: MLXArray, validFrames: Int) -> MLXArray {

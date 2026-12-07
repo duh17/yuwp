@@ -33,25 +33,16 @@ public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
     private let frontEnd = CohereAudioFrontEnd()
     private let promptIDs: CoherePromptIDs
 
-    /// The checkpoint's two transcript styles. The batch API asks for verbatim
-    /// today; `clean` drops fillers and repetitions instead of keeping them.
-    enum TranscriptMode: String {
-        case verbatim
-        case clean
-    }
-
+    /// The checkpoint's verbatim transcript style; the batch API never asks for
+    /// the reference's `clean` variant (a prompt id this port does not build).
     private struct CoherePromptIDs {
         let verbatim: Int
-        let clean: Int
         let unknownLanguage: Int
         let languages: [String: Int]
         let start: [Int]
 
-        func tokens(language: String?, mode: TranscriptMode) -> [Int] {
-            start + [
-                mode == .clean ? clean : verbatim,
-                language.flatMap { languages[$0] } ?? unknownLanguage,
-            ]
+        func tokens(language: String?) -> [Int] {
+            start + [verbatim, language.flatMap { languages[$0] } ?? unknownLanguage]
         }
     }
 
@@ -78,10 +69,13 @@ public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
         fputs("[Cohere] Loading model from \(directory.path)...\n", stderr)
         let started = Date()
         let config = try CohereTranscribeConfig.load(from: directory)
-        let tokenizer = try loadTokenizer(directory)
+        let tokenizer = try ASRTokenizerLoader.load(from: directory) {
+            CohereTranscribeError.unusableTokenizer($0)
+        }
         let weights = try CohereWeights(directory: directory)
         let encoder = try CohereEncoder(config: config.encoder, weights: weights)
         let decoder = try CohereDecoder(config: config.decoder, weights: weights)
+        try weights.validate()
         let promptIDs = try promptIDs(config: config, tokenizer: tokenizer)
         eval(weights.all)
         fputs("[Cohere] Model loaded in \(String(format: "%.1f", Date().timeIntervalSince(started)))s"
@@ -90,20 +84,6 @@ public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
             descriptor: descriptor, config: config, encoder: encoder, decoder: decoder, tokenizer: tokenizer,
             promptIDs: promptIDs
         )
-    }
-
-    static func loadTokenizer(_ directory: URL) throws -> any Tokenizer {
-        final class Box: @unchecked Sendable { var result: Result<any Tokenizer, Error>? }
-        let box = Box()
-        let done = DispatchSemaphore(value: 0)
-        Task.detached {
-            do { box.result = .success(try await AutoTokenizer.from(modelFolder: directory)) }
-            catch { box.result = .failure(error) }
-            done.signal()
-        }
-        done.wait()
-        guard let result = box.result else { throw CohereTranscribeError.unusableTokenizer("load did not finish") }
-        return try result.get()
     }
 
     /// The prompt's six ids: the `▁` decoder start, then the template's tokens from
@@ -127,7 +107,6 @@ public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
         }
         let promptIDs = CoherePromptIDs(
             verbatim: try id("<|verbatim|>"),
-            clean: try id("<|clean|>"),
             unknownLanguage: try id("<|unklang|>"),
             languages: languageIDs,
             start: start
@@ -180,6 +159,7 @@ public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
                 tokenizer.decode(tokens: ids, skipSpecialTokens: true)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
             )
+            MLX.Memory.clearCache()
         }
         return result(Self.join(texts, language: language))
     }
@@ -214,11 +194,22 @@ public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
     static func isMostlyChineseOrJapanese(_ text: String) -> Bool {
         var letters = 0
         var cjk = 0
-        for scalar in text.unicodeScalars where CharacterSet.letters.contains(scalar) {
+        for scalar in text.unicodeScalars where isLetter(scalar) {
             letters += 1
             if isChineseOrJapanese(scalar) { cjk += 1 }
         }
         return 2 * cjk > letters
+    }
+
+    /// The Unicode letter categories: `Lu`, `Ll`, `Lt`, `Lm`, `Lo`. Unlike
+    /// `CharacterSet.letters`, this excludes combining marks.
+    private static func isLetter(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.properties.generalCategory {
+        case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter:
+            return true
+        default:
+            return false
+        }
     }
 
     private static func isChineseOrJapanese(_ scalar: Unicode.Scalar) -> Bool {
@@ -233,8 +224,8 @@ public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
     }
 
     /// The decoder prompt for a request language (exposed for tests).
-    func promptTokenIDs(language: String?, mode: TranscriptMode = .verbatim) -> [Int] {
-        promptIDs.tokens(language: Self.promptLanguage(language), mode: mode)
+    func promptTokenIDs(language: String?) -> [Int] {
+        promptIDs.tokens(language: Self.promptLanguage(language))
     }
 
     // MARK: - One chunk
@@ -255,7 +246,7 @@ public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
         guard encodedFrames > 0, hidden.dim(1) > 0 else { return [] }
         let cross = decoder.crossState(encoderHidden: hidden, validFrames: encodedFrames)
 
-        let prompt = promptIDs.tokens(language: language, mode: .verbatim)
+        let prompt = promptIDs.tokens(language: language)
         var cache = CohereDecoderCache(layers: config.decoder.layers)
         var logits = decoder(
             inputIDs: prompt.map(Int32.init), cachedTokens: 0, cache: &cache, cross: cross
@@ -276,7 +267,6 @@ public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
                 inputIDs: [Int32(next)], cachedTokens: cached, cache: &cache, cross: cross
             )
             cached += 1
-            if generated.count % 64 == 0 { MLX.Memory.clearCache() }
         }
         return generated
     }

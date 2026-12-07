@@ -67,7 +67,9 @@ public final class NemotronTranscriber: BatchASRTranscriber, @unchecked Sendable
         fputs("[Nemotron] Loading model from \(directory.path)...\n", stderr)
         let started = Date()
         let config = try NemotronTranscribeConfig.load(from: directory)
-        let tokenizer = try loadTokenizer(directory)
+        let tokenizer = try ASRTokenizerLoader.load(from: directory) {
+            NemotronTranscribeError.tokenizer($0)
+        }
         let weights = try NemotronWeights(
             directory: directory, groupSize: config.quantizationGroupSize, bits: config.quantizationBits
         )
@@ -77,7 +79,10 @@ public final class NemotronTranscriber: BatchASRTranscriber, @unchecked Sendable
         var timestampHead: NemotronTimestampHead?
         if descriptor.hasTimestampHead {
             let head = directory.appendingPathComponent(ASRModelDescriptor.timestampHeadDirectory)
-            timestampHead = try NemotronTimestampHead(directory: head, tokenizer: try loadTokenizer(head))
+            timestampHead = try NemotronTimestampHead(
+                directory: head,
+                tokenizer: try ASRTokenizerLoader.load(from: head) { NemotronTranscribeError.tokenizer($0) }
+            )
         }
         fputs("[Nemotron] Model loaded in \(String(format: "%.1f", Date().timeIntervalSince(started)))s"
             + (timestampHead == nil ? "" : " with its CTC timestamp head") + "\n", stderr)
@@ -85,20 +90,6 @@ public final class NemotronTranscriber: BatchASRTranscriber, @unchecked Sendable
             descriptor: descriptor, config: config, perception: perception, language: language, tokenizer: tokenizer,
             timestampHead: timestampHead
         )
-    }
-
-    static func loadTokenizer(_ directory: URL) throws -> any Tokenizer {
-        final class Box: @unchecked Sendable { var result: Result<any Tokenizer, Error>? }
-        let box = Box()
-        let done = DispatchSemaphore(value: 0)
-        Task.detached {
-            do { box.result = .success(try await AutoTokenizer.from(modelFolder: directory)) }
-            catch { box.result = .failure(error) }
-            done.signal()
-        }
-        done.wait()
-        guard let result = box.result else { throw NemotronTranscribeError.tokenizer("load did not finish") }
-        return try result.get()
     }
 
     public func warmup() throws {
