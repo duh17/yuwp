@@ -284,6 +284,17 @@ M3U，`--batch-model` 加载 4-bit 版本。开发集共 27 段：12 段 LibriSp
 
 在输入完全相同的 log-mel、并使用 MLX 官方 `mlx.metallib` 的条件下，Swift 移植与 mlx-audio 的每个中间阶段和每个生成 token 都逐位一致，包括一段 180 秒、跨 5 个编码窗口并触发说话人缓存压缩的音频。Yuwp 用 SwiftPM 编译的 Metal kernel 与官方 metallib 有 bf16 末位级差异，因此 27 段整段转写中有 9 段在接近并列的词或标点上不同。权重已在页缓存中时，模型加载需 1.5–4.5 秒。
 
+### Cohere Transcribe 2 与 R2T2（批量）
+
+M3U。每段音频单独跑一次 `yuwp-asr transcribe`，所以每个数字都带着新进程的模型加载时间。实时比只算模型本身（`音频 / processingTime`，越大越快）；把加载算进去的墙钟/音频是 Cohere 0.148、R2T2 0.107。峰值内存取 `/usr/bin/time` 的 peak memory footprint（含 MLX 的 GPU 缓冲），后面是 maximum resident set size。两节都用 `scripts/cohere_asr_bench.py` 复现（`--corpus librispeech`、`--corpus samples`）。
+
+| 模型 | 50 段英文 WER | 平均实时比 | 峰值内存 | 加载 |
+| --- | ---: | ---: | ---: | ---: |
+| Cohere Transcribe 2 bf16 | 1.54% | 21.6× | 7.9 GiB footprint / 5.3 GiB RSS | 0.65 s |
+| R2T2 8-bit | 2.03% | 23.8× | 6.4 GiB footprint / 3.6 GiB RSS | 0.37 s |
+
+英文集是 LibriSpeech test-clean 的 50 段（38 位说话人，2–26 秒），评分前统一转大写、去标点、合并空白，两个模型完全相同；这些是这台 Mac 的数字，不是厂商的。Cohere 快照自带的 28 段 FLEURS 样本（14 种语言各 2 段，每段都带自己的语言码）上，Cohere 各语言错误率平均 12.7%，R2T2 为 16.9%：10 种语言更好，韩语更差，3 种持平。
+
 更多场景见 [`benchmarks/`](benchmarks/README.md)。
 
 ## 隐私

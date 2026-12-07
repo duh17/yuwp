@@ -384,6 +384,17 @@ M3U, `--batch-model` with the 4-bit export. The dev set has 27 clips: 12 LibriSp
 
 Given identical log-mels and MLX's own `mlx.metallib`, the Swift port matches mlx-audio bit for bit through every stage and every generated token, including a 180 s clip with five encoder windows and speaker-cache compression. Yuwp's SwiftPM-built Metal kernels differ from the wheel's at bf16-ulp level, so 9 of 27 whole-clip transcripts change a near-tied word or punctuation mark. With the weights in page cache, the model loads in 1.5–4.5 s.
 
+### Cohere Transcribe 2 vs R2T2 (batch)
+
+M3U. One process per clip through `yuwp-asr transcribe`, so every clock carries the model load a fresh final pass would carry. RTF is the model pass alone (`audio / processingTime`, higher is faster); `/usr/bin/time` wall over audio, load included, is 0.148 for Cohere and 0.107 for R2T2. Peak memory is `/usr/bin/time`'s peak memory footprint, which also counts MLX's GPU buffers, next to the maximum resident set size. Reproduce both sets with `scripts/cohere_asr_bench.py` (`--corpus librispeech`, `--corpus samples`).
+
+| Model | English WER, 50 clips | Mean RTF | Peak memory | Load |
+| --- | ---: | ---: | ---: | ---: |
+| Cohere Transcribe 2 bf16 | 1.54% | 21.6× | 7.9 GiB footprint, 5.3 GiB RSS | 0.65 s |
+| R2T2 8-bit | 2.03% | 23.8× | 6.4 GiB footprint, 3.6 GiB RSS | 0.37 s |
+
+The 50 English clips are LibriSpeech test-clean (38 speakers, 2–26 s), scored after upper-casing, dropping punctuation and collapsing whitespace, identically for both models; these are this Mac's numbers, not the vendor's. On the 28 FLEURS clips in Cohere's own snapshot (two per language across its 14 languages, each given its own language code) Cohere's mean per-language error rate is 12.7% against R2T2's 16.9%, better in 10 languages, worse in Korean, tied in three.
+
 ### Long-form subtitles: en, zh, ja
 
 M3U. The test set has twelve CC BY YouTube recordings of 15 to 38 minutes, four per language: lectures, conversations, podcasts, panels. Each is scored against its human subtitle track; the dataset and scoring are described in [`benchmarks/fixtures/subtitle-multilingual`](benchmarks/fixtures/subtitle-multilingual/README.md). Every system uses default subtitle chunking (≤30 s clips) and no `language` hint. "In cue" is the share of matched words or characters whose start lies within 0.25 s of their human cue. Human cues are coarse and edited, so compare the rows with each other rather than treating the numbers as absolute accuracy.
