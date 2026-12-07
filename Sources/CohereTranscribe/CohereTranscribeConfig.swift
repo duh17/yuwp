@@ -59,7 +59,9 @@ struct CohereTranscribeConfig {
             throw CohereTranscribeError.unreadableConfig(url)
         }
         var config = CohereTranscribeConfig()
-        if root["quantization"] != nil || root["quantization_config"] != nil {
+        // `save_pretrained()` writes the key as JSON null; only a value is quantized.
+        func declaresQuantization(_ value: Any?) -> Bool { value != nil && !(value is NSNull) }
+        if declaresQuantization(root["quantization"]) || declaresQuantization(root["quantization_config"]) {
             throw CohereTranscribeError.quantizedConfig(directory)
         }
         let encoder = root["encoder_config"] as? [String: Any] ?? [:]

@@ -1,4 +1,5 @@
 import ASRServerSupport
+import Cmlx
 import Foundation
 import MLX
 import NativeASR
@@ -321,7 +322,7 @@ struct CohereTranscribeTests {
             from: try #require(
                 Self.tokenizerDirectory, "the official snapshot's tokenizer.json is not downloaded"
             )
-        ) { CohereTranscribeError.unusableTokenizer($0) }
+        )
         func id(_ token: String) -> Int? { tokenizer.convertTokenToId(token) }
 
         #expect(id("▁") == 13_764)
@@ -335,6 +336,209 @@ struct CohereTranscribeTests {
             ("ja", 98), ("ko", 110), ("nl", 60), ("pl", 148), ("pt", 149), ("vi", 194), ("zh", 50),
         ] {
             #expect(id("<|\(language)|>") == expected, "language token \(language)")
+        }
+    }
+
+    // MARK: - Synthetic checkpoints and rejection paths
+
+    /// A checkpoint directory of in-memory tensors (PyTorch layout, no conversion
+    /// marker unless one is given).
+    static func syntheticDirectory(_ tensors: [String: MLXArray], conversion: String? = nil) throws -> URL {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try MLX.save(arrays: tensors, url: directory.appendingPathComponent("model.safetensors"))
+        if let conversion {
+            try conversion.write(
+                to: directory.appendingPathComponent("conversion.json"), atomically: true, encoding: .utf8
+            )
+        }
+        return directory
+    }
+
+    /// A one-layer encoder small enough to build from synthetic tensors: two
+    /// stride-2 subsampling stages (mel 2 -> 1), hidden 8, 2 heads of width 4.
+    static var tinyEncoderConfig: CohereTranscribeConfig.Encoder {
+        var config = CohereTranscribeConfig.Encoder()
+        config.hiddenSize = 8
+        config.layers = 1
+        config.heads = 2
+        config.headDim = 4
+        config.intermediateSize = 16
+        config.convKernelSize = 3
+        config.subsamplingFactor = 4
+        config.subsamplingConvChannels = 4
+        config.subsamplingConvKernelSize = 3
+        config.subsamplingConvStride = 2
+        config.melBins = 2
+        return config
+    }
+
+    /// Every tensor `CohereEncoder` reads, in PyTorch layout, filled with zeros.
+    static func tinyEncoderTensors(dtype: DType = .float32, omitting: String? = nil) -> [String: MLXArray] {
+        var tensors: [String: MLXArray] = [:]
+        func add(_ name: String, _ shape: [Int]) {
+            guard name != omitting else { return }
+            tensors[name] = MLXArray.zeros(shape, dtype: dtype)
+        }
+        // Subsampler: pointwise, depthwise, pointwise, then the linear into hidden 8.
+        add("encoder.pre_encode.conv.0.weight", [4, 1, 3, 3])
+        add("encoder.pre_encode.conv.0.bias", [4])
+        add("encoder.pre_encode.conv.2.weight", [4, 1, 3, 3])
+        add("encoder.pre_encode.conv.2.bias", [4])
+        add("encoder.pre_encode.conv.3.weight", [4, 4, 1, 1])
+        add("encoder.pre_encode.conv.3.bias", [4])
+        add("encoder.pre_encode.out.weight", [8, 4])
+        add("encoder.pre_encode.out.bias", [8])
+        for feedForward in ["feed_forward1", "feed_forward2"] {
+            let prefix = "encoder.layers.0.\(feedForward)"
+            add("\(prefix).gate_proj.weight", [16, 8])
+            add("\(prefix).gate_proj.bias", [16])
+            add("\(prefix).up_proj.weight", [16, 8])
+            add("\(prefix).up_proj.bias", [16])
+            add("\(prefix).down_proj.weight", [8, 16])
+            add("\(prefix).down_proj.bias", [8])
+        }
+        for projection in ["linear_q", "linear_k", "linear_v"] {
+            add("encoder.layers.0.self_attn.\(projection).weight", [8, 8])
+        }
+        add("encoder.layers.0.self_attn.linear_out.weight", [8, 8])
+        add("encoder.layers.0.self_attn.linear_out.bias", [8])
+        add("encoder.layers.0.self_attn.q_norm.weight", [4])
+        add("encoder.layers.0.self_attn.k_norm.weight", [4])
+        add("encoder.layers.0.conv.pointwise_conv1.weight", [16, 8, 1])
+        add("encoder.layers.0.conv.pointwise_conv1.bias", [16])
+        add("encoder.layers.0.conv.depthwise_conv.weight", [8, 1, 3])
+        add("encoder.layers.0.conv.depthwise_conv.bias", [8])
+        add("encoder.layers.0.conv.pointwise_conv2.weight", [8, 8, 1])
+        add("encoder.layers.0.conv.pointwise_conv2.bias", [8])
+        for norm in ["weight", "bias", "running_mean", "running_var"] {
+            add("encoder.layers.0.conv.batch_norm.\(norm)", [8])
+        }
+        for norm in ["norm_feed_forward1", "norm_self_att", "norm_conv", "norm_feed_forward2"] {
+            add("encoder.layers.0.\(norm).weight", [8])
+        }
+        add("encoder.final_norm.weight", [8])
+        return tensors
+    }
+
+    /// Every language name Cohere's processor documents resolves to its code;
+    /// `Greek` used to fall through to `<|unklang|>`.
+    @Test func everyCohereLanguageNameResolvesToItsCode() {
+        let names = [
+            ("Arabic", "ar"), ("German", "de"), ("Greek", "el"), ("English", "en"),
+            ("Spanish", "es"), ("French", "fr"), ("Italian", "it"), ("Japanese", "ja"),
+            ("Korean", "ko"), ("Dutch", "nl"), ("Polish", "pl"), ("Portuguese", "pt"),
+            ("Vietnamese", "vi"), ("Chinese", "zh"),
+        ]
+        for (name, code) in names {
+            #expect(normalizeLanguageCode(name) == code, "normalizeLanguageCode(\(name))")
+            #expect(CohereTranscriber.promptLanguage(name) == code, "promptLanguage(\(name))")
+        }
+    }
+
+    /// `save_pretrained()` writes `"quantization_config": null` (and the official
+    /// snapshot writes both keys as null); that is not a quantized checkpoint.
+    @Test func nullQuantizationKeysAreNotQuantized() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        for json in [
+            #"{"model_type": "cohere_asr_v2", "quantization": null, "quantization_config": null}"#,
+            #"{"model_type": "cohere_asr_v2", "quantization_config": null}"#,
+            #"{"model_type": "cohere_asr_v2", "quantization": null}"#,
+        ] {
+            try json.write(
+                to: directory.appendingPathComponent("config.json"), atomically: true, encoding: .utf8
+            )
+            let config = try CohereTranscribeConfig.load(from: directory)
+            #expect(config.encoder.hiddenSize == 1280)
+        }
+    }
+
+    /// The conversion marker is validated before the multi-GB weight file is read.
+    @Test func unreadableConversionIsRejectedBeforeTheWeights() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let marker = directory.appendingPathComponent("conversion.json")
+        try #"{"key_map": {}}"#.write(to: marker, atomically: true, encoding: .utf8)
+        try Data("not a safetensors file".utf8).write(
+            to: directory.appendingPathComponent("model.safetensors")
+        )
+        #expect(throws: CohereTranscribeError.unreadableConversion(marker)) {
+            _ = try CohereWeights(directory: directory)
+        }
+    }
+
+    /// A `key_map` that is not a string-to-string table is a broken marker, not
+    /// an empty map.
+    @Test func malformedKeyMapIsRejected() throws {
+        let directory = try Self.syntheticDirectory(
+            ["unused": MLXArray.zeros([2], dtype: .float32)],
+            conversion: #"{"format": "mlx-bf16", "key_map": ["a", "b"]}"#
+        )
+        defer { try? FileManager.default.removeItem(at: directory) }
+        #expect(throws: CohereTranscribeError.unreadableConversion(
+            directory.appendingPathComponent("conversion.json")
+        )) {
+            _ = try CohereWeights(directory: directory)
+        }
+    }
+
+    /// Any read tensor must be a float MLX can run; a packed integer tensor is
+    /// refused with the tensor's name.
+    @Test func unsupportedWeightTypeIsRejected() throws {
+        let directory = try Self.syntheticDirectory([
+            "packed.weight": MLXArray.zeros([4, 4], dtype: .int32),
+        ])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let weights = try CohereWeights(directory: directory)
+        _ = weights.optional("packed.weight")
+        #expect(throws: CohereTranscribeError.unsupportedWeightType(key: "packed.weight", type: "int32")) {
+            try weights.validate()
+        }
+    }
+
+    /// A tensor the graph never reads is an error, so a renamed checkpoint cannot
+    /// silently lose a weight.
+    @Test func unusedWeightsAreRejected() throws {
+        let directory = try Self.syntheticDirectory([
+            "used.weight": MLXArray.zeros([2, 2], dtype: .float32),
+            "leftover.weight": MLXArray.zeros([2, 2], dtype: .float32),
+        ])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let weights = try CohereWeights(directory: directory)
+        _ = weights.optional("used.weight")
+        #expect(throws: CohereTranscribeError.unusedWeights(["leftover.weight"])) {
+            try weights.validate()
+        }
+    }
+
+    /// A module the config says has a bias must find it.
+    @Test func missingDeclaredBiasIsRejected() throws {
+        let directory = try Self.syntheticDirectory(
+            Self.tinyEncoderTensors(omitting: "encoder.layers.0.self_attn.linear_out.bias")
+        )
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let weights = try CohereWeights(directory: directory)
+        #expect(throws: CohereTranscribeError.missingWeight("encoder.layers.0.self_attn.linear_out.bias")) {
+            _ = try CohereEncoder(config: Self.tinyEncoderConfig, weights: weights)
+        }
+    }
+
+    /// The encoder runs in the checkpoint's dtype: f16 weights used to be promoted
+    /// to f32 by the front end's fixed bf16 cast, and f32 weights truncated to bf16.
+    @Test func encoderUsesTheCheckpointWeightDType() throws {
+        for dtype in [DType.float32, .float16, .bfloat16] {
+            let directory = try Self.syntheticDirectory(Self.tinyEncoderTensors(dtype: dtype))
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let weights = try CohereWeights(directory: directory)
+            let encoder = try CohereEncoder(config: Self.tinyEncoderConfig, weights: weights)
+            #expect(encoder.weightDType == dtype)
+
+            let features = MLXArray.zeros([5, 2], dtype: .float32)
+            let (hidden, _) = encoder(features.asType(encoder.weightDType), validFrames: 5)
+            #expect(hidden.dtype == dtype, "encoder output for \(dtype) weights")
         }
     }
 
@@ -371,6 +575,34 @@ struct CohereTranscribeTests {
     ))
     func snapshotCheckpointMatchesTheReferenceArtifacts() throws {
         try Self.assertReferenceArtifacts(try #require(Self.snapshotDirectory))
+    }
+
+    /// Loading evaluates every tensor the encoder and decoder hold: the lazily
+    /// transposed convolutions and folded BatchNorm pairs used to wait for the
+    /// first transcript, while the unused featurizer tensors were evaluated.
+    @Test func loadingEvaluatesEveryTensorTheModelHolds() throws {
+        var directories: [URL] = []
+        if let converted = Self.convertedDirectory { directories.append(converted) }
+        if let snapshot = Self.snapshotDirectory { directories.append(snapshot) }
+        try #require(!directories.isEmpty, "no Cohere checkpoint on this Mac")
+        for directory in directories {
+            let transcriber = try Self.loadTranscriber(directory)
+            let tensors = transcriber.tensors
+            #expect(tensors.count > 1_000)
+            let lazy = tensors.filter { !Self.isEvaluated($0) }
+            #expect(
+                lazy.isEmpty,
+                Comment(rawValue: "\(lazy.count) of \(tensors.count) tensors in \(directory.lastPathComponent) "
+                    + "have no buffer yet")
+            )
+        }
+    }
+
+    /// MLX's own test helper: has the array's data been computed?
+    static func isEvaluated(_ array: MLXArray) -> Bool {
+        var available = false
+        _mlx_array_is_available(&available, array.ctx)
+        return available
     }
 
     private static func assertPublishedSamples(_ directory: URL) throws {

@@ -49,6 +49,9 @@ final class CohereWeights {
     private var used: Set<String> = []
 
     init(directory: URL) throws {
+        // The marker is small and says how the weights are laid out; validate it
+        // before touching the multi-GB safetensors files.
+        let conversion = try CohereWeights.conversion(in: directory)
         let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
         let all = files.filter { $0.pathExtension == "safetensors" }
         let weights = all.filter { $0.lastPathComponent.hasPrefix("model") }
@@ -61,7 +64,6 @@ final class CohereWeights {
         // The word-timestamp / word-boundary heads are not used by this batch role.
         arrays = arrays.filter { !$0.key.hasPrefix("aux_ctc.") }
         self.arrays = arrays
-        let conversion = try CohereWeights.conversion(in: directory)
         convLayout = conversion.isMLX ? .mlx : .torch
         keyMap = conversion.keyMap
     }
@@ -89,7 +91,10 @@ final class CohereWeights {
         }
         var conversion = Conversion()
         conversion.isMLX = true
-        if let map = object["key_map"] as? [String: String] {
+        if let raw = object["key_map"] {
+            guard let map = raw as? [String: String] else {
+                throw CohereTranscribeError.unreadableConversion(url)
+            }
             conversion.keyMap = map
         }
         return conversion
@@ -177,6 +182,8 @@ struct CohereLinear {
     let weight: MLXArray
     let bias: MLXArray?
 
+    var tensors: [MLXArray] { bias.map { [weight, $0] } ?? [weight] }
+
     func callAsFunction(_ x: MLXArray) -> MLXArray {
         let y = matmul(x, weight.T)
         if let bias { return y + bias }
@@ -189,6 +196,8 @@ struct CohereLinear {
 struct CohereRMSNorm {
     let weight: MLXArray
     let eps: Float
+
+    var tensors: [MLXArray] { [weight] }
 
     func callAsFunction(_ x: MLXArray) -> MLXArray {
         let dtype = x.dtype
@@ -205,6 +214,8 @@ struct CohereConv1d {
     let padding: Int
     let groups: Int
 
+    var tensors: [MLXArray] { bias.map { [weight, $0] } ?? [weight] }
+
     func callAsFunction(_ x: MLXArray) -> MLXArray {
         let y = conv1d(x, weight, stride: stride, padding: padding, groups: groups)
         if let bias { return y + bias }
@@ -219,6 +230,8 @@ struct CohereConv2d {
     let padding: Int
     let groups: Int
 
+    var tensors: [MLXArray] { bias.map { [weight, $0] } ?? [weight] }
+
     func callAsFunction(_ x: MLXArray) -> MLXArray {
         let y = conv2d(x, weight, stride: .init(stride), padding: .init(padding), groups: groups)
         if let bias { return y + bias }
@@ -230,6 +243,8 @@ struct CohereConv2d {
 struct CohereBatchNorm {
     let scale: MLXArray
     let shift: MLXArray
+
+    var tensors: [MLXArray] { [scale, shift] }
 
     init(weight: MLXArray, bias: MLXArray, runningMean: MLXArray, runningVariance: MLXArray, eps: Float = 1e-5) {
         let scale = weight.asType(.float32) / sqrt(runningVariance.asType(.float32) + eps)

@@ -52,9 +52,24 @@ from pathlib import Path
 
 import numpy as np
 
+# The feature extractor's fast path is `max_audio_clip_s - overlap_chunk_second`
+# (35 s - 5 s). Longer audio is split into chunks, which a reference cannot use.
+MAX_CLIP_SECONDS = 30
+
 
 def log(message: str) -> None:
     print(message, file=sys.stderr, flush=True)
+
+
+def prepare_output(out: Path, force: bool) -> Path:
+    """Expand and create the output directory; replacing one needs `--force`."""
+    out = out.expanduser()
+    if out.exists():
+        if not force:
+            raise SystemExit(f"{out} already exists: pass --force to replace it")
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+    return out
 
 
 def sha256_file(path: Path) -> str:
@@ -115,7 +130,8 @@ def run_clip(model, processor, waveform: np.ndarray, language: str, mode: str, d
             if len(inputs["decoder_input_ids"]) != 1 or chunk_index != [(0, None)]:
                 raise SystemExit(
                     f"expected one unchunked audio, got chunk index {chunk_index}: "
-                    "keep clips shorter than max_audio_clip_s - overlap_chunk_second (30 s)"
+                    "keep clips shorter than max_audio_clip_s - overlap_chunk_second ("
+                    f"{MAX_CLIP_SECONDS} s)"
                 )
 
             features = inputs["input_features"].to(device)
@@ -155,6 +171,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--model", required=True, type=Path, help="the HF snapshot directory (or a model id)")
     parser.add_argument("--out", required=True, type=Path, help="output directory")
+    parser.add_argument("--force", action="store_true", help="replace an existing output directory")
     parser.add_argument(
         "--device",
         default="auto",
@@ -176,6 +193,9 @@ def main() -> None:
     from transformers import AutoProcessor, CohereAsrV2ForConditionalGeneration
 
     model_dir = args.model.expanduser()
+    args.out = args.out.expanduser()
+    if args.golden is not None:
+        args.golden = args.golden.expanduser()
     clips = [parse_clip(spec, args.language) for spec in args.clips]
     device = args.device
     if device == "auto":
@@ -217,9 +237,7 @@ def main() -> None:
         device = device_check["device_used"]
         log(f"device check: text_equal={texts_equal} -> using {device}")
 
-    if args.out.exists():
-        shutil.rmtree(args.out)
-    args.out.mkdir(parents=True)
+    args.out = prepare_output(args.out, args.force)
     model.to(device)
 
     # The fp32 front-end constants, so a port can compare its own instead of rebuilding them.

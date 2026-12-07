@@ -69,15 +69,16 @@ public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
         fputs("[Cohere] Loading model from \(directory.path)...\n", stderr)
         let started = Date()
         let config = try CohereTranscribeConfig.load(from: directory)
-        let tokenizer = try ASRTokenizerLoader.load(from: directory) {
-            CohereTranscribeError.unusableTokenizer($0)
-        }
+        let tokenizer = try ASRTokenizerLoader.load(from: directory)
         let weights = try CohereWeights(directory: directory)
         let encoder = try CohereEncoder(config: config.encoder, weights: weights)
         let decoder = try CohereDecoder(config: config.decoder, weights: weights)
         try weights.validate()
         let promptIDs = try promptIDs(config: config, tokenizer: tokenizer)
-        eval(weights.all)
+        // Evaluate what the graph holds, not the raw safetensors arrays: the
+        // transposed convolutions and folded BatchNorm parameters are lazy until
+        // then, while the unused featurizer tensors need no evaluation at all.
+        eval(encoder.tensors + decoder.tensors)
         fputs("[Cohere] Model loaded in \(String(format: "%.1f", Date().timeIntervalSince(started)))s"
             + " (\(weights.convLayout == .mlx ? "converted MLX" : "official PyTorch") weight layout)\n", stderr)
         return CohereTranscriber(
@@ -85,6 +86,10 @@ public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
             promptIDs: promptIDs
         )
     }
+
+    /// Every tensor the load evaluated (internal, so a test can prove none is
+    /// still lazy).
+    var tensors: [MLXArray] { encoder.tensors + decoder.tensors }
 
     /// The prompt's six ids: the `▁` decoder start, then the template's tokens from
     /// the checkpoint's own tokenizer (one id each, or the checkpoint is unusable).
@@ -237,7 +242,7 @@ public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
         guard validFrames > 0, features.dim(0) > 0 else {
             return (MLXArray.zeros([1, 0, config.encoder.hiddenSize]), 0)
         }
-        return encoder(features.asType(.bfloat16), validFrames: validFrames)
+        return encoder(features.asType(encoder.weightDType), validFrames: validFrames)
     }
 
     /// Greedy token ids for one chunk of audio (at most 35 s).

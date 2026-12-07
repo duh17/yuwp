@@ -27,6 +27,11 @@ struct CohereDecoder {
         finalNorm = try weights.rmsNorm("transf_decoder._decoder.final_norm", eps: config.rmsNormEps)
     }
 
+    /// Every tensor the decoder holds; `load` evaluates all of them.
+    var tensors: [MLXArray] {
+        [tokens] + bridge.tensors + layers.flatMap(\.tensors) + finalNorm.tensors
+    }
+
     // MARK: - Cross-attention state
 
     /// Encoder output projected to the decoder width, and the per-layer keys and
@@ -133,6 +138,11 @@ struct CohereDecoderLayer {
         hidden = mlp(ffnNorm(hidden))
         return residual + hidden
     }
+
+    var tensors: [MLXArray] {
+        selfAttention.tensors + crossAttention.tensors + mlp.tensors + selfNorm.tensors
+            + crossNorm.tensors + ffnNorm.tensors
+    }
 }
 
 /// Causal grouped-query self-attention with RoPE and per-head QK RMSNorm.
@@ -192,6 +202,10 @@ struct CohereDecoderSelfAttention {
         let attended = probabilities.matmul(values).transposed(0, 2, 1, 3).reshaped(1, length, heads * headDim)
         return oProj(attended)
     }
+
+    var tensors: [MLXArray] {
+        qProj.tensors + kProj.tensors + vProj.tensors + oProj.tensors + qNorm.tensors + kNorm.tensors
+    }
 }
 
 /// Cross-attention over the projected encoder output, with per-head QK RMSNorm
@@ -236,5 +250,9 @@ struct CohereDecoderCrossAttention {
         let attended = probabilities.matmul(values).transposed(0, 2, 1, 3)
             .reshaped(1, length, heads * headDim)
         return oProj(attended)
+    }
+
+    var tensors: [MLXArray] {
+        qProj.tensors + kProj.tensors + vProj.tensors + oProj.tensors + qNorm.tensors + kNorm.tensors
     }
 }

@@ -75,6 +75,9 @@ DROPPED: dict[str, str] = {
 # Tensor name suffixes that need a transpose, and the permutation applied.
 CONV1D = (".conv.pointwise_conv1.weight", ".conv.depthwise_conv.weight", ".conv.pointwise_conv2.weight")
 CONV2D = tuple(f"encoder.subsampler.layers.{index}.weight" for index in (0, 2, 3, 5, 6))
+# The inverse permutation, which the self-check uses to put a converted kernel
+# back into PyTorch's layout.
+TORCH_PERMUTATION = {"conv1d": (0, 2, 1), "conv2d": (0, 3, 1, 2)}
 
 COPY = [
     "config.json",
@@ -120,47 +123,103 @@ def convert_tensor(name: str, array):
     return array.astype(mx.bfloat16)
 
 
-def self_check(weights: dict) -> None:
-    """Compare the converted conv kernels and a linear against PyTorch on random input."""
+def to_torch_layout(kind: str, array):
+    """A converted tensor back in PyTorch's layout (the inverse of `convert_tensor`)."""
+    import mlx.core as mx
+
+    permutation = TORCH_PERMUTATION.get(kind)
+    return array if permutation is None else mx.transpose(array, permutation)
+
+
+def check_converted(source, converted, kind: str, *, stride, padding, groups) -> float:
+    """Compare one converted tensor with the checkpoint's own tensor.
+
+    `source` is the checkpoint's PyTorch-layout tensor and `converted` the
+    MLX-layout tensor this script wrote. The round trip puts the converted kernel
+    back into PyTorch's layout, and both sides then run the same random input.
+    """
     import mlx.core as mx
     import torch
 
+    # The conversion rounds every tensor to bf16; the layout check compares
+    # against the checkpoint rounded the same way.
+    expected = source.astype(mx.bfloat16).astype(mx.float32)
+    round_trip = to_torch_layout(kind, converted.astype(mx.float32))
+    if tuple(round_trip.shape) != tuple(expected.shape) or not np.array_equal(
+        np.array(round_trip), np.array(expected)
+    ):
+        raise SystemExit(
+            f"self-check layout failed for {kind}: converted {tuple(converted.shape)} in MLX layout "
+            f"is {tuple(round_trip.shape)} in PyTorch layout, not {tuple(source.shape)}"
+        )
+
+    torch_weight = torch.from_numpy(np.array(expected))
     rng = np.random.default_rng(0)
+    if kind == "linear":
+        in_channels = expected.shape[1]
+        x_np = rng.standard_normal((4, 7, in_channels), dtype=np.float32)
+        expected_output = torch.nn.functional.linear(torch.from_numpy(x_np), torch_weight)
+        got = mx.matmul(mx.array(x_np), mx.transpose(converted, (1, 0)))
+    elif kind == "conv1d":
+        channels = groups * expected.shape[1]
+        x_np = rng.standard_normal((2, 37, channels), dtype=np.float32)
+        expected_output = torch.nn.functional.conv1d(
+            torch.from_numpy(x_np).permute(0, 2, 1),
+            torch_weight,
+            stride=stride,
+            padding=padding,
+            groups=groups,
+        ).permute(0, 2, 1)
+        got = mx.conv1d(mx.array(x_np), converted, stride=stride, padding=padding, groups=groups)
+    elif kind == "conv2d":
+        channels = groups * expected.shape[1]
+        x_np = rng.standard_normal((2, 13, 17, channels), dtype=np.float32)
+        expected_output = torch.nn.functional.conv2d(
+            torch.from_numpy(x_np).permute(0, 3, 1, 2),
+            torch_weight,
+            stride=stride,
+            padding=padding,
+            groups=groups,
+        ).permute(0, 2, 3, 1)
+        got = mx.conv2d(mx.array(x_np), converted, stride=stride, padding=padding, groups=groups)
+    else:
+        raise ValueError(f"unknown tensor kind {kind}")
+    return float(np.abs(expected_output.detach().numpy() - np.array(got)).max())
+
+
+def self_check(source_tensors: dict, key_map: dict[str, str], converted: dict) -> list[tuple[str, str, float]]:
+    """Compare the converted kernels and a linear against the checkpoint's tensors and PyTorch."""
+    source_by_target = {target: source for source, target in key_map.items()}
     results = []
-    for name, kind, groups in [
-        ("encoder.subsampler.layers.2.weight", "conv2d", 256),
-        ("encoder.layers.0.conv.depthwise_conv.weight", "conv1d", 1280),
-        ("encoder.layers.0.conv.pointwise_conv1.weight", "conv1d", 1),
-        ("encoder.layers.0.feed_forward1.up_proj.weight", "linear", 1),
+    for name, kind, groups, stride, padding in [
+        ("encoder.subsampler.layers.2.weight", "conv2d", 256, (2, 2), (1, 1)),
+        ("encoder.layers.0.conv.depthwise_conv.weight", "conv1d", 1280, 1, 4),
+        ("encoder.layers.0.conv.pointwise_conv1.weight", "conv1d", 1, 1, 0),
+        ("encoder.layers.0.feed_forward1.up_proj.weight", "linear", 1, None, None),
     ]:
-        mlx_weight = mx.array(np.array(weights[name].astype(mx.float32)))
-        in_channels = mlx_weight.shape[-1]
-        channels = groups * in_channels
-        torch_weight = torch.from_numpy(np.array(mlx_weight))
-        if kind == "linear":
-            x_np = rng.standard_normal((4, 7, in_channels), dtype=np.float32)
-            expected = torch.nn.functional.linear(torch.from_numpy(x_np), torch_weight)
-            got = mx.matmul(mx.array(x_np), mx.transpose(mlx_weight, (1, 0)))
-        elif kind == "conv1d":
-            torch_weight = torch_weight.transpose(1, 2)  # (out, kernel, in) -> (out, in, kernel)
-            x_np = rng.standard_normal((2, 37, channels), dtype=np.float32)
-            expected = torch.nn.functional.conv1d(
-                torch.from_numpy(x_np).transpose(1, 2), torch_weight, padding=0, groups=groups
-            ).transpose(1, 2)
-            got = mx.conv1d(mx.array(x_np), mlx_weight, stride=1, padding=0, groups=groups)
-        else:
-            torch_weight = torch_weight.transpose(1, 3)  # (out, kh, kw, in) -> (out, in, kh, kw)
-            x_np = rng.standard_normal((2, 13, 17, channels), dtype=np.float32)
-            expected = torch.nn.functional.conv2d(
-                torch.from_numpy(x_np).transpose(1, 3), torch_weight, stride=2, padding=1, groups=groups
-            ).transpose(1, 3)
-            got = mx.conv2d(mx.array(x_np), mlx_weight, stride=2, padding=1, groups=groups)
-        difference = float(np.abs(np.array(expected.detach().numpy()) - np.array(got)).max())
+        source_name = source_by_target.get(name, name)
+        if source_name not in source_tensors or name not in converted:
+            raise SystemExit(f"self-check cannot find {name} in the checkpoint")
+        difference = check_converted(
+            source_tensors[source_name], converted[name], kind, stride=stride, padding=padding, groups=groups
+        )
         results.append((kind, name, difference))
         log(f"self-check {kind} {name}: max |torch - mlx| = {difference:.3e}")
         if difference > 2e-4:
             raise SystemExit(f"self-check failed for {name}")
     return results
+
+
+def prepare_output(source: Path, out: Path, force: bool) -> Path:
+    """Create `out`, refusing to delete the checkpoint directory it reads."""
+    if out.resolve() == source.resolve():
+        raise SystemExit(f"--out must differ from --source ({out})")
+    if out.exists():
+        if not force:
+            raise SystemExit(f"{out} already exists: pass --force to replace it")
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+    return out
 
 
 def main() -> None:
@@ -181,12 +240,7 @@ def main() -> None:
     weights_path = source / WEIGHT_FILE
     if not weights_path.is_file():
         raise SystemExit(f"no {WEIGHT_FILE} in {source}")
-    out = args.out.expanduser()
-    if out.exists():
-        if not args.force:
-            raise SystemExit(f"{out} already exists: pass --force to replace it")
-        shutil.rmtree(out)
-    out.mkdir(parents=True)
+    out = prepare_output(source, args.out.expanduser(), args.force)
 
     log(f"reading {weights_path} ({weights_path.stat().st_size / 1e9:.2f} GB)")
     source_tensors = mx.load(str(weights_path))
@@ -221,7 +275,7 @@ def main() -> None:
         raise SystemExit(f"names the renaming missed: {leftovers[:3]}")
 
     if args.self_check:
-        self_check(converted)
+        self_check(source_tensors, key_map, converted)
 
     log(f"writing {len(converted)} tensors")
     mx.save_safetensors(str(out / WEIGHT_FILE), converted, metadata={"format": "mlx-bf16"})

@@ -329,6 +329,7 @@ public func normalizeLanguageCode(_ language: String?) -> String? {
         "korean": "ko",
         "french": "fr",
         "german": "de",
+        "greek": "el",
         "spanish": "es",
         "portuguese": "pt",
         "russian": "ru",

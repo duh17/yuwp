@@ -67,9 +67,7 @@ public final class NemotronTranscriber: BatchASRTranscriber, @unchecked Sendable
         fputs("[Nemotron] Loading model from \(directory.path)...\n", stderr)
         let started = Date()
         let config = try NemotronTranscribeConfig.load(from: directory)
-        let tokenizer = try ASRTokenizerLoader.load(from: directory) {
-            NemotronTranscribeError.tokenizer($0)
-        }
+        let tokenizer = try ASRTokenizerLoader.load(from: directory)
         let weights = try NemotronWeights(
             directory: directory, groupSize: config.quantizationGroupSize, bits: config.quantizationBits
         )
@@ -81,7 +79,7 @@ public final class NemotronTranscriber: BatchASRTranscriber, @unchecked Sendable
             let head = directory.appendingPathComponent(ASRModelDescriptor.timestampHeadDirectory)
             timestampHead = try NemotronTimestampHead(
                 directory: head,
-                tokenizer: try ASRTokenizerLoader.load(from: head) { NemotronTranscribeError.tokenizer($0) }
+                tokenizer: try ASRTokenizerLoader.load(from: head)
             )
         }
         fputs("[Nemotron] Model loaded in \(String(format: "%.1f", Date().timeIntervalSince(started)))s"

@@ -11,6 +11,9 @@ import MLX
 
 struct CohereEncoder {
     let config: CohereTranscribeConfig.Encoder
+    /// The dtype the encoder's weights use; the front end's float32 features are
+    /// cast to it, so an f16 or f32 checkpoint runs in its own precision.
+    let weightDType: DType
     private let subsampler: CohereSubsampler
     private let blocks: [CohereEncoderBlock]
     private let outNorm: CohereRMSNorm
@@ -22,6 +25,13 @@ struct CohereEncoder {
             try CohereEncoderBlock(config: config, prefix: "encoder.layers.\($0)", weights: weights)
         }
         outNorm = try weights.rmsNorm("encoder.final_norm", eps: config.rmsNormEps)
+        weightDType = outNorm.weight.dtype
+    }
+
+    /// Every tensor the encoder holds after loading, transposed convolutions and
+    /// folded BatchNorm parameters included; `load` evaluates all of them.
+    var tensors: [MLXArray] {
+        subsampler.tensors + blocks.flatMap(\.tensors) + outNorm.tensors
     }
 
     /// Frames the subsampler yields for `frames` input log-mel frames.
@@ -112,6 +122,16 @@ struct CohereSubsampler {
         hidden = hidden.transposed(0, 1, 3, 2).reshaped(1, hidden.dim(1), -1)
         return out(hidden)
     }
+
+    var tensors: [MLXArray] {
+        let convolutions = steps.flatMap { step -> [MLXArray] in
+            switch step {
+            case .convolution(let convolution): return convolution.tensors
+            case .activation: return []
+            }
+        }
+        return convolutions + out.tensors
+    }
 }
 
 // MARK: - Blocks
@@ -158,6 +178,12 @@ struct CohereEncoderBlock {
         hidden = feedForward2(normFeedForward2(hidden))
         return residual + residualScale * hidden
     }
+
+    var tensors: [MLXArray] {
+        feedForward1.tensors + feedForward2.tensors + attention.tensors + convolution.tensors
+            + normFeedForward1.tensors + normSelfAttention.tensors + normConvolution.tensors
+            + normFeedForward2.tensors
+    }
 }
 
 /// SwiGLU feed-forward: `down(silu(gate(x)) * up(x))`, all three with a bias in
@@ -176,6 +202,8 @@ struct CohereFeedForward {
     func callAsFunction(_ x: MLXArray) -> MLXArray {
         down(cohereSilu(gate(x)) * up(x))
     }
+
+    var tensors: [MLXArray] { gate.tensors + up.tensors + down.tensors }
 }
 
 /// Bidirectional self-attention with per-head QK RMSNorm and rotary embeddings.
@@ -218,6 +246,10 @@ struct CohereEncoderAttention {
         let attended = probabilities.matmul(value).transposed(0, 2, 1, 3).reshaped(batch, length, heads * headDim)
         return oProj(attended)
     }
+
+    var tensors: [MLXArray] {
+        qProj.tensors + kProj.tensors + vProj.tensors + oProj.tensors + qNorm.tensors + kNorm.tensors
+    }
 }
 
 /// Depthwise-convolution module: pointwise conv + GLU, depthwise conv (kernel 9),
@@ -259,5 +291,9 @@ struct CohereConvolutionModule {
         hidden = batchNorm(hidden)
         hidden = cohereSilu(hidden)
         return pointwise2(hidden)
+    }
+
+    var tensors: [MLXArray] {
+        pointwise1.tensors + depthwise.tensors + batchNorm.tensors + pointwise2.tensors
     }
 }
