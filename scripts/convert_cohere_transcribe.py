@@ -134,7 +134,7 @@ def self_check(weights: dict) -> None:
         ("encoder.layers.0.feed_forward1.up_proj.weight", "linear", 1),
     ]:
         mlx_weight = mx.array(np.array(weights[name].astype(mx.float32)))
-        out_channels, *kernel, in_channels = mlx_weight.shape
+        in_channels = mlx_weight.shape[-1]
         channels = groups * in_channels
         torch_weight = torch.from_numpy(np.array(mlx_weight))
         if kind == "linear":
