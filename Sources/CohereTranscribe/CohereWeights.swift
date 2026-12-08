@@ -125,12 +125,19 @@ struct CohereLinear {
         return y
     }
 
-    /// `residual + self(x)`, the product and the residual sum in one kernel.
+    /// `residual + self(x)`. Without a bias (the decoder) the residual sum rides in
+    /// the product (addmm: one rounding instead of two). With one (the encoder),
+    /// the bias and residual sums are one kernel that rounds after each sum, as
+    /// the reference's two additions do.
     func callAsFunction(_ x: MLXArray, residual: MLXArray) -> MLXArray {
-        let y = addMM(residual, x, weight.T)
-        if let bias { return y + bias }
-        return y
+        guard let bias else { return addMM(residual, x, weight.T) }
+        return cohereBiasResidual([matmul(x, weight.T), bias, residual])[0]
     }
+}
+
+/// `(y + bias) + residual` in one kernel, each sum rounded to the inputs' dtype.
+let cohereBiasResidual = compile(shapeless: true) { (arrays: [MLXArray]) -> [MLXArray] in
+    [(arrays[0] + arrays[1]) + arrays[2]]
 }
 
 /// RMSNorm as transformers' `CohereAsrV2RMSNorm`, in MLX's fused kernel: variance
@@ -201,10 +208,6 @@ struct CohereBatchNorm {
         shift = bias.asType(.float32) - runningMean.asType(.float32) * scale
     }
 
-    /// Applied in float32, as torch's fused inference batchnorm does for bf16 input.
-    func callAsFunction(_ x: MLXArray) -> MLXArray {
-        (x.asType(.float32) * scale + shift).asType(x.dtype)
-    }
 }
 
 func cohereSilu(_ x: MLXArray) -> MLXArray {
