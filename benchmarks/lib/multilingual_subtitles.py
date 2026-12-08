@@ -22,6 +22,7 @@ import ctypes
 import hashlib
 import html
 import json
+import os
 import re
 import shutil
 import signal
@@ -57,6 +58,10 @@ COHERE = (
     Path.home() / ".cache" / "huggingface" / "hub" / "models--CohereLabs--cohere-transcribe-2.0"
     / "snapshots" / "48365bd792a8542f8a833ee468c261106a9dc80d"
 )
+COHERE_NANO = (
+    Path.home() / ".cache" / "huggingface" / "hub" / "models--CohereLabs--cohere-transcribe-2.0-nano"
+    / "snapshots" / "5c711e69110b7a9759876fe2e1ad4d831ab7bdc8"
+)
 ALIGNER = MODELS / "mlx-community--Qwen3-ForcedAligner-0.6B-8bit"
 
 # Live model for batch-only Nemotron servers: the smallest streaming model.
@@ -90,6 +95,16 @@ SYSTEMS: dict[str, dict[str, Any]] = {
     "cohere-2-aligner": {
         "label": "Cohere Transcribe 2 bf16 + aligner",
         "serve": ["--model", QWEN_06, "--batch-model", COHERE, "--aligner-model", ALIGNER],
+        "fields": {"timestamp_source": "aligner"},
+    },
+    "cohere-nano-native": {
+        "label": "Cohere Transcribe 2 Nano bf16 + native timestamps",
+        "serve": ["--model", QWEN_06, "--batch-model", COHERE_NANO, "--aligner-model", ALIGNER],
+        "fields": {"timestamp_source": "native"},
+    },
+    "cohere-nano-aligner": {
+        "label": "Cohere Transcribe 2 Nano bf16 + aligner",
+        "serve": ["--model", QWEN_06, "--batch-model", COHERE_NANO, "--aligner-model", ALIGNER],
         "fields": {"timestamp_source": "aligner"},
     },
 }
@@ -389,6 +404,7 @@ def run(args: argparse.Namespace) -> int:
                     fields["language"] = recording["language"]
                 eprint(f"[{name}] {recording['id']} ({recording['duration_sec'] / 60:.1f} min)")
                 before = Footprint.read(process.pid)[0]
+                load_before = os.getloadavg()[0]
                 with PeakSampler(process.pid) as sampler:
                     t0 = time.perf_counter()
                     raw = post_multipart(f"http://127.0.0.1:{port}/v1/audio/transcriptions", audio, fields)
@@ -401,6 +417,7 @@ def run(args: argparse.Namespace) -> int:
                     "recording": recording["id"], "system": name, "wall_seconds": wall,
                     "audio_seconds": payload.get("duration"), "load_seconds": load_seconds,
                     "footprint_before_bytes": before, "footprint_peak_bytes": sampler.peak,
+                    "load_1m_before": load_before, "load_1m_after": os.getloadavg()[0],
                     "error": payload.get("error"),
                 }
                 with (out / "timing.jsonl").open("a") as handle:

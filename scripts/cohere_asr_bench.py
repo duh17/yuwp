@@ -17,11 +17,11 @@ does:
 so each measurement includes process start, model load and audio decode, and the JSON the
 CLI prints carries the model's own `processingTime` (the model pass, load excluded).
 
-No forced aligner. `--format json` alone would load and run the 0.6B
-Qwen3-ForcedAligner on any model without native timestamps, which would inflate every
-clock and both memory figures. The harness always passes `--timestamp-source none`, fails
-a run whose JSON carries `segments`, and measures the aligner's footprint once per run set
-(`aligner_probe`) as evidence that the measured runs did not load it.
+No word timing. `--format json` alone would time words (the 0.6B Qwen3-ForcedAligner, or
+the model's own heads), which would inflate every clock and both memory figures. The
+harness always passes `--timestamp-source none`, fails a run whose JSON carries
+`segments`, and measures the aligner's footprint once per run set (`aligner_probe`, with
+`--timestamp-source aligner`) as evidence that the measured runs did not load it.
 
 Language prompts are per model, because the two tokenizers read them differently:
 `--language-prompt iso` passes the corpus's 2-letter code (Cohere's native `<|lang|>`
@@ -373,8 +373,7 @@ def transcribe(
         "--language",
         language,
     ]
-    if timestamps == "none":
-        command += ["--timestamp-source", "none"]
+    command += ["--timestamp-source", timestamps]
     started = time.perf_counter()
     try:
         completed = subprocess.run(
@@ -440,7 +439,7 @@ def aligner_probe(
     language: str,
     timeout: float,
 ) -> dict:
-    """Same clip twice: word timing on (the default, loads the aligner) and off.
+    """Same clip twice: forced-aligner word timing on (`--timestamp-source aligner`) and off.
 
     The footprint drop is the evidence that the measured runs below never load the
     aligner. When the aligner is not installed the timed run fails; the probe then says so
@@ -681,7 +680,7 @@ def main() -> int:
         choices=["none", "aligner"],
         default="none",
         help="none (default): --timestamp-source none, so no forced aligner loads. "
-        "aligner: the plain --format json default, which loads the 0.6B aligner; "
+        "aligner: --timestamp-source aligner, which loads the 0.6B aligner; "
         "for a contaminated control only.",
     )
     parser.add_argument("--bin", type=Path, default=DEFAULT_BIN, help=f"yuwp-asr binary (default: {DEFAULT_BIN})")
@@ -767,7 +766,7 @@ def main() -> int:
     command = (
         f"{args.bin} transcribe <clip.wav> --model {args.model} --format json "
         f"--language <{'iso code' if args.language_prompt == 'iso' else 'canonical English name'}>"
-        + (" --timestamp-source none" if args.timestamps == "none" else "")
+        + f" --timestamp-source {args.timestamps}"
     )
     run_set = {
         "label": args.label,
