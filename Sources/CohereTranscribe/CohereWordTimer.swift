@@ -11,6 +11,11 @@
 // first label's start to its last label's end. The word boundary head then
 // moves every start and end to the best 10 ms frame near it, or, when no
 // placement keeps the words in order, the words keep the CTC times.
+//
+// The processor drops words without labels (punctuation, or a character the
+// alignment tokenizer lacks); the output words carry their text into the next
+// timed word, at the same times. A chunk with too few frames for its labels
+// has no times at all; its text comes back as one word spanning the chunk.
 
 import Foundation
 import MLX
@@ -48,6 +53,13 @@ struct CohereWordTimer {
         let text: String
         let start: Double
         let end: Double
+
+        /// Shifted by a chunk's start and rounded to whole 10 ms, as the
+        /// processor's output (rounding only removes float noise).
+        func offset(by seconds: Double) -> Word {
+            Word(text: text, start: ((seconds + start) * 100).rounded() / 100,
+                 end: ((seconds + end) * 100).rounded() / 100)
+        }
     }
 
     /// The 10 ms words, and the word timestamp head's own (80 ms) times of the same words.
@@ -57,16 +69,10 @@ struct CohereWordTimer {
         /// Why the words kept the CTC times or could not be timed; nil when nothing went wrong.
         var error: String?
 
-        /// The times shifted by a chunk's start and rounded to whole 10 ms, as
-        /// the processor's output (rounding only removes float noise).
+        /// The times shifted by a chunk's start (`Word.offset`).
         func offset(by seconds: Double) -> Timing {
-            func shift(_ words: [Word]) -> [Word] {
-                words.map {
-                    Word(text: $0.text, start: ((seconds + $0.start) * 100).rounded() / 100,
-                         end: ((seconds + $0.end) * 100).rounded() / 100)
-                }
-            }
-            return Timing(words: shift(words), ctcWords: shift(ctcWords), error: error)
+            Timing(words: words.map { $0.offset(by: seconds) }, ctcWords: ctcWords.map { $0.offset(by: seconds) },
+                   error: error)
         }
     }
 
@@ -107,14 +113,8 @@ struct CohereWordTimer {
     // MARK: - Words and labels
 
     /// Each word of `text` with its CTC labels (none for punctuation only), as
-    /// `_map_to_ctc_labels`. `language` is the prompt language (nil: unhinted).
-    func targets(_ text: String, language: String?) -> [(word: String, labels: [Int])] {
-        let ids = tokenizer.encode(text: text, addSpecialTokens: false)
-        return labeled(words(ids, noSpace: Self.noSpace(text, language: language)))
-    }
-
-    /// `targets`, and where each word ends as `count` of the text up to it. A
-    /// piece decoded alone turns a character the tokenizer split into bytes into
+    /// `_map_to_ctc_labels`, and where each word ends as `count` of the text up
+    /// to it. `language` is the prompt language (nil: unhinted). A piece decoded alone turns a character the tokenizer split into bytes into
     /// one U+FFFD per byte (as `_split_words` does); the text up to a piece is
     /// decoded whole, so such a character counts once, at its last byte.
     func targets(
@@ -155,9 +155,45 @@ struct CohereWordTimer {
 
     // MARK: - One chunk
 
-    /// The words of `text` timed on one chunk.
-    func time(_ text: String, language: String?, window: Window) -> Timing {
-        time(targets(text, language: language), window: window)
+    /// The words of `text` timed on one chunk: `timing` as the processor times
+    /// them, and `words` with all of the text (`keepingText`). For Chinese and
+    /// Japanese the kept text is decoded whole, so a character the tokenizer
+    /// split into byte pieces comes back as itself, not as U+FFFDs.
+    func time(_ text: String, language: String?, window: Window) -> (timing: Timing, words: [Word]) {
+        let ids = tokenizer.encode(text: text, addSpecialTokens: false)
+        let noSpace = Self.noSpace(text, language: language)
+        let pieces = words(ids, noSpace: noSpace)
+        let targets = labeled(pieces)
+        let timing = time(targets, window: window)
+        let chunkSeconds = Double(window.validFrames) * Self.hopSeconds
+        let words = Self.keepingText(timing.words, of: targets, chunkSeconds: chunkSeconds) { range in
+            noSpace
+                ? tokenizer.decode(tokens: Array(ids[range]), skipSpecialTokens: false)
+                : pieces[range].joined(separator: " ")
+        }
+        return (timing, words)
+    }
+
+    /// `timed`, the times of the `targets` with labels in order, each with the
+    /// text of the targets from the one after the previous timed target through
+    /// its own (the last also takes the targets after it), as `text` gives it
+    /// for a range of targets. Every target's text lands in a word: when the
+    /// labels could not be timed (too few frames for them), one word spans the
+    /// chunk's `chunkSeconds` with all of it. Targets without any labels (only
+    /// punctuation) give no words.
+    static func keepingText(
+        _ timed: [Word], of targets: [(word: String, labels: [Int])], chunkSeconds: Double,
+        text: (Range<Int>) -> String
+    ) -> [Word] {
+        let indices = targets.indices.filter { !targets[$0].labels.isEmpty }
+        guard let last = indices.last else { return timed }
+        if timed.isEmpty { return [Word(text: text(targets.indices), start: 0, end: chunkSeconds)] }
+        var start = 0
+        return zip(indices, timed).map { index, word in
+            let end = index == last ? targets.count : index + 1
+            defer { start = end }
+            return Word(text: text(start ..< end), start: word.start, end: word.end)
+        }
     }
 
     /// `targets` timed on one chunk; the words with labels come back in order.

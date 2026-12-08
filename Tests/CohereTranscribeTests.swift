@@ -586,7 +586,7 @@ struct CohereTranscribeTests {
             let ctcTimes = try #require(clip["ctc"] as? [[NSNumber]])
             let audio = try loadAudioFile(try #require(Self.audio(audioName), "missing test audio \(audioName)"))
 
-            let (_, timings) = try transcriber.wordTimings(
+            let (_, timings, _) = try transcriber.wordTimings(
                 audio: audio, request: BatchASRRequest(language: language), transcript: text
             )
             let ours = timings.flatMap(\.words)
@@ -1309,5 +1309,45 @@ struct CohereWordTimingTests {
         let timing = CohereWordTimer.Timing(
             words: [.init(text: "a", start: 0.07, end: 0.30000000000000004)], ctcWords: [], error: nil)
         #expect(timing.offset(by: 35.01).words == [.init(text: "a", start: 35.08, end: 35.31)])
+    }
+
+    /// 「磁」 is three byte pieces the alignment tokenizer has no labels for, so
+    /// the processor drops it (「ほど気判定」). The output keeps it on the next
+    /// timed word, decoded with it, and the closing mark on the last; the
+    /// processor's times stay as they are.
+    @Test func wordsWithoutLabelsKeepTheirTextOnATimedNeighbour() {
+        let pieces: [[UInt8]] = [Array("ほど".utf8)] + Array("磁".utf8).map { [$0] }
+            + [Array("気".utf8), Array("判定".utf8), Array("。".utf8)]
+        let targets: [(word: String, labels: [Int])] = pieces.map {
+            let text = String(decoding: $0, as: UTF8.self)
+            return (text, text == "\u{FFFD}" || text == "。" ? [] : [1])
+        }
+        let timed: [CohereWordTimer.Word] = [
+            .init(text: "ほど", start: 0.10, end: 0.40), .init(text: "気", start: 0.62, end: 0.80),
+            .init(text: "判定", start: 0.80, end: 1.20),
+        ]
+        let words = CohereWordTimer.keepingText(timed, of: targets, chunkSeconds: 1.5) {
+            String(decoding: pieces[$0].flatMap { $0 }, as: UTF8.self)
+        }
+        #expect(words.map(\.text) == ["ほど", "磁気", "判定。"])
+        #expect(words.map(\.start) == timed.map(\.start) && words.map(\.end) == timed.map(\.end))
+
+        // Spaced text keeps its spaces: a leading dash goes with the next word.
+        let spaced = ["—", "ask", "not"]
+        let kept = CohereWordTimer.keepingText(
+            [.init(text: "ask", start: 1, end: 2), .init(text: "not", start: 2, end: 3)],
+            of: spaced.map { ($0, $0 == "—" ? [] : [1]) }, chunkSeconds: 3
+        ) { spaced[$0].joined(separator: " ") }
+        #expect(kept.map(\.text) == ["— ask", "not"])
+    }
+
+    /// A chunk with too few frames for its labels times nothing; its text stays,
+    /// as one word spanning the chunk.
+    @Test func anUntimedChunkKeepsItsTextAsOneWord() {
+        let spoken = ["one", "two,", "three"]
+        let words = CohereWordTimer.keepingText(
+            [], of: spoken.map { ($0, [1]) }, chunkSeconds: 0.24
+        ) { spoken[$0].joined(separator: " ") }
+        #expect(words == [.init(text: "one two, three", start: 0, end: 0.24)])
     }
 }

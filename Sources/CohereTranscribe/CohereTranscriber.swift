@@ -192,8 +192,8 @@ public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
         audio: [Float], request: BatchASRRequest, transcript supplied: String?
     ) throws -> TimedTranscription {
         let started = Date()
-        let (text, timings) = try wordTimings(audio: audio, request: request, transcript: supplied)
-        let items = timings.flatMap(\.words).map {
+        let (text, _, words) = try wordTimings(audio: audio, request: request, transcript: supplied)
+        let items = words.map {
             ForcedAlignItem(text: $0.text, startTime: $0.start, endTime: $0.end)
         }
         let result = TranscriptionResult(
@@ -204,8 +204,10 @@ public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
         return TimedTranscription(result: result, items: items)
     }
 
-    /// The transcript and each chunk's timing, in seconds from the start of
-    /// `audio` (internal: the parity test also reads the CTC-only times). A
+    /// The transcript, each chunk's timing as the processor's, and the words
+    /// with all of the transcript's text (`CohereWordTimer.time`), in seconds
+    /// from the start of `audio` (internal: the parity test reads the
+    /// processor's timing, CTC-only times too). A
     /// supplied transcript is aligned as given when the audio is one chunk;
     /// over longer audio it is split across the chunks in proportion to their
     /// length, as the subtitle pipeline splits supplied text. This is a
@@ -213,12 +215,12 @@ public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
     /// (documented in the README).
     func wordTimings(
         audio: [Float], request: BatchASRRequest, transcript supplied: String?
-    ) throws -> (text: String, timings: [CohereWordTimer.Timing]) {
+    ) throws -> (text: String, timings: [CohereWordTimer.Timing], words: [CohereWordTimer.Word]) {
         guard let timer else { throw BatchASRError.noNativeTimestamps(family: descriptor.family) }
         guard request.task == .transcribe else { throw BatchASRError.unsupportedTask(family: descriptor.family) }
         let language = Self.promptLanguage(request.language)
         let suppliedText = supplied?.trimmed()
-        guard audio.count >= CohereAudioFrontEnd.hopLength else { return (suppliedText ?? "", []) }
+        guard audio.count >= CohereAudioFrontEnd.hopLength else { return (suppliedText ?? "", [], []) }
 
         let ranges = CohereAudioFrontEnd.chunkRanges(audio)
         let suppliedParts = suppliedText.map { text in
@@ -227,6 +229,7 @@ public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
         }
         var texts: [String] = []
         var timings: [CohereWordTimer.Timing] = []
+        var words: [CohereWordTimer.Word] = []
         var offset = 0.0
         for (index, range) in ranges.enumerated() {
             let (features, validFrames) = frontEnd.features(Array(audio[range]))
@@ -237,13 +240,15 @@ public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
             ).tokens)
             texts.append(text)
             if let window = encoded.timing {
-                timings.append(timer.time(text, language: language, window: window).offset(by: offset))
+                let timed = timer.time(text, language: language, window: window)
+                timings.append(timed.timing.offset(by: offset))
+                words += timed.words.map { $0.offset(by: offset) }
             }
             // A chunk's words are shifted by the valid spectrogram frames before it.
             offset += Double(validFrames) * CohereWordTimer.hopSeconds
             MLX.Memory.clearCache()
         }
-        return (suppliedText ?? Self.join(texts, language: language), timings)
+        return (suppliedText ?? Self.join(texts, language: language), timings, words)
     }
 
     /// The prompt language: one of the checkpoint's 14 codes, or nil to let the
