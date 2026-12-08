@@ -180,6 +180,64 @@ struct ModelChoiceTests {
         #expect(server.loads.names == ["nemotron"])
     }
 
+    /// Cohere has no timestamp head, so a request naming it is timed by the forced aligner on
+    /// Cohere's transcript, even when the configured batch role has a timestamp head of its own.
+    @Test(.enabled(
+        if: !(ProcessInfo.processInfo.environment["ALIGNER_TEST"] ?? "").isEmpty, "Set ALIGNER_TEST=<model-dir> to run"
+    ))
+    func aRequestedModelWithoutTimestampsIsTimedByTheAligner() throws {
+        let alignerDirectory = try #require(ProcessInfo.processInfo.environment["ALIGNER_TEST"])
+        let aligner = try ForcedAligner.load(from: URL(fileURLWithPath: alignerDirectory))
+        let audio = try loadAudioFile(
+            URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("fixtures/jfk.wav")
+        )
+        let transcript = "And so, my fellow Americans, ask not what your country can do for you, "
+            + "ask what you can do for your country."
+        func server(_ loads: LoadLog = LoadLog(transcripts: ["cohere-transcribe-2": transcript])) -> TestServer {
+            TestServer(
+                discovered: [installed("CohereLabs--cohere-transcribe-2.0", family: .cohereTranscribe2)],
+                aligner: aligner, audio: audio,
+                batch: descriptor("nemotron", family: .nemotronTranscribe, timestampHead: true), loads: loads
+            )
+        }
+        let timed = server()
+
+        let json = timed.batch(["model": "cohere-transcribe-2"])
+        #expect(json.status == 200)
+        #expect(header(json, "X-Yuwp-Model") == "cohere-transcribe-2")
+        #expect(try body(json)["model"] as? String == "cohere-transcribe-2")
+        let segments = try #require(try body(json)["segments"] as? [[String: Any]])
+        let times = segments.compactMap { segment -> (start: Double, end: Double)? in
+            guard let start = segment["start"] as? Double, let end = segment["end"] as? Double else { return nil }
+            return (start, end)
+        }
+        #expect(!segments.isEmpty && times.count == segments.count)
+        #expect(times.allSatisfy { $0.start <= $0.end })
+        #expect(zip(times, times.dropFirst()).allSatisfy { $0.start <= $1.start })
+        let joined = segments.compactMap { $0["text"] as? String }.joined(separator: " ")
+        #expect(letters(joined) == letters(transcript))
+
+        let srt = timed.batch(["model": "cohere-transcribe-2", "response_format": "srt"])
+        #expect(srt.status == 200)
+        #expect(header(srt, "X-Yuwp-Model") == "cohere-transcribe-2")
+        let cues = String(decoding: srt.body, as: UTF8.self)
+        #expect(cues.contains(" --> "))
+        #expect(cues.contains("my fellow Americans"))
+
+        let cohere = try #require(timed.loads.models.first)
+        #expect(timed.loads.names == ["cohere-transcribe-2"])
+        #expect(!cohere.requests.isEmpty && cohere.requests.allSatisfy { $0.language == nil })
+        #expect(timed.batchModel.requests.isEmpty)
+
+        // A supplied transcript is aligned as it is: no model transcribes, none loads.
+        let supplied = server(LoadLog())
+        let response = supplied.batch(["model": "cohere-transcribe-2", "response_format": "srt", "text": transcript])
+        #expect(response.status == 200)
+        #expect(String(decoding: response.body, as: UTF8.self).contains("my fellow Americans"))
+        #expect(supplied.loads.names.isEmpty)
+        #expect(supplied.batchModel.requests.isEmpty)
+    }
+
     /// Subtitles need word timing. A requested model without a timestamp head on a
     /// server without the aligner is refused before the upload is read or a model
     /// loads, even when the configured batch role has its own timestamps.
@@ -502,6 +560,10 @@ private final class Counter: @unchecked Sendable {
 }
 
 private func gigabytes(_ value: Double) -> Int64 { Int64(value * 1e9) }
+
+private func letters(_ text: String) -> String {
+    String(text.lowercased().filter(\.isLetter))
+}
 
 private func descriptor(
     _ name: String, family: ASRModelFamily = .qwen3ASR, gigabytes value: Double = 1,
