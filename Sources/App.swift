@@ -4,6 +4,7 @@ import AVFoundation
 import Carbon.HIToolbox
 import Sparkle
 import UniformTypeIdentifiers
+import YuwpModelCatalog
 import YuwpVocabulary
 
 // Yuwp — system-wide voice dictation for macOS
@@ -66,6 +67,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         p.serverMode = Config.shared.serverMode
         p.asrTransport = Config.shared.asrTransport
         p.transcriptionModel = Config.shared.transcriptionModel
+        p.keepLoadedModels = Config.shared.keepLoadedModels
         p.batchCommitEnabled = Config.shared.batchCommitEnabled
         p.diagnosticLoggingEnabled = Config.shared.diagnosticLoggingEnabled
         return p
@@ -300,6 +302,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             shared.asrTransport = shared.asrTransport
         }
         asrProvider.transcriptionModel = shared.transcriptionModel
+        asrProvider.keepLoadedModels = shared.keepLoadedModels
         asrProvider.batchCommitEnabled = shared.batchCommitEnabled
         asrProvider.asrTransport = shared.asrTransport
         asrProvider.serverMode = shared.serverMode
@@ -741,8 +744,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             store.onDownloadModel = { [weak self] repoId in
                 guard let self else { return }
-                let activateForTranscription = repoId != NativeASRProvider.defaultAlignerModel
-                Task { await self.downloadModel(repoId: repoId, activateForTranscription: activateForTranscription) }
+                Task {
+                    await self.downloadModel(
+                        repoId: repoId, activateForTranscription: Self.downloadBecomesDictationModel(repoId)
+                    )
+                }
+            }
+            store.onKeepLoadedModelsChange = { [weak self] models in
+                self?.applyKeepLoadedModels(models)
             }
             store.onMicPanelAnimationChange = { [weak self] config in
                 self?.applyMicPanelAnimation(config)
@@ -1077,7 +1086,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func refreshInstalledModels() {
         let installedRepoIds = Set(
-            DownloadableASRModel.supported.map(\.repoId).filter { ModelLocator.resolve($0) != nil }
+            ASRModelCatalog.entries.map(\.repoId).filter { ModelLocator.resolve($0) != nil }
         )
         let transcriptionModel = Config.shared.transcriptionModel
         settingsInstalledModels = SettingsInstalledModels(
@@ -1091,7 +1100,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func makeSettingsSnapshot() -> SettingsSnapshot {
         let alignerRepoId = NativeASRProvider.defaultAlignerModel
         let activeDownload = appState.activeModelDownload
-        let transcriptionDownloadStatus = activeDownload?.repoId == alignerRepoId ? nil : activeDownload?.status
+        // A batch-only model downloads from the Models list and reports there.
+        let modelListDownload = activeDownload.flatMap {
+            Self.downloadBecomesDictationModel($0.repoId) || $0.repoId == alignerRepoId ? nil : $0
+        }
+        let transcriptionDownloadStatus = activeDownload?.repoId == alignerRepoId || modelListDownload != nil
+            ? nil : activeDownload?.status
         let alignerDownloadStatus = activeDownload?.repoId == alignerRepoId ? activeDownload?.status : nil
 
         return SettingsSnapshot(
@@ -1112,6 +1126,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             installedModelRepoIds: settingsInstalledModels.repoIds,
             recommendedModelRepoId: DownloadableASRModel.recommendedRepoId(physicalMemory: ProcessInfo.processInfo.physicalMemory),
             transcriptionModelInstalled: settingsInstalledModels.transcriptionModelInstalled,
+            keepLoadedModels: Config.shared.keepLoadedModels,
+            modelListDownload: modelListDownload,
             batchCommitEnabled: Config.shared.batchCommitEnabled,
             transcriptionDownloadStatus: transcriptionDownloadStatus,
             alignerDownloadStatus: alignerDownloadStatus,
@@ -1305,6 +1321,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         restartProviderForSettingsChange()
     }
 
+    /// Keeps these models in memory beside the dictation model and restarts the server to load them.
+    private func applyKeepLoadedModels(_ models: [String]) {
+        guard models != Config.shared.keepLoadedModels else {
+            syncSettingsWindow()
+            return
+        }
+        Config.shared.keepLoadedModels = models
+        asrProvider.keepLoadedModels = models
+        syncSettingsWindow()
+        restartProviderForSettingsChange()
+        yuwpLog("Models kept in memory: \(models.isEmpty ? "none" : models.joined(separator: ", "))")
+    }
+
+    /// A downloaded model becomes the dictation model unless it is the aligner or a
+    /// batch-only model (Cohere Transcribe 2), which the Models list downloads.
+    nonisolated static func downloadBecomesDictationModel(_ repoId: String) -> Bool {
+        repoId != NativeASRProvider.defaultAlignerModel && DownloadableASRModel.entry(forRepoId: repoId)?.canLive != false
+    }
+
     private func showAlert(title: String, message: String) {
         let alert = NSAlert()
         alert.messageText = title
@@ -1316,6 +1351,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func downloadStatusLabel(for repoId: String) -> String {
         if repoId == NativeASRProvider.defaultAlignerModel {
             return "Word-level alignment model"
+        }
+        if let entry = DownloadableASRModel.entry(forRepoId: repoId), !entry.canLive {
+            return entry.label
         }
         return ModelLocator.shortRepoName(repoId)
     }
@@ -1338,10 +1376,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             send(.modelDownloadStatusChanged(repoId: repoId, status: nil))
             if activateForTranscription {
                 applyModelConfig(transcriptionModel: repoId)
-            } else {
+            } else if repoId == NativeASRProvider.defaultAlignerModel {
                 refreshInstalledModels()
                 syncAppStateFromConfig()
                 restartProviderForSettingsChange()
+            } else {
+                // The server finds a new model on its next request; nothing to restart.
+                refreshInstalledModels()
+                syncSettingsWindow()
             }
             yuwpLog("Downloaded model: \(repoId)")
         } catch {

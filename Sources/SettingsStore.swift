@@ -1,6 +1,7 @@
 import ASRIPC
 import Combine
 import Foundation
+import YuwpModelCatalog
 
 struct SettingsSnapshot: Sendable, Equatable {
     var dictationBinding: KeyBinding
@@ -24,6 +25,10 @@ struct SettingsSnapshot: Sendable, Equatable {
     /// `DownloadableASRModel.recommendedRepoId` for this Mac's memory.
     var recommendedModelRepoId: String?
     var transcriptionModelInstalled: Bool = false
+    /// Repo ids the server keeps in memory beside the dictation model.
+    var keepLoadedModels: [String] = []
+    /// A batch-only model downloading from the Models list.
+    var modelListDownload: ModelDownloadActivity?
     var batchCommitEnabled: Bool
     var transcriptionDownloadStatus: String?
     var alignerDownloadStatus: String?
@@ -59,6 +64,22 @@ struct TranscriptionModelChoice: Equatable, Identifiable {
     let spec: String
     let title: String
     var id: String { spec }
+}
+
+/// One row of the Transcription pane's Models list.
+struct ModelListRow: Equatable, Identifiable {
+    enum State: Equatable {
+        /// The dictation model, always in memory.
+        case dictation
+        case installed(keptLoaded: Bool)
+        case downloadable
+        case downloading(status: String)
+    }
+
+    let repoId: String
+    let title: String
+    let state: State
+    var id: String { repoId }
 }
 
 /// One entry in the Language pop-up: a language mode, or a fixed language.
@@ -121,6 +142,7 @@ final class SettingsStore: ObservableObject {
     var onRevealRecordingsDirectory: (() -> Void)?
     var onChooseModelDirectory: (() -> Void)?
     var onBatchCommitChange: ((Bool) -> Void)?
+    var onKeepLoadedModelsChange: (([String]) -> Void)?
     var onApplyModelSpec: ((String) -> Void)?
     var onDownloadModel: ((String) -> Void)?
     var onMicPanelAnimationChange: ((MicPanelAnimationConfig) -> Void)?
@@ -308,6 +330,40 @@ final class SettingsStore: ObservableObject {
             downloadModel(repoId: spec)
         }
         return false
+    }
+
+    /// The dictation model, then the other models on this Mac, then the batch-only models
+    /// Settings can download (Cohere Transcribe 2 and Nano).
+    var modelListRows: [ModelListRow] {
+        let dictation = snapshot.transcriptionModel
+        // A local folder of a catalog model is that model, not a second row.
+        let dictationEntry = ASRModelCatalog.entries.first { $0.repoId == dictation }
+            ?? ASRModelCatalog.entry(forDirectoryPath: dictation)
+        let dictationTitle = dictationEntry?.label ?? ModelLocator.displayName(for: dictation)
+        var rows = [ModelListRow(repoId: dictation, title: dictationTitle, state: .dictation)]
+        var downloadable: [ModelListRow] = []
+        for entry in ASRModelCatalog.entries where entry.repoId != dictationEntry?.repoId {
+            if snapshot.installedModelRepoIds.contains(entry.repoId) {
+                rows.append(ModelListRow(
+                    repoId: entry.repoId, title: entry.label,
+                    state: .installed(keptLoaded: snapshot.keepLoadedModels.contains(entry.repoId))
+                ))
+            } else if !entry.canLive, entry.download != nil {
+                let status = snapshot.modelListDownload.flatMap { $0.repoId == entry.repoId ? $0.status : nil }
+                downloadable.append(ModelListRow(
+                    repoId: entry.repoId, title: entry.label,
+                    state: status.map { .downloading(status: $0) } ?? .downloadable
+                ))
+            }
+        }
+        return rows + downloadable
+    }
+
+    func setKeepLoaded(_ keep: Bool, repoId: String) {
+        var models = snapshot.keepLoadedModels.filter { $0 != repoId }
+        if keep { models.append(repoId) }
+        snapshot.keepLoadedModels = models
+        onKeepLoadedModelsChange?(models)
     }
 
     var languageChoice: DictationLanguageChoice {

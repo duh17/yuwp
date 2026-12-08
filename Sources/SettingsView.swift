@@ -239,6 +239,16 @@ struct TranscriptionSettingsPane: View {
             }
 
             Section {
+                ForEach(store.modelListRows) { row in
+                    modelRow(row)
+                }
+            } header: {
+                Text("Models")
+            } footer: {
+                footnote("Apps that name a model kept in memory get it without waiting for it to load. Other models load when an app asks for them.")
+            }
+
+            Section {
                 Picker(selection: Binding(
                     get: { store.languageChoice },
                     set: { store.setLanguageChoice($0) }
@@ -289,6 +299,39 @@ struct TranscriptionSettingsPane: View {
         }
         .sheet(isPresented: $isChoosingOtherModel) {
             OtherModelSheet(store: store, isPresented: $isChoosingOtherModel)
+        }
+    }
+
+    @ViewBuilder
+    private func modelRow(_ row: ModelListRow) -> some View {
+        switch row.state {
+        case .dictation:
+            LabeledContent {
+                Text("Always in memory").foregroundStyle(.secondary)
+            } label: {
+                titled(row.title, "Dictation model")
+            }
+        case .installed(let keptLoaded):
+            LabeledContent(row.title) {
+                Toggle("Keep in memory", isOn: Binding(
+                    get: { keptLoaded },
+                    set: { store.setKeepLoaded($0, repoId: row.repoId) }
+                ))
+                .toggleStyle(.checkbox)
+            }
+        case .downloadable:
+            LabeledContent {
+                Button("Download") { store.downloadModel(repoId: row.repoId) }
+                    .disabled(store.snapshot.isModelDownloadInProgress)
+            } label: {
+                titled(row.title, "For files and apps that ask for it; dictation keeps its model.")
+            }
+        case .downloading(let status):
+            LabeledContent {
+                ProgressView().controlSize(.small)
+            } label: {
+                titled(row.title, status)
+            }
         }
     }
 }

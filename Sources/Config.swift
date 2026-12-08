@@ -754,6 +754,13 @@ final class Config {
         set { defaults.set(newValue, forKey: "batchCommitEnabled") }
     }
 
+    /// Models the server keeps in memory beside the dictation model (repo ids or paths),
+    /// so requests naming them skip the load. Empty by default.
+    var keepLoadedModels: [String] {
+        get { defaults.stringArray(forKey: "keepLoadedModels") ?? [] }
+        set { defaults.set(newValue, forKey: "keepLoadedModels") }
+    }
+
     // MARK: - Privacy
 
     /// Diagnostic stderr logging for troubleshooting. Default is off.

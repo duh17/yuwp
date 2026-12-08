@@ -2,6 +2,7 @@ import ASRIPC
 import Foundation
 import Testing
 @testable import Yuwp
+import YuwpModelCatalog
 
 @Suite("SettingsStore")
 struct SettingsStoreTests {
@@ -165,6 +166,41 @@ struct SettingsStoreTests {
         #expect(installed == ["mlx-community/Qwen3-ASR-0.6B-4bit", "mlx-community/Confucius4-R2T2-8bit"])
         #expect(Set(installed + downloadable) == Set(DownloadableASRModel.supported.filter(\.canLive).map(\.repoId)))
         #expect(Set(installed).isDisjoint(with: downloadable))
+    }
+
+    /// The dictation model leads the Models list and is always in memory; other
+    /// installed models can be kept in memory; Cohere models not yet on this Mac
+    /// offer a download.
+    @Test @MainActor func modelsListKeepsInstalledModelsInMemoryAndOffersCohereDownloads() {
+        var snapshot = makeSnapshot(transcriptionModel: "mlx-community/Confucius4-R2T2-8bit")
+        snapshot.installedModelRepoIds = ["mlx-community/Confucius4-R2T2-8bit", "CohereLabs/cohere-transcribe-2.0"]
+        snapshot.modelListDownload = ModelDownloadActivity(repoId: "CohereLabs/cohere-transcribe-2.0-nano", status: "40%")
+        let store = SettingsStore(snapshot: snapshot)
+        var changes: [[String]] = []
+        store.onKeepLoadedModelsChange = { changes.append($0) }
+
+        #expect(store.modelListRows.map(\.state) == [
+            .dictation, .installed(keptLoaded: false), .downloading(status: "40%"),
+        ])
+        #expect(store.modelListRows.map(\.repoId) == [
+            "mlx-community/Confucius4-R2T2-8bit", "CohereLabs/cohere-transcribe-2.0", "CohereLabs/cohere-transcribe-2.0-nano",
+        ])
+
+        store.setKeepLoaded(true, repoId: "CohereLabs/cohere-transcribe-2.0")
+        #expect(store.modelListRows[1].state == .installed(keptLoaded: true))
+        store.setKeepLoaded(false, repoId: "CohereLabs/cohere-transcribe-2.0")
+        #expect(changes == [["CohereLabs/cohere-transcribe-2.0"], []])
+    }
+
+    /// A dictation model chosen as a local folder of a catalog model is listed once.
+    @Test @MainActor func aDictationFolderOfACatalogModelIsListedOnce() {
+        let folder = "/Users/me/Library/Application Support/Yuwp/models/mlx-community--Confucius4-R2T2-8bit"
+        var snapshot = makeSnapshot(transcriptionModel: folder)
+        snapshot.installedModelRepoIds = ["mlx-community/Confucius4-R2T2-8bit", "CohereLabs/cohere-transcribe-2.0"]
+        let rows = SettingsStore(snapshot: snapshot).modelListRows.filter { $0.state != .downloadable }
+
+        #expect(rows.map(\.repoId) == [folder, "CohereLabs/cohere-transcribe-2.0"])
+        #expect(rows.first?.title == ASRModelCatalog.entry(named: "r2t2-8bit")?.label)
     }
 
     /// Cohere Transcribe 2 and Nano cannot dictate: installed or not, the

@@ -124,6 +124,28 @@ struct NativeASRProviderServerLaunchTests {
         #expect(arguments.suffix(2) == ["--aligner-model", "/models/aligner"])
     }
 
+    /// Only ticked models that are on this Mac are kept loaded, and the dictation
+    /// model (always loaded) and duplicates are not passed again.
+    @Test func keepLoadedIsPassedOnlyForInstalledModels() {
+        let installed = ["CohereLabs/cohere-transcribe-2.0": "/models/cohere", "/models/live": "/models/live"]
+        let arguments = NativeASRProvider.keepLoadedArguments(
+            ["CohereLabs/cohere-transcribe-2.0-nano", "CohereLabs/cohere-transcribe-2.0", "/models/live",
+             "CohereLabs/cohere-transcribe-2.0"],
+            transcriptionModelPath: "/models/live",
+            resolve: { installed[$0] }
+        )
+        #expect(arguments == ["--keep-loaded", "/models/cohere"])
+    }
+
+    /// A Cohere download installs a batch model; it never replaces the dictation model.
+    @Test func onlyDictationCapableDownloadsBecomeTheDictationModel() {
+        #expect(AppDelegate.downloadBecomesDictationModel("mlx-community/Confucius4-R2T2-8bit"))
+        #expect(AppDelegate.downloadBecomesDictationModel("someone/custom-qwen3-asr"))
+        #expect(!AppDelegate.downloadBecomesDictationModel("CohereLabs/cohere-transcribe-2.0"))
+        #expect(!AppDelegate.downloadBecomesDictationModel("CohereLabs/cohere-transcribe-2.0-nano"))
+        #expect(!AppDelegate.downloadBecomesDictationModel(NativeASRProvider.defaultAlignerModel))
+    }
+
     @Test func missingAlignerLeavesServerArgumentsUnchanged() {
         let original = ["serve", "--transport", "http"]
         #expect(NativeASRProvider.argumentsByAddingAligner(

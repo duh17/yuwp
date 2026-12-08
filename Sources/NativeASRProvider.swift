@@ -253,6 +253,8 @@ enum ASRServerState: Sendable, Equatable {
 
 private struct ASRServerConfiguration: Sendable, Equatable {
     var transcriptionModel: String = "mlx-community/Qwen3-ASR-0.6B-4bit"
+    /// Models kept in memory beside the dictation model (`--keep-loaded`).
+    var keepLoadedModels: [String] = []
     var batchCommitEnabled: Bool = true
     var diagnosticLoggingEnabled: Bool = false
     var saveRecordings: Bool = false
@@ -354,6 +356,9 @@ private actor NativeASRServerLifecycle {
         } else {
             arguments += ["--disable-batch-retranscribe"]
         }
+        arguments += NativeASRProvider.keepLoadedArguments(
+            configuration.keepLoadedModels, transcriptionModelPath: transcriptionModelPath
+        )
         if transport == .http {
             arguments = NativeASRProvider.argumentsByAddingAligner(
                 to: arguments,
@@ -594,6 +599,12 @@ final class NativeASRProvider: SttProvider {
         set { configuration.transcriptionModel = newValue }
     }
 
+    /// Models the server keeps in memory beside the dictation model.
+    var keepLoadedModels: [String] {
+        get { configuration.keepLoadedModels }
+        set { configuration.keepLoadedModels = newValue }
+    }
+
     /// Whether pause/final batch commit is enabled.
     var batchCommitEnabled: Bool {
         get { configuration.batchCommitEnabled }
@@ -731,6 +742,21 @@ final class NativeASRProvider: SttProvider {
     /// Resolve a model spec (Hugging Face repo id or local directory) to a local directory path.
     nonisolated static func resolveModelPath(_ spec: String) -> String? {
         ModelLocator.resolve(spec)?.path
+    }
+
+    /// `--keep-loaded <path>` for each kept model that is on this Mac. The dictation model is
+    /// always loaded, and a model that is not installed is left out so the server starts.
+    nonisolated static func keepLoadedArguments(
+        _ specs: [String],
+        transcriptionModelPath: String,
+        resolve: (String) -> String? = resolveModelPath
+    ) -> [String] {
+        var paths: [String] = []
+        for spec in specs {
+            guard let path = resolve(spec), path != transcriptionModelPath, !paths.contains(path) else { continue }
+            paths.append(path)
+        }
+        return paths.flatMap { ["--keep-loaded", $0] }
     }
 
     nonisolated static func argumentsByAddingAligner(
