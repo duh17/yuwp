@@ -277,6 +277,13 @@ func subtitleTimingPlan(
     return .aligner
 }
 
+/// Silero pre-splits the batch audio for models that do not segment long audio
+/// themselves; the forced aligner keeps its VAD clips (capped at 30 s) for every
+/// model, so aligner-timed subtitles load it too.
+func needsBatchVAD(segmentsLongAudio: Bool, timing: SubtitleTimingPlan) -> Bool {
+    !segmentsLongAudio || timing == .aligner
+}
+
 private func run(config: CLIConfig) throws {
     let audioURL = try validatePathExists(config.audioPath, label: "Audio file")
     guard let modelURL = YuwpModelSupport.resolveConfiguredModelURL(explicitSpec: config.modelSpec) else {
@@ -288,11 +295,12 @@ private func run(config: CLIConfig) throws {
     if config.timestampSource == .native, !hasNativeTimestamps { throw CLIError.noNativeTimestamps }
     // The aligner loads only when it will time the words; `none` never loads it.
     let timestamps: SubtitleTimestampSource?
-    switch subtitleTimingPlan(
+    let timingPlan = subtitleTimingPlan(
         format: config.format,
         requested: config.timestampSource,
         hasNativeTimestamps: hasNativeTimestamps
-    ) {
+    )
+    switch timingPlan {
     case .none:
         timestamps = nil
     case .native:
@@ -300,8 +308,9 @@ private func run(config: CLIConfig) throws {
     case .aligner:
         timestamps = try loadDefaultAligner().map { .aligner($0) }
     }
-    // Batch VAD only pre-splits audio for models that do not segment it themselves.
-    let vad = transcriber.descriptor.capabilities.segmentsLongAudio ? nil : loadDefaultVAD()
+    let vad = needsBatchVAD(
+        segmentsLongAudio: transcriber.descriptor.capabilities.segmentsLongAudio, timing: timingPlan
+    ) ? loadDefaultVAD() : nil
     let service = LockedBatchTranscriptionService(transcriber: transcriber)
 
     let audio = try loadAudioFile(audioURL)

@@ -751,6 +751,15 @@ struct ASRServerSupportTests {
         )
     }
 
+    /// A model that segments long audio itself (Cohere) skips Silero, except when the
+    /// forced aligner times the words: energy-only cuts cost aligner accuracy.
+    @Test func batchVADLoadsForTheAlignerEvenWhenTheModelSegmentsItself() {
+        #expect(needsBatchVAD(segmentsLongAudio: true, timing: .aligner))
+        #expect(!needsBatchVAD(segmentsLongAudio: true, timing: .native))
+        #expect(!needsBatchVAD(segmentsLongAudio: true, timing: .none))
+        #expect(needsBatchVAD(segmentsLongAudio: false, timing: .none))
+    }
+
     /// The stop-time final pass must run on the batch role, not on whatever live
     /// model happens to be loaded: a server started with a distinct `--batch-model`
     /// used to stop-pass on the live model instead.
