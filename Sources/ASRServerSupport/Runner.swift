@@ -1,7 +1,37 @@
 import ASRIPC
 import Foundation
 import NativeASR
+import YuwpModelCatalog
 import YuwpVocabulary
+
+/// The `--keep-loaded` models (a path, a catalog id or a repo id) beyond the
+/// roles, resolved but not loaded: the server loads them once it is up. One that
+/// cannot be found or read is logged and skipped, so dictation never waits on it.
+func resolveKeptModels(
+    _ specs: [String],
+    roles: [ASRModelDescriptor],
+    resolve: (String) -> URL? = { spec in
+        YuwpModelSupport.resolveModelSpec(ASRModelCatalog.entry(named: spec)?.repoId ?? spec)
+    },
+    describe: (URL) throws -> ASRModelDescriptor = { try ASRModelDescriptor.resolve(at: $0) },
+    log: (String) -> Void
+) -> [InstalledASRModel] {
+    var keys = Set(roles.map { InstalledASRModel.key(for: $0.directory) })
+    var kept: [InstalledASRModel] = []
+    for spec in specs {
+        guard let url = resolve(spec) else {
+            log("Keep-loaded model not found: \(spec); skipping it")
+            continue
+        }
+        guard keys.insert(InstalledASRModel.key(for: url)).inserted else { continue }
+        do {
+            kept.append(InstalledASRModel(descriptor: try describe(url)))
+        } catch {
+            log("Keep-loaded model \(spec) cannot be read: \(error.localizedDescription); skipping it")
+        }
+    }
+    return kept
+}
 
 public func runASRServer(arguments: [String]) -> Int32 {
     do {
@@ -21,13 +51,23 @@ public func runASRServer(arguments: [String]) -> Int32 {
                 fputs("Batch model not found: \(batchModelPath)\n", stderr)
                 return 1
             }
-            batchTranscriber = batchURL == modelURL.standardizedFileURL
+            batchTranscriber = InstalledASRModel.key(for: batchURL) == InstalledASRModel.key(for: modelURL)
                 ? transcriber
                 : try loadBatchTranscriber(at: batchURL)
         } else {
             batchTranscriber = nil
         }
         let roles = ASRModelRoles(live: transcriber.descriptor, batch: batchTranscriber?.descriptor)
+        let models = ASRModelPool(
+            budgetBytes: config.modelMemoryBudgetBytes ?? ASRModelPool.defaultBudgetBytes(),
+            keptLoaded: [transcriber] + (batchTranscriber.map { [$0] } ?? []),
+            keepLoaded: resolveKeptModels(
+                config.keepLoaded, roles: [roles.live, roles.batch], log: { log($0) }
+            ),
+            discover: { ASRModelPool.installedCatalogModels() },
+            log: { log($0) }
+        )
+        log(String(format: "Model memory budget: %.1f GB", Double(models.budgetBytes) / 1e9))
 
         let aligner: ForcedAligner?
         if let alignerSpec = config.alignerModelPath {
@@ -107,6 +147,7 @@ public func runASRServer(arguments: [String]) -> Int32 {
         let manager = StreamingSessionManager(
             transcriber: transcriber,
             batchTranscriber: batchTranscriber,
+            models: models,
             batchRetranscribeEnabled: config.batchRetranscribeEnabled,
             vad: vad,
             batchVAD: batchVAD,
@@ -114,6 +155,9 @@ public func runASRServer(arguments: [String]) -> Int32 {
             recordingConfiguration: recordingConfiguration,
             defaultHints: roles.live.capabilities.contextHints ? VocabularyHintSource(log: { log($0) }) : nil
         )
+        // Kept models load behind the server: it answers `info` (the app's ready
+        // check) at once and dictates between loads.
+        DispatchQueue.global(qos: .utility).async { manager.loadKeptModels() }
         switch config.transport {
         case .http:
             startServer(

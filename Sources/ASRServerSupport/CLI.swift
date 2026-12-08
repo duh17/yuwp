@@ -2,7 +2,7 @@ import ASRIPC
 import Foundation
 import NativeASR
 
-public let asrServerUsage = "Usage: yuwp-asr serve [--model <path-or-repo-id>] [--batch-model <dir>] [--aligner-model <dir>] [--batch-chunking <automatic|vad|energy>] [--transport <http|stdio> (default: stdio)] [--disable-vad] [--disable-batch-retranscribe] [--port \(ASRIPCDefaults.defaultHTTPPort)] [--host 127.0.0.1] [--parent-pid <pid>] [--warmup]"
+public let asrServerUsage = "Usage: yuwp-asr serve [--model <path-or-repo-id>] [--batch-model <dir>] [--keep-loaded <path-or-id>]... [--model-memory-budget <GB>] [--aligner-model <dir>] [--batch-chunking <automatic|vad|energy>] [--transport <http|stdio> (default: stdio)] [--disable-vad] [--disable-batch-retranscribe] [--port \(ASRIPCDefaults.defaultHTTPPort)] [--host 127.0.0.1] [--parent-pid <pid>] [--warmup]"
 
 public struct ASRServerCLIConfiguration: Equatable {
     public let modelSpec: String?
@@ -11,6 +11,10 @@ public struct ASRServerCLIConfiguration: Equatable {
     public let parentPID: Int32?
     public let warmup: Bool
     public let batchModelPath: String?
+    /// Models loaded at startup beside the roles and never evicted.
+    public let keepLoaded: [String]
+    /// Weight budget for models loaded on demand; nil is 60% of RAM.
+    public let modelMemoryBudgetBytes: Int64?
     public let alignerModelPath: String?
     public let batchRetranscribeEnabled: Bool
     public let vadEnabled: Bool
@@ -24,6 +28,8 @@ public struct ASRServerCLIConfiguration: Equatable {
         parentPID: Int32? = nil,
         warmup: Bool = false,
         batchModelPath: String? = nil,
+        keepLoaded: [String] = [],
+        modelMemoryBudgetBytes: Int64? = nil,
         alignerModelPath: String? = nil,
         batchRetranscribeEnabled: Bool = true,
         vadEnabled: Bool = true,
@@ -36,6 +42,8 @@ public struct ASRServerCLIConfiguration: Equatable {
         self.parentPID = parentPID
         self.warmup = warmup
         self.batchModelPath = batchModelPath
+        self.keepLoaded = keepLoaded
+        self.modelMemoryBudgetBytes = modelMemoryBudgetBytes
         self.alignerModelPath = alignerModelPath
         self.batchRetranscribeEnabled = batchRetranscribeEnabled
         self.vadEnabled = vadEnabled
@@ -50,6 +58,7 @@ public enum ASRServerCLIError: Error, Equatable {
     case invalidParentPID(String)
     case invalidTransport(String)
     case invalidBatchChunking(String)
+    case invalidModelMemoryBudget(String)
     case unknownOption(String)
 }
 
@@ -66,6 +75,8 @@ extension ASRServerCLIError: LocalizedError {
             return "--transport must be one of: http, stdio (got '\(value)')"
         case .invalidBatchChunking(let value):
             return "--batch-chunking must be one of: automatic, vad, energy (got '\(value)')"
+        case .invalidModelMemoryBudget(let value):
+            return "--model-memory-budget requires a positive number of gigabytes (got '\(value)')"
         case .unknownOption(let flag):
             return "Unknown option: \(flag)"
         }
@@ -85,6 +96,8 @@ public func parseASRServerCLI(arguments: [String]) throws -> ASRServerCLIConfigu
     var parentPID: Int32?
     var warmup = false
     var batchModelPath: String?
+    var keepLoaded: [String] = []
+    var modelMemoryBudgetBytes: Int64?
     var alignerModelPath: String?
     var batchRetranscribeEnabled = true
     var vadEnabled = true
@@ -115,6 +128,16 @@ public func parseASRServerCLI(arguments: [String]) throws -> ASRServerCLIConfigu
         case "--batch-model":
             guard !args.isEmpty else { throw ASRServerCLIError.missingValue(flag: "--batch-model") }
             batchModelPath = args.removeFirst()
+        case "--keep-loaded":
+            guard !args.isEmpty else { throw ASRServerCLIError.missingValue(flag: "--keep-loaded") }
+            keepLoaded.append(args.removeFirst())
+        case "--model-memory-budget":
+            guard !args.isEmpty else { throw ASRServerCLIError.missingValue(flag: "--model-memory-budget") }
+            let raw = args.removeFirst()
+            guard let gigabytes = Double(raw), gigabytes.isFinite, gigabytes > 0, gigabytes < 1e9 else {
+                throw ASRServerCLIError.invalidModelMemoryBudget(raw)
+            }
+            modelMemoryBudgetBytes = Int64(gigabytes * 1e9)
         case "--aligner-model":
             guard !args.isEmpty else { throw ASRServerCLIError.missingValue(flag: "--aligner-model") }
             alignerModelPath = args.removeFirst()
@@ -154,6 +177,8 @@ public func parseASRServerCLI(arguments: [String]) throws -> ASRServerCLIConfigu
         parentPID: parentPID,
         warmup: warmup,
         batchModelPath: batchModelPath,
+        keepLoaded: keepLoaded,
+        modelMemoryBudgetBytes: modelMemoryBudgetBytes,
         alignerModelPath: alignerModelPath,
         batchRetranscribeEnabled: batchRetranscribeEnabled,
         vadEnabled: vadEnabled,

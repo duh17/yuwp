@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import YuwpModelCatalog
 
@@ -31,6 +32,20 @@ struct YuwpModelCatalogTests {
         let repos = ASRModelCatalog.entries.map { $0.repoId.lowercased() }
         #expect(Set(ids).count == ids.count)
         #expect(Set(repos).count == repos.count)
+    }
+
+    /// `HF_HOME` and `HUGGINGFACE_HUB_CACHE` come before the default caches, so
+    /// Settings and the server find a model in a custom cache alike.
+    @Test func huggingFaceRootsHonourTheEnvironment() {
+        let home = URL(fileURLWithPath: "/Users/me")
+        #expect(HuggingFaceCache.hubRoots(
+            environment: ["HF_HOME": "/Volumes/hf", "HUGGINGFACE_HUB_CACHE": "/Volumes/hub"], home: home
+        ).map(\.path) == [
+            "/Volumes/hf/hub", "/Volumes/hub", "/Users/me/.cache/huggingface/hub", "/Users/me/Library/Caches/huggingface/hub",
+        ])
+        #expect(HuggingFaceCache.hubRoots(environment: ["HF_HOME": ""], home: home).map(\.path) == [
+            "/Users/me/.cache/huggingface/hub", "/Users/me/Library/Caches/huggingface/hub",
+        ])
     }
 
     /// Cohere downloads take the word-timing tokenizer folder, and none of the

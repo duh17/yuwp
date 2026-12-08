@@ -303,7 +303,8 @@ public final class CohereStreamingSession: LiveTranscriptionSession, @unchecked 
             skippedProvisionalDecode: false,
             usedFallbackDecode: attempted && batchText == nil,
             pendingSampleCount: pendingAudio.count,
-            sessionSampleCount: audio.count
+            sessionSampleCount: audio.count,
+            stopPassAdopted: batchText != nil
         )
     }
 }

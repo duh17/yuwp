@@ -333,7 +333,12 @@ private func batchRequest(fields: [String: String]) -> HTTPRequest {
 final class RecordingBatchManager: ASRServing, @unchecked Sendable {
     var tasks: [BatchASRTask] = []
 
-    func create(language: String?, contextualStrings: [String], endpointingMs: Int?) -> String { "sid" }
+    let models = ASRModelPool()
+    func batchService(for model: InstalledASRModel) throws -> any BatchTranscriptionServing { self }
+
+    func create(language: String?, contextualStrings: [String], endpointingMs: Int?, model: String?) -> SessionCreateResult {
+        SessionCreateResult(sessionID: "sid", contextApplied: false)
+    }
     func feed(_ sid: String, pcmData: Data) -> [String: Any]? { nil }
     func stop(_ sid: String) -> [String: Any]? { nil }
     func discard(_ sid: String) -> Bool { false }

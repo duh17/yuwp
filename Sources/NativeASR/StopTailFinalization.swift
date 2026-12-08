@@ -36,6 +36,9 @@ public struct StopFinishResult: Sendable {
     public let usedFallbackDecode: Bool
     public let pendingSampleCount: Int
     public let sessionSampleCount: Int
+    /// True when `text` came from the stop-time batch pass, false when the live
+    /// text stood (no pass, a failed or empty one, or a shorter one R2T2 rejected).
+    public let stopPassAdopted: Bool
 
     /// Live sessions other than `StreamingSession` plan their own stop tail.
     public init(
@@ -43,13 +46,15 @@ public struct StopFinishResult: Sendable {
         skippedProvisionalDecode: Bool,
         usedFallbackDecode: Bool,
         pendingSampleCount: Int,
-        sessionSampleCount: Int
+        sessionSampleCount: Int,
+        stopPassAdopted: Bool
     ) {
         self.text = text
         self.skippedProvisionalDecode = skippedProvisionalDecode
         self.usedFallbackDecode = usedFallbackDecode
         self.pendingSampleCount = pendingSampleCount
         self.sessionSampleCount = sessionSampleCount
+        self.stopPassAdopted = stopPassAdopted
     }
 }
 

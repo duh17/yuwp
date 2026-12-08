@@ -545,12 +545,12 @@ private final class ContextFakeManager: ASRServing, @unchecked Sendable {
     var lastCreatedContextualStrings: [String] = []
     var lastCreatedEndpointingMs: Int?
 
-    func create(language: String?, contextualStrings: [String], endpointingMs: Int?) -> String {
+    func create(language: String?, contextualStrings: [String], endpointingMs: Int?, model: String?) -> SessionCreateResult {
         createCallCount += 1
         lastCreatedLanguage = language
         lastCreatedContextualStrings = contextualStrings
         lastCreatedEndpointingMs = endpointingMs
-        return createdSessionID
+        return SessionCreateResult(sessionID: createdSessionID, contextApplied: !contextualStrings.isEmpty)
     }
 
     func feed(_ sid: String, pcmData: Data) -> [String: Any]? { nil }
@@ -580,4 +580,7 @@ private final class ContextFakeManager: ASRServing, @unchecked Sendable {
     ) throws -> TimedTranscription {
         throw BatchASRError.noNativeTimestamps(family: .qwen3ASR)
     }
+
+    let models = ASRModelPool()
+    func batchService(for model: InstalledASRModel) throws -> any BatchTranscriptionServing { self }
 }

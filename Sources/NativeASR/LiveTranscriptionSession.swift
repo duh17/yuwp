@@ -22,6 +22,12 @@ public protocol LiveTranscriptionSession: AnyObject, Sendable {
     var processedChunkCount: Int { get }
 }
 
+/// A server's batch role that can run one session's stop pass on a model the
+/// session chose. While it does, usable stop-pass text replaces the live text.
+public protocol StopPassBatchRole: BatchASRTranscriber {
+    var runsChosenStopModel: Bool { get }
+}
+
 /// A model that can fill the live role, and its factory for one session.
 /// Live models are also batch transcribers, so a server can reuse the loaded
 /// weights for the stop-time final pass.

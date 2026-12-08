@@ -232,10 +232,11 @@ final class MockLiveSession: LiveTranscriptionSession, @unchecked Sendable {
 
     func finishOnStop(pendingAudio: [Float], speechHint: SpeechActivityHint?) -> StopFinishResult {
         let batcher: any BatchASRTranscriber = batch ?? live
-        text = (try? batcher.transcribe(audio: [], request: BatchASRRequest()))?.text ?? ""
+        let batchText = (try? batcher.transcribe(audio: [], request: BatchASRRequest()))?.text
+        text = batchText ?? ""
         return StopFinishResult(
             text: text, skippedProvisionalDecode: false, usedFallbackDecode: false,
-            pendingSampleCount: pendingAudio.count, sessionSampleCount: 0
+            pendingSampleCount: pendingAudio.count, sessionSampleCount: 0, stopPassAdopted: batchText != nil
         )
     }
 

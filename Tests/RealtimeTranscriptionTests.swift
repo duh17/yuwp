@@ -23,7 +23,7 @@ private final class FakeRealtimeBackend: RealtimeASRServing, @unchecked Sendable
         self.finalText = finalText
     }
 
-    func createRealtimeItem(language: String?, systemContext: String?) -> String {
+    func createRealtimeItem(language: String?, systemContext: String?, model: String?) -> String {
         lock.lock(); defer { lock.unlock() }
         let sid = "s\(created.count)"
         created.append((language, systemContext))

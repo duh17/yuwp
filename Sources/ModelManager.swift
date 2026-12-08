@@ -87,30 +87,7 @@ enum ModelLocator {
 
     static func huggingFaceCachedSnapshot(forRepoId repoId: String) -> URL? {
         guard isRepoId(repoId) else { return nil }
-        let parts = repoId.split(separator: "/", maxSplits: 1).map(String.init)
-        guard parts.count == 2 else { return nil }
-
-        for root in huggingFaceHubRoots() {
-            let snapshotsDir = root
-                .appendingPathComponent("models--\(parts[0])--\(parts[1])", isDirectory: true)
-                .appendingPathComponent("snapshots", isDirectory: true)
-            guard let snapshots = try? FileManager.default.contentsOfDirectory(
-                at: snapshotsDir,
-                includingPropertiesForKeys: [.contentModificationDateKey],
-                options: [.skipsHiddenFiles]
-            ) else {
-                continue
-            }
-            let sorted = snapshots.sorted {
-                let l = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-                let r = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-                return l > r
-            }
-            if let match = sorted.first(where: isValidModelDirectory(_:)) {
-                return match
-            }
-        }
-        return nil
+        return HuggingFaceCache.snapshot(forRepoId: repoId, isValid: isValidModelDirectory(_:))
     }
 
     /// config.json, single-file or sharded weights, and either tokenizer layout:
@@ -145,20 +122,6 @@ enum ModelLocator {
 
     private static func looksLikePath(_ spec: String) -> Bool {
         spec.hasPrefix("/") || spec.hasPrefix("~") || spec.hasPrefix(".")
-    }
-
-    private static func huggingFaceHubRoots() -> [URL] {
-        var roots: [URL] = []
-        let env = ProcessInfo.processInfo.environment
-        if let hfHome = env["HF_HOME"], !hfHome.isEmpty {
-            roots.append(URL(fileURLWithPath: hfHome).appendingPathComponent("hub", isDirectory: true))
-        }
-        if let hubCache = env["HUGGINGFACE_HUB_CACHE"], !hubCache.isEmpty {
-            roots.append(URL(fileURLWithPath: hubCache, isDirectory: true))
-        }
-        roots.append(URL(fileURLWithPath: NSString("~/.cache/huggingface/hub").expandingTildeInPath, isDirectory: true))
-        var seen = Set<String>()
-        return roots.filter { seen.insert($0.standardizedFileURL.path).inserted }
     }
 }
 

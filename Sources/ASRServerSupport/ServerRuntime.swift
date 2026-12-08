@@ -7,6 +7,7 @@ import ASRIPC
 import Foundation
 import MLX
 import NativeASR
+import YuwpModelCatalog
 import YuwpVocabulary
 
 // MARK: - Shutdown State
@@ -159,6 +160,10 @@ private final class ManagedStreamingSession: @unchecked Sendable {
     /// False for realtime items: their deltas are append-only, and a preview
     /// replaced by the canonical decode would break the prefix.
     let previewsFirstPartial: Bool
+    /// The session's batch role while the stop-time pass is on.
+    var batchRole: SessionBatchRole?
+    /// The model the session asked for its stop pass; nil keeps the configured one.
+    var stopModel: InstalledASRModel?
 
     init(
         session: any LiveTranscriptionSession,
@@ -180,13 +185,60 @@ private final class ManagedStreamingSession: @unchecked Sendable {
     }
 }
 
+/// A session's batch role. Pause corrections run on the configured batch model;
+/// the stop pass runs on the session's own model when it named one. Records the
+/// model whose stop pass returned. Touched only under the inference lock.
+final class SessionBatchRole: StopPassBatchRole, @unchecked Sendable {
+    private let configured: any BatchASRTranscriber
+    private var stopPass: (any BatchASRTranscriber)?
+    private var inStopPass = false
+    private(set) var stopPassModel: ASRModelDescriptor?
+
+    init(configured: any BatchASRTranscriber) {
+        self.configured = configured
+    }
+
+    var descriptor: ASRModelDescriptor { configured.descriptor }
+
+    private var current: any BatchASRTranscriber {
+        inStopPass ? stopPass ?? configured : configured
+    }
+
+    var runsChosenStopModel: Bool { inStopPass && stopPass != nil }
+
+    func beginStopPass(on model: (any BatchASRTranscriber)?) {
+        stopPass = model
+        inStopPass = true
+    }
+
+    func endStopPass() {
+        stopPass = nil
+        inStopPass = false
+    }
+
+    func transcribe(audio: [Float], request: BatchASRRequest) throws -> TranscriptionResult {
+        let role = current
+        let result = try role.transcribe(audio: audio, request: request)
+        if inStopPass { stopPassModel = role.descriptor }
+        return result
+    }
+
+    func timedTranscription(audio: [Float], request: BatchASRRequest, transcript: String?) throws -> TimedTranscription {
+        try current.timedTranscription(audio: audio, request: request, transcript: transcript)
+    }
+
+    func warmup() throws {
+        try configured.warmup()
+    }
+}
+
 final class StreamingSessionManager: @unchecked Sendable {
     private let transcriber: any LiveASRModel
     private let batchTranscriber: (any BatchASRTranscriber)?
     private let batchRetranscribeEnabled: Bool
     private var sessions: [String: ManagedStreamingSession] = [:]
     private let stateLock = NSLock()
-    private let inferenceLock = NSLock()
+    private let inferenceLock: NSLock
     private let streamConfig: StreamConfig
     private let chunkSamples: Int
     private let bootstrapChunkSamples: Int
@@ -199,10 +251,17 @@ final class StreamingSessionManager: @unchecked Sendable {
     private let cacheTrimChunkInterval = 8
     /// Yuwp's dictionary, merged after the caller's own hints at session create.
     let defaultHints: VocabularyHintSource?
+    /// Every model this server can run, and which of them are in memory.
+    let models: ASRModelPool
+    /// The configured batch role, under the inference lock.
+    private let configuredBatchService: LockedBatchTranscriptionService
 
+    /// `models` defaults to a pool that keeps the live and batch roles loaded and
+    /// knows no other model.
     init(
         transcriber: any LiveASRModel,
         batchTranscriber: (any BatchASRTranscriber)? = nil,
+        models: ASRModelPool? = nil,
         batchRetranscribeEnabled: Bool = true,
         vad: SileroVAD? = nil,
         batchVAD: SileroVAD? = nil,
@@ -214,6 +273,12 @@ final class StreamingSessionManager: @unchecked Sendable {
         self.transcriber = transcriber
         self.defaultHints = defaultHints
         self.batchTranscriber = batchTranscriber
+        self.models = models ?? ASRModelPool(keptLoaded: [transcriber] + (batchTranscriber.map { [$0] } ?? []))
+        let inferenceLock = NSLock()
+        self.inferenceLock = inferenceLock
+        configuredBatchService = LockedBatchTranscriptionService(
+            transcriber: batchTranscriber ?? transcriber, lock: inferenceLock
+        )
         self.batchRetranscribeEnabled = batchRetranscribeEnabled
         self.vad = vad
         // Batch VAD is intentionally explicit. The live VAD instance is only
@@ -241,26 +306,68 @@ final class StreamingSessionManager: @unchecked Sendable {
         }
     }
 
-    func create(language: String? = nil, contextualStrings: [String] = [], endpointingMs: Int? = nil) -> String {
+    func create(
+        language: String? = nil, contextualStrings: [String] = [], endpointingMs: Int? = nil, model: String? = nil
+    ) -> SessionCreateResult {
         makeSession(
             language: language,
             contextualStrings: contextualStrings,
             systemContext: nil,
             endpointingMs: endpointingMs,
-            previewsFirstPartial: true
+            previewsFirstPartial: true,
+            model: model
         )
     }
 
     /// Realtime item session: `systemContext` is the R2T2 system message verbatim,
     /// and no first-partial preview runs. Without one, the dictionary is the vocabulary.
-    func createRealtimeItem(language: String?, systemContext: String?) -> String {
+    func createRealtimeItem(language: String?, systemContext: String?, model: String?) -> String {
         makeSession(
             language: language,
             contextualStrings: systemContext == nil ? defaultHints?.phrases() ?? [] : [],
             systemContext: systemContext,
             endpointingMs: nil,
-            previewsFirstPartial: false
-        )
+            previewsFirstPartial: false,
+            model: model
+        ).sessionID
+    }
+
+    /// Session `model` values already reported as ignored, at most
+    /// `maxIgnoredSessionModels`; values past the cap are not logged.
+    private var ignoredSessionModels = Set<String>()
+    private let maxIgnoredSessionModels = 1_024
+
+    /// The stop-pass model a session's `model` selects: an installed catalog id that
+    /// can transcribe files and fits the budget. Anything else, such as the repo id
+    /// Oppi sends by default, keeps the configured model and is logged once.
+    private func resolveStopModel(named requested: String?) -> InstalledASRModel? {
+        guard batchRetranscribeEnabled,
+              let name = requested?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty
+        else { return nil }
+        let reason: String
+        if ASRModelCatalog.entry(named: name)?.id != name.lowercased() {
+            reason = "not a Yuwp model id"
+        } else if let model = models.model(named: name) {
+            if !model.descriptor.capabilities.batch {
+                reason = "it cannot transcribe files"
+            } else if let refusal = models.refusal(for: model) {
+                reason = refusal.localizedDescription
+            } else if model.key == InstalledASRModel.key(for: batchModel.descriptor.directory) {
+                return nil
+            } else {
+                return model
+            }
+        } else {
+            reason = "it is not installed"
+        }
+        stateLock.lock()
+        let first = ignoredSessionModels.count < maxIgnoredSessionModels
+            && ignoredSessionModels.insert(name.lowercased()).inserted
+        stateLock.unlock()
+        if first {
+            log("Session model '\(name)' ignored (\(reason)); the stop pass keeps the configured model")
+        }
+        return nil
     }
 
     private func makeSession(
@@ -268,19 +375,23 @@ final class StreamingSessionManager: @unchecked Sendable {
         contextualStrings: [String],
         systemContext: String?,
         endpointingMs: Int?,
-        previewsFirstPartial: Bool
-    ) -> String {
+        previewsFirstPartial: Bool,
+        model: String?
+    ) -> SessionCreateResult {
         let sid = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12).lowercased())
         let language = effectiveLanguageHint(language)
         // The stop-time final pass runs on the batch role when that pass is on,
         // and on nothing when `--disable-batch-retranscribe` turned it off. The
-        // batch role is the live model unless `--batch-model` names another.
+        // batch role is the live model unless `--batch-model` names another, and
+        // a session's own `model` replaces it for the stop pass alone.
+        let stopModel = resolveStopModel(named: model)
+        let batchRole = batchRetranscribeEnabled ? SessionBatchRole(configured: batchModel) : nil
         let session = transcriber.makeLiveSession(
             config: streamConfig,
             language: language,
             vocabularyHints: contextualStrings,
             systemContext: systemContext,
-            batchTranscriber: batchRetranscribeEnabled ? batchModel : nil
+            batchTranscriber: batchRole
         )
         let startedAt = Date()
         let managedSession = ManagedStreamingSession(
@@ -292,6 +403,8 @@ final class StreamingSessionManager: @unchecked Sendable {
             endpoint: vad == nil ? nil : endpointingMs.map(SpeechEndpointTracker.init),
             recordsAudio: recordingConfiguration.enabled
         )
+        managedSession.batchRole = batchRole
+        managedSession.stopModel = stopModel
         stateLock.lock()
         sessions[sid] = managedSession
         stateLock.unlock()
@@ -302,8 +415,18 @@ final class StreamingSessionManager: @unchecked Sendable {
         if systemContext == nil, !contextualStrings.isEmpty {
             details += " hints=\(contextualStrings.count)"
         }
+        if let stopModel {
+            details += " stop_pass_model=\(stopModel.id)"
+        }
+        // A stop-pass model without prompt context drops the hints (or the realtime
+        // prompt) from the final text: say so rather than report them applied.
+        let stopPassModel = batchRole == nil ? nil : stopModel?.descriptor ?? batchModel.descriptor
+        let contextDropped = stopPassModel.map { !$0.capabilities.contextHints } ?? false
+        if contextDropped, let stopPassModel, !contextualStrings.isEmpty || systemContext != nil {
+            details += " context_dropped_by=\(InstalledASRModel(descriptor: stopPassModel).id)"
+        }
         log("Session created: \(sid)\(details)")
-        return sid
+        return SessionCreateResult(sessionID: sid, contextApplied: !contextualStrings.isEmpty && !contextDropped)
     }
 
     func feed(_ sid: String, pcmData: Data) -> [String: Any]? {
@@ -455,14 +578,23 @@ final class StreamingSessionManager: @unchecked Sendable {
                 : analyzeSpeechActivity(
                     pending, vad: vad, state: &managedSession.vadStream, padFinalFrame: true
                 ).map(SpeechActivityHint.init)
-            let finished = session.finishOnStop(pendingAudio: pending, speechHint: speechHint)
+            let lease = stopPassLease(managedSession, sid: sid)
+            managedSession.batchRole?.beginStopPass(on: lease?.transcriber)
+            let finished = withExtendedLifetime(lease) {
+                session.finishOnStop(pendingAudio: pending, speechHint: speechHint)
+            }
+            managedSession.batchRole?.endStopPass()
             let text = finished.text
-            let response = transcriptPayload(
+            var response = transcriptPayload(
                 session: session,
                 kind: "final",
                 isFinal: true,
                 batchCorrected: false
             )
+            // The model whose final pass produced the text; none when the live text stood.
+            if finished.stopPassAdopted, let ran = managedSession.batchRole?.stopPassModel {
+                response["batch_model"] = InstalledASRModel(descriptor: ran).id
+            }
 #if YUWP_INTERNAL_DIAGNOSTICS
             log(
                 "PERF sid=\(sid) stop_skip_provisional=\(finished.skippedProvisionalDecode ? 1 : 0) "
@@ -491,6 +623,18 @@ final class StreamingSessionManager: @unchecked Sendable {
 
         log("Session stopped (\(sid)): \(stopped.text.count) chars")
         return stopped.response
+    }
+
+    /// The session's own stop-pass model, loaded now if it is not in memory; nil
+    /// keeps the configured one. Called under the inference lock.
+    private func stopPassLease(_ managedSession: ManagedStreamingSession, sid: String) -> ASRModelLease? {
+        guard let model = managedSession.stopModel else { return nil }
+        do {
+            return try models.lease(model)
+        } catch {
+            log("Session \(sid): \(model.id) failed to load (\(error.localizedDescription)); the stop pass keeps the configured model")
+            return nil
+        }
     }
 
     /// Drops a session without running the stop-time decode. False if it is already gone.
@@ -576,7 +720,7 @@ final class StreamingSessionManager: @unchecked Sendable {
     /// The batch role: the separate batch model, or the live model when none is loaded.
     var batchModel: any BatchASRTranscriber { batchTranscriber ?? transcriber }
 
-    public var hasR2T2BatchDelimiter: Bool { batchModel.descriptor.family == .confucius4R2T2 }
+    public var hasR2T2BatchDelimiter: Bool { configuredBatchService.hasR2T2BatchDelimiter }
 
     func transcribeChunk(
         audio: [Float],
@@ -584,12 +728,8 @@ final class StreamingSessionManager: @unchecked Sendable {
         temperature: Float,
         task: BatchASRTask
     ) throws -> TranscriptionResult {
-        let transcriber = batchModel
-        inferenceLock.lock()
-        defer { inferenceLock.unlock() }
-        return try transcriber.transcribe(
-            audio: audio,
-            request: BatchASRRequest(language: language, temperature: temperature, task: task)
+        try configuredBatchService.transcribeChunk(
+            audio: audio, language: language, temperature: temperature, task: task
         )
     }
 
@@ -600,30 +740,9 @@ final class StreamingSessionManager: @unchecked Sendable {
         temperature: Float = 0.0,
         aligner: ForcedAligner
     ) throws -> (transcript: String, language: String, items: [ForcedAlignItem]) {
-        let trimmedTranscript = transcript?.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        inferenceLock.lock()
-        defer { inferenceLock.unlock() }
-
-        let resolvedTranscript: String
-        let resolvedLanguage: String
-        if let trimmedTranscript, !trimmedTranscript.isEmpty {
-            resolvedTranscript = trimmedTranscript
-            resolvedLanguage = language ?? "English"
-        } else {
-            let result = try batchModel.transcribe(
-                audio: audio, request: BatchASRRequest(language: language, temperature: temperature)
-            )
-            resolvedTranscript = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            resolvedLanguage = language ?? result.language ?? "English"
-        }
-
-        guard !resolvedTranscript.isEmpty else {
-            return (resolvedTranscript, resolvedLanguage, [])
-        }
-
-        let items = aligner.align(audio: audio, text: resolvedTranscript, language: resolvedLanguage)
-        return (resolvedTranscript, resolvedLanguage, items)
+        try configuredBatchService.subtitleItems(
+            audio: audio, transcript: transcript, language: language, temperature: temperature, aligner: aligner
+        )
     }
 
     func nativeTimedItems(
@@ -632,12 +751,28 @@ final class StreamingSessionManager: @unchecked Sendable {
         language: String?,
         temperature: Float
     ) throws -> TimedTranscription {
-        let transcriber = batchModel
+        try configuredBatchService.nativeTimedItems(
+            audio: audio, transcript: transcript, language: language, temperature: temperature
+        )
+    }
+
+    /// A batch service bound to `model`, loaded (and the pool trimmed to its
+    /// budget) under the inference lock before the request's first chunk. The
+    /// model stays in memory until the request releases the service.
+    func batchService(for model: InstalledASRModel) throws -> any BatchTranscriptionServing {
         inferenceLock.lock()
         defer { inferenceLock.unlock() }
-        return try transcriber.timedTranscription(
-            audio: audio, request: BatchASRRequest(language: language, temperature: temperature), transcript: transcript
-        )
+        return LockedBatchTranscriptionService(lease: try models.lease(model), lock: inferenceLock)
+    }
+
+    /// Loads the `--keep-loaded` models, one at a time under the inference lock.
+    /// The server runs this after it is up, so dictation never waits on them.
+    func loadKeptModels() {
+        models.loadKeptModels { load in
+            inferenceLock.lock()
+            defer { inferenceLock.unlock() }
+            load()
+        }
     }
 
     private func persistRecordingIfNeeded(
@@ -814,6 +949,7 @@ func writeResponse(fd: Int32, response: HTTPResponse) {
     case 415: "Unsupported Media Type"
     case 422: "Unprocessable Content"
     case 426: "Upgrade Required"
+    case 500: "Internal Server Error"
     case 501: "Not Implemented"
     case 503: "Service Unavailable"
     default: "Error"
@@ -904,7 +1040,8 @@ private func makeIPCResponse(id: UInt64, from payload: [String: Any]) -> ASRIPCR
         activeText: payload["active_text"] as? String,
         updateKind: payload["update_kind"] as? String,
         batchCorrected: payload["batch_corrected"] as? Bool,
-        isFinal: payload["is_final"] as? Bool
+        isFinal: payload["is_final"] as? Bool,
+        batchModel: payload["batch_model"] as? String
     )
 }
 
@@ -963,8 +1100,9 @@ func startStdioServer(
                     sessionID: mgr.create(
                         language: request.language,
                         contextualStrings: mgr.defaultHints?.merged(with: request.contextualStrings)
-                            ?? request.contextualStrings
-                    )
+                            ?? request.contextualStrings,
+                        model: request.model
+                    ).sessionID
                 )
             case .feed:
                 guard let sid = request.sessionID else {
@@ -1133,4 +1271,16 @@ let diagnosticLoggingEnabled: Bool = {
 func log(_ message: String) {
     guard diagnosticLoggingEnabled else { return }
     fputs("[yuwp-asr] \(message)\n", stderr)
+}
+
+/// MLX allocator counters for `/v1/info`, read without the inference lock as
+/// yuwp-tts does. `active_bytes` is live arrays (mostly weights); `cache_bytes`
+/// is freed buffers kept for reuse.
+func mlxMemoryInfo() -> [String: Any] {
+    [
+        "active_bytes": MLX.Memory.activeMemory,
+        "cache_bytes": MLX.Memory.cacheMemory,
+        "peak_bytes": MLX.Memory.peakMemory,
+        "cache_limit_bytes": MLX.Memory.cacheLimit,
+    ]
 }

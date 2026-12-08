@@ -18,7 +18,9 @@ struct RealtimeFeedResult {
 }
 
 protocol RealtimeASRServing: AnyObject, Sendable {
-    func createRealtimeItem(language: String?, systemContext: String?) -> String
+    /// `model` is the client's `transcription.model`; an installed Yuwp model id
+    /// picks the item's stop-pass model, anything else keeps the configured one.
+    func createRealtimeItem(language: String?, systemContext: String?, model: String?) -> String
     func feedRealtimeItem(_ sid: String, pcmData: Data) -> RealtimeFeedResult?
     func stop(_ sid: String) -> [String: Any]?
     @discardableResult func discard(_ sid: String) -> Bool
@@ -61,6 +63,7 @@ private final class RealtimeItemJob: @unchecked Sendable {
     let id: String
     let language: String?
     let systemContext: String?
+    let model: String?
     var sessionID: String?
     var emitted = ""
     /// The previous decode's partial text, for `RealtimeStableText`.
@@ -70,7 +73,8 @@ private final class RealtimeItemJob: @unchecked Sendable {
     private let lock = NSLock()
     private var isCancelled = false
 
-    init(id: String, language: String?, systemContext: String?) {
+    init(id: String, language: String?, systemContext: String?, model: String?) {
+        self.model = model
         self.id = id
         self.language = language
         self.systemContext = systemContext
@@ -455,7 +459,8 @@ final class RealtimeTranscriptionSession: @unchecked Sendable {
         openItem = OpenItem(job: RealtimeItemJob(
             id: "item_" + Self.randomID(),
             language: config.language,
-            systemContext: config.prompt
+            systemContext: config.prompt,
+            model: config.model
         ))
     }
 
@@ -496,7 +501,9 @@ final class RealtimeTranscriptionSession: @unchecked Sendable {
             abandon(job)
             return
         }
-        let sid = job.sessionID ?? backend.createRealtimeItem(language: job.language, systemContext: job.systemContext)
+        let sid = job.sessionID ?? backend.createRealtimeItem(
+            language: job.language, systemContext: job.systemContext, model: job.model
+        )
         job.sessionID = sid
         job.sampleCount += samples.count
         guard let fed = backend.feedRealtimeItem(sid, pcmData: Self.pcm16(samples)) else {

@@ -35,7 +35,7 @@ struct RealtimeSessionConfig: Equatable {
     /// Input PCM16 mono rate on the wire: 24000 (GA) or 16000.
     var sampleRate = 24_000
     var language: String?
-    /// Accepted and echoed, never used to pick a model.
+    /// Echoed; an installed Yuwp model id also picks each item's stop-pass model.
     var model: String?
     /// Verbatim R2T2 system context; nil when absent or blank.
     var prompt: String?

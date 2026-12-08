@@ -8,15 +8,32 @@ let internalDiagnosticsEnabled = true
 let internalDiagnosticsEnabled = false
 #endif
 
+/// A new stream session, and whether its hints reach every model that reads the
+/// session: false when they are empty or the stop-pass model takes no context.
+public struct SessionCreateResult: Sendable, Equatable {
+    public let sessionID: String
+    public let contextApplied: Bool
+
+    public init(sessionID: String, contextApplied: Bool) {
+        self.sessionID = sessionID
+        self.contextApplied = contextApplied
+    }
+}
+
 public protocol ASRServing: BatchTranscriptionServing, AnyObject, Sendable {
     /// `endpointingMs` asks for live speech state and `speech_final`; the
-    /// manager ignores it when no live VAD is loaded.
-    func create(language: String?, contextualStrings: [String], endpointingMs: Int?) -> String
+    /// manager ignores it when no live VAD is loaded. `model` may pick the
+    /// stop-pass model; any value the server cannot use keeps the configured one.
+    func create(language: String?, contextualStrings: [String], endpointingMs: Int?, model: String?) -> SessionCreateResult
     func feed(_ sid: String, pcmData: Data) -> [String: Any]?
     func stop(_ sid: String) -> [String: Any]?
     /// Drops a stream without the final pass or a saved recording. False if it is gone.
     @discardableResult func discard(_ sid: String) -> Bool
     func transcribeAudio(audio: [Float], language: String?, temperature: Float) throws -> TranscriptionResult
+    /// Every model this server can run, and which of them are in memory.
+    var models: ASRModelPool { get }
+    /// A batch service bound to `model`, loading it first when it is not in memory.
+    func batchService(for model: InstalledASRModel) throws -> any BatchTranscriptionServing
 }
 
 public struct ASRRouteContext: Sendable {
@@ -95,6 +112,10 @@ public func routeRequest(_ req: HTTPRequest, context: ASRRouteContext) -> HTTPRe
         return handleInfoRoute(req, context: context)
     }
 
+    if path == "/v1/models" {
+        return handleModelsRoute(req, context: context)
+    }
+
     if batchRoutePaths.contains(path) {
         return handleBatchTranscriptionRequest(req, context: context)
     }
@@ -130,6 +151,10 @@ private func handleInfoRoute(_ req: HTTPRequest, context: ASRRouteContext) -> HT
         "live": roleInfo(context.roles.live),
         "batch": roleInfo(context.roles.batch),
     ]
+    let models = context.manager.models
+    info["model_memory_budget_gb"] = gigabytes(models.budgetBytes)
+    info["keep_loaded"] = models.keptLoadedIDs
+    info["memory"] = mlxMemoryInfo()
     info["aligner"] = context.aligner != nil
     // Default word timing for subtitles; requests override it with timestamp_source.
     if context.roles.batch.capabilities.nativeTimestamps {
@@ -171,14 +196,15 @@ private func handleStreamRoute(_ req: HTTPRequest, path: String, context: ASRRou
             let hints = createBody.defaultHints
                 ? context.defaultHints?.merged(with: createBody.contextualStrings) ?? createBody.contextualStrings
                 : createBody.contextualStrings
-            let sid = context.manager.create(
+            let created = context.manager.create(
                 language: requestedLanguage,
                 contextualStrings: hints,
-                endpointingMs: createBody.endpointingMs
+                endpointingMs: createBody.endpointingMs,
+                model: createBody.model
             )
             return jsonResponse(status: 200, [
-                "session_id": sid,
-                "context_applied": !hints.isEmpty,
+                "session_id": created.sessionID,
+                "context_applied": created.contextApplied,
                 "endpointing_applied": createBody.endpointingMs != nil && context.vad != nil,
             ])
         case .failure(let error):
@@ -238,21 +264,15 @@ private func handleBatchTranscriptionRequest(_ req: HTTPRequest, context: ASRRou
         )
     }
 
-    if let model = fields["model"]?.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty {
-        let requestedModel = model.lowercased()
-        guard YuwpModelSupport.isSupportedPublicModelID(requestedModel) else {
-            return invalidRequestResponse(
-                "Unsupported model '\(model)'. Supported models: \(YuwpModelSupport.supportedPublicModelIDs.joined(separator: ", ")).",
-                param: "model"
-            )
-        }
-        if let activeModelID = context.activeModelID, requestedModel != activeModelID.lowercased() {
-            return invalidRequestResponse(
-                "Model '\(model)' is supported but not loaded on this server. Active model: \(activeModelID).",
-                param: "model"
-            )
-        }
+    let requestedModel: InstalledASRModel?
+    switch resolveRequestedModel(fields["model"], context: context) {
+    case .success(let model): requestedModel = model
+    case .failure(let rejection): return rejection.response
     }
+    // Every capability check below runs against the model that will run.
+    let batchModel = requestedModel?.descriptor ?? context.roles.batch
+    let modelID = requestedModel?.id ?? InstalledASRModel(descriptor: context.roles.batch).id
+    let named = { (response: HTTPResponse) in namingModel(response, id: modelID) }
 
     let language = effectiveLanguageHint(fields["language"])
     let transcript = fields["text"].flatMap {
@@ -262,23 +282,55 @@ private func handleBatchTranscriptionRequest(_ req: HTTPRequest, context: ASRRou
     let temperature = Float(fields["temperature"] ?? "0") ?? 0
     let includeDebug = parseDebugFlag(fields["debug"])
     let task: BatchASRTask
-    switch parseBatchTask(fields, format: requestedFormat, batchModel: context.roles.batch) {
+    switch parseBatchTask(fields, format: requestedFormat, batchModel: batchModel) {
     case .success(let parsed): task = parsed
     case .failure(let rejection): return rejection.response
     }
     let timestamps: SubtitleTimestampSource?
-    switch parseTimestampSource(fields, format: requestedFormat, task: task, context: context) {
+    switch parseTimestampSource(
+        fields, format: requestedFormat, task: task, batchModel: batchModel, aligner: context.aligner
+    ) {
     case .success(let parsed): timestamps = parsed
     case .failure(let rejection): return rejection.response
     }
+    // Subtitles need word timing: refuse before reading the upload or loading a model.
+    if requestedFormat == "srt" || requestedFormat == "vtt", timestamps == nil {
+        return jsonResponse(status: 501, ["error": "aligner model not loaded"])
+    }
+
+    let audio: [Float]
+    do {
+        audio = try loadAudio(filePart: filePart, using: context.loadAudio)
+    } catch {
+        return jsonResponse(status: 422, ["error": error.localizedDescription])
+    }
+
+    // A supplied transcript timed by the aligner runs no ASR, so no model loads.
+    let alignsSuppliedText = transcript != nil && requestedFormat != "text" && task == .transcribe
+        && timestamps.map { if case .aligner = $0 { true } else { false } } == true
+    let service: any BatchTranscriptionServing
+    if let requestedModel, !alignsSuppliedText {
+        do {
+            service = try context.manager.batchService(for: requestedModel)
+        } catch let refusal as ASRModelPoolError {
+            return invalidRequestResponse(
+                refusal.localizedDescription, param: "model", status: 400, code: "model_not_supported"
+            )
+        } catch {
+            return errorResponse(
+                "Model '\(requestedModel.id)' failed to load: \(error.localizedDescription)",
+                type: "server_error", status: 500, code: "model_load_failed"
+            )
+        }
+    } else {
+        service = context.manager
+    }
 
     do {
-        let audio = try loadAudio(filePart: filePart, using: context.loadAudio)
-
         switch requestedFormat {
         case "text":
             let result = try BatchTranscriptionPipeline.transcribe(
-                using: context.manager,
+                using: service,
                 audio: audio,
                 language: language,
                 temperature: temperature,
@@ -287,13 +339,13 @@ private func handleBatchTranscriptionRequest(_ req: HTTPRequest, context: ASRRou
                 chunking: context.batchChunking,
                 log: context.log
             )
-            return textResponse(status: 200, result.text)
+            return named(textResponse(status: 200, result.text))
         case "srt", "vtt":
             guard let timestamps else {
                 return jsonResponse(status: 501, ["error": "aligner model not loaded"])
             }
             let subtitleResult = try BatchTranscriptionPipeline.subtitle(
-                using: context.manager,
+                using: service,
                 audio: audio,
                 transcript: transcript,
                 language: language,
@@ -303,16 +355,16 @@ private func handleBatchTranscriptionRequest(_ req: HTTPRequest, context: ASRRou
                 chunking: context.batchChunking,
                 log: context.log
             )
-            return makeSubtitleResponse(
+            return named(makeSubtitleResponse(
                 result: subtitleResult,
                 format: requestedFormat,
                 includeDebug: includeDebug
-            )
+            ))
         default:
             // Translations and speaker-tagged text cannot be force-aligned to the audio.
             if let timestamps, task == .transcribe {
                 let subtitleResult = try BatchTranscriptionPipeline.subtitle(
-                    using: context.manager,
+                    using: service,
                     audio: audio,
                     transcript: transcript,
                     language: language,
@@ -322,15 +374,15 @@ private func handleBatchTranscriptionRequest(_ req: HTTPRequest, context: ASRRou
                     chunking: context.batchChunking,
                     log: context.log
                 )
-                return makeSubtitleResponse(
+                return named(makeSubtitleResponse(
                     result: subtitleResult,
                     format: "json",
                     includeDebug: includeDebug
-                )
+                ))
             }
 
             let result = try BatchTranscriptionPipeline.transcribe(
-                using: context.manager,
+                using: service,
                 audio: audio,
                 language: language,
                 temperature: temperature,
@@ -346,11 +398,92 @@ private func handleBatchTranscriptionRequest(_ req: HTTPRequest, context: ASRRou
             if let language = result.language {
                 payload["language"] = normalizeLanguageCode(language) ?? language
             }
-            return jsonResponse(status: 200, payload)
+            return named(jsonResponse(status: 200, payload))
         }
     } catch {
         return jsonResponse(status: 422, ["error": error.localizedDescription])
     }
+}
+
+/// The model a request's `model` field names; nil runs the configured batch role.
+/// The id the server reported before per-request models (`model_id`) still means
+/// the configured role.
+private func resolveRequestedModel(
+    _ raw: String?, context: ASRRouteContext
+) -> Result<InstalledASRModel?, BatchTaskRejection> {
+    guard let name = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else {
+        return .success(nil)
+    }
+    let reject = { (message: String, status: Int, code: String) -> Result<InstalledASRModel?, BatchTaskRejection> in
+        .failure(BatchTaskRejection(response: invalidRequestResponse(message, param: "model", status: status, code: code)))
+    }
+    if let active = context.activeModelID, active.caseInsensitiveCompare(name) == .orderedSame {
+        return .success(nil)
+    }
+    let models = context.manager.models
+    guard let model = models.model(named: name) else {
+        let installed = models.installedModels().filter(\.descriptor.capabilities.batch).map(\.id)
+        return reject(
+            "Model '\(name)' is not installed on this server. Installed models: "
+                + (installed.isEmpty ? "none" : installed.joined(separator: ", ")) + ".",
+            404, "model_not_found"
+        )
+    }
+    guard model.descriptor.capabilities.batch else {
+        return reject(
+            "Model '\(model.id)' (\(model.descriptor.family.rawValue)) cannot transcribe files.",
+            400, "model_not_supported"
+        )
+    }
+    if let refusal = models.refusal(for: model) {
+        return reject(refusal.localizedDescription, 400, "model_not_supported")
+    }
+    return .success(model)
+}
+
+/// Every batch response names the model that ran: `model` in a JSON body, and the
+/// `X-Yuwp-Model` header in every format.
+private func namingModel(_ response: HTTPResponse, id: String) -> HTTPResponse {
+    var body = response.body
+    if response.contentType == "application/json",
+       var object = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] {
+        object["model"] = id
+        body = (try? JSONSerialization.data(withJSONObject: object)) ?? body
+    }
+    return HTTPResponse(
+        status: response.status, contentType: response.contentType, body: body,
+        headers: response.headers + [(name: "X-Yuwp-Model", value: id)]
+    )
+}
+
+// MARK: - Models
+
+/// `GET /v1/models`: the configured roles and every other installed model, in the
+/// OpenAI list shape with Yuwp's capabilities and memory state.
+private func handleModelsRoute(_ req: HTTPRequest, context: ASRRouteContext) -> HTTPResponse {
+    guard req.method == "GET" else { return jsonResponse(status: 405, ["error": "method not allowed"]) }
+    let models = context.manager.models
+    let liveKey = InstalledASRModel.key(for: context.roles.live.directory)
+    let batchKey = InstalledASRModel.key(for: context.roles.batch.directory)
+    let data: [[String: Any]] = models.installedModels().map { model in
+        var roles: [String] = []
+        if model.key == liveKey { roles.append("live") }
+        if model.key == batchKey { roles.append("batch") }
+        let modified = try? FileManager.default.attributesOfItem(atPath: model.descriptor.directory.path)[.modificationDate]
+        return [
+            "id": model.id,
+            "object": "model",
+            "created": Int((modified as? Date)?.timeIntervalSince1970 ?? 0),
+            "owned_by": "yuwp",
+            "family": model.descriptor.family.rawValue,
+            "roles": roles,
+            "capabilities": capabilityInfo(model.descriptor),
+            "loaded": models.isLoaded(model),
+            "keep_loaded": models.isKeptLoaded(model),
+            "default": model.key == batchKey,
+        ]
+    }
+    return jsonResponse(status: 200, ["object": "list", "data": data])
 }
 
 /// A request's or session's language hint. Blank and `auto` mean no hint, like an
@@ -365,20 +498,31 @@ func effectiveLanguageHint(_ value: String?) -> String? {
 // MARK: - Model Capabilities
 
 private func roleInfo(_ model: ASRModelDescriptor) -> [String: Any] {
-    let capabilities = model.capabilities
-    return [
+    [
+        "id": InstalledASRModel(descriptor: model).id,
         "model": model.name,
         "family": model.family.rawValue,
-        "capabilities": [
-            "streaming": capabilities.streaming.rawValue,
-            "batch": capabilities.batch,
-            "context_hints": capabilities.contextHints,
-            "speaker_labels": capabilities.speakerLabels,
-            "translation": capabilities.translation,
-            "native_timestamps": capabilities.nativeTimestamps,
-            "approx_memory_gb": (Double(capabilities.approximateMemoryBytes) / 1e8).rounded() / 10,
-        ] as [String: Any],
+        "capabilities": capabilityInfo(model),
     ]
+}
+
+private func capabilityInfo(_ model: ASRModelDescriptor) -> [String: Any] {
+    let capabilities = model.capabilities
+    return [
+        "streaming": capabilities.streaming.rawValue,
+        "batch": capabilities.batch,
+        "context_hints": capabilities.contextHints,
+        "speaker_labels": capabilities.speakerLabels,
+        "translation": capabilities.translation,
+        "native_timestamps": capabilities.nativeTimestamps,
+        "approx_memory_gb": gigabytes(capabilities.approximateMemoryBytes),
+        "languages": model.languages,
+    ]
+}
+
+/// Decimal gigabytes to one place, as `--model-memory-budget` takes them.
+private func gigabytes(_ bytes: Int64) -> Double {
+    (Double(bytes) / 1e8).rounded() / 10
 }
 
 private func missingCapabilityResponse(
@@ -444,11 +588,11 @@ private func parseTimestampSource(
     _ fields: [String: String],
     format: String,
     task: BatchASRTask,
-    context: ASRRouteContext
+    batchModel: ASRModelDescriptor,
+    aligner: ForcedAligner?
 ) -> Result<SubtitleTimestampSource?, BatchTaskRejection> {
-    let batchModel = context.roles.batch
     let native = batchModel.capabilities.nativeTimestamps
-    let aligner = context.aligner.map { SubtitleTimestampSource.aligner($0) }
+    let aligner = aligner.map { SubtitleTimestampSource.aligner($0) }
     let raw = fields["timestamp_source"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
     let reject: (HTTPResponse) -> Result<SubtitleTimestampSource?, BatchTaskRejection> = {
         .failure(BatchTaskRejection(response: $0))
@@ -517,12 +661,22 @@ private func formFields(_ parts: [MultipartPart]) -> [String: String] {
     return fields
 }
 
-private func invalidRequestResponse(_ message: String, param: String? = nil, status: Int = 400) -> HTTPResponse {
+private func invalidRequestResponse(
+    _ message: String, param: String? = nil, status: Int = 400, code: String? = nil
+) -> HTTPResponse {
+    errorResponse(message, type: "invalid_request_error", param: param, status: status, code: code)
+}
+
+/// An OpenAI-shaped error object.
+private func errorResponse(
+    _ message: String, type: String, param: String? = nil, status: Int, code: String? = nil
+) -> HTTPResponse {
     var error: [String: Any] = [
         "message": message,
-        "type": "invalid_request_error",
+        "type": type,
     ]
     if let param { error["param"] = param }
+    if let code { error["code"] = code }
     return jsonResponse(status: status, ["error": error])
 }
 

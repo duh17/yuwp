@@ -309,6 +309,8 @@ public final class StreamingSession: @unchecked Sendable {
     /// Token ids for `committedText` in stable-prefix mode. Re-encoding the
     /// string each chunk drifts from the sampled ids and stalls English.
     private var committedPrefixTokens: [Int] = []
+    /// Set by `finishOnStop` once the stop-time batch pass produced its text.
+    private var stopPassAdopted = false
 #if YUWP_INTERNAL_DIAGNOSTICS
     enum StopTailTestSessionContext: Equatable, Sendable {
         case real
@@ -924,6 +926,7 @@ public final class StreamingSession: @unchecked Sendable {
         pendingAudio: [Float],
         speechHint: SpeechActivityHint?
     ) -> StopFinishResult {
+        stopPassAdopted = false
         let plan = stopTailPlan(pendingAudio: pendingAudio, speechHint: speechHint)
         var admission: ChunkAdmission?
         let startedAt = Date()
@@ -956,8 +959,14 @@ public final class StreamingSession: @unchecked Sendable {
                 || execution == .skippedThenFallbackDecoded,
             usedFallbackDecode: execution == .skippedThenFallbackDecoded,
             pendingSampleCount: pendingAudio.count,
-            sessionSampleCount: sessionAudioBuffer.count
+            sessionSampleCount: sessionAudioBuffer.count,
+            stopPassAdopted: stopPassAdopted
         )
+    }
+
+    /// True while the stop pass runs on a model the session chose.
+    private var runsChosenStopModel: Bool {
+        (batchTranscriber as? StopPassBatchRole)?.runsChosenStopModel == true
     }
 
     private func stopTailPlan(
@@ -1034,17 +1043,18 @@ public final class StreamingSession: @unchecked Sendable {
     func seedStopTailTestState(
         sessionAndActiveSampleCount: Int,
         evidence: SpeechEvidence,
-        hasSpeech: Bool = true
+        hasSpeech: Bool = true,
+        liveText: String = ""
     ) {
         let audio = [Float](repeating: 0, count: sessionAndActiveSampleCount)
         sessionAudioBuffer = audio
         audioBuffer = audio
         activeSpeechEvidence = evidence
         self.hasSpeech = hasSpeech
-        committedText = ""
+        committedText = liveText
         committedPrefixTokens = []
-        displayText = ""
-        lastText = ""
+        displayText = liveText
+        lastText = liveText
         rawTokens = []
         consecutiveSilence = 0
         batchDoneForPause = false
@@ -1069,13 +1079,15 @@ public final class StreamingSession: @unchecked Sendable {
             committedText = fullText
             rawTokens = []
             lastText = committedText
+            stopPassAdopted = true
             return committedText
         case .activeSegmentOnly:
-            guard let segmentText = batchFinalizeSegmentText(
+            guard let segment = batchFinalizeSegmentText(
                 allowStreamingLongSegmentFallback: false
-            ), StopTailExecutor.isUsableBatchText(segmentText) else { return nil }
-            committedText = Self.appendSegment(committedText, segmentText)
+            ), StopTailExecutor.isUsableBatchText(segment.text) else { return nil }
+            committedText = Self.appendSegment(committedText, segment.text)
             lastText = committedText
+            stopPassAdopted = segment.fromBatch
             return committedText
         case .none:
             return nil
@@ -1114,13 +1126,15 @@ public final class StreamingSession: @unchecked Sendable {
                 committedText = fullText
                 rawTokens = []
                 lastText = committedText
+                stopPassAdopted = true
                 return committedText
             }
 
         case .activeSegmentOnly:
-            if let segmentText = batchFinalizeSegmentText() {
-                committedText = Self.appendSegment(committedText, segmentText)
+            if let segment = batchFinalizeSegmentText() {
+                committedText = Self.appendSegment(committedText, segment.text)
                 lastText = committedText
+                stopPassAdopted = segment.fromBatch
                 return committedText
             }
 
@@ -1589,7 +1603,13 @@ public final class StreamingSession: @unchecked Sendable {
         ) == .fullSession,
            let batchText = batchRetranscribeFullSession(),
            StopTailExecutor.isUsableBatchText(batchText) {
-            let chosen = Self.preferStopBatch(streamed: committedText, batch: batchText)
+            let batch = StablePrefixCommitter.stripMeta(batchText).trimmingCharacters(in: .whitespacesAndNewlines)
+            // A stop model the session chose replaces the live text. R2T2 re-decoding
+            // its own audio never shortens it.
+            let chosen = runsChosenStopModel && !batch.isEmpty
+                ? batch
+                : Self.preferStopBatch(streamed: committedText, batch: batchText)
+            stopPassAdopted = !batch.isEmpty && chosen == batch
             if chosen != committedText {
                 committedText = chosen
                 committedPrefixTokens = []
@@ -1730,12 +1750,14 @@ public final class StreamingSession: @unchecked Sendable {
         return batchRetranscribeActiveSegment(reason: "pause commit")
     }
 
+    /// The final segment's text, and whether the batch role produced it rather than
+    /// the streaming decode.
     private func batchFinalizeSegmentText(
         allowStreamingLongSegmentFallback: Bool = true
-    ) -> String? {
+    ) -> (text: String, fromBatch: Bool)? {
         if let activeText = sessionContextActiveText(), !activeText.isEmpty {
             fputs("[StreamingSession] Session-context final segment: \(sessionAudioBuffer.count / ASRAudio.sampleRate)s audio → \(activeText.count) chars\n", stderr)
-            return activeText
+            return (activeText, true)
         }
 
         // Hard guard: avoid giant end-of-session batch retranscribes that can
@@ -1745,12 +1767,12 @@ public final class StreamingSession: @unchecked Sendable {
             let streamed = extractText(rawTokens).trimmingCharacters(in: .whitespacesAndNewlines)
             if !streamed.isEmpty {
                 fputs("[StreamingSession] Finalize using streaming text (segment too long: \(audioBuffer.count / ASRAudio.sampleRate)s)\n", stderr)
-                return streamed
+                return (streamed, false)
             }
             return nil
         }
 
-        return batchRetranscribeActiveSegment(reason: "finalization")
+        return batchRetranscribeActiveSegment(reason: "finalization").map { ($0, true) }
     }
 
     private func sessionContextActiveText() -> String? {

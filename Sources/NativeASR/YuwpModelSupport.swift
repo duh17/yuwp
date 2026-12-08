@@ -1,11 +1,12 @@
 import Foundation
+import YuwpModelCatalog
 
 public enum YuwpModelSupport {
     public static let yuwpDefaultsDomain = "com.yuwp.app"
     public static let defaultModelSpec = "mlx-community/Qwen3-ASR-0.6B-4bit"
     public static let defaultAlignerSpec = "mlx-community/Qwen3-ForcedAligner-0.6B-8bit"
-    public static let supportedPublicModelIDs = ["qwen3-asr-0.6b", "qwen3-asr-1.7b"]
-
+    /// The id `/v1/info` has always reported as `model_id`: any Qwen3-ASR 0.6B or
+    /// 1.7B spec maps to its size, whatever the quantization.
     public static func publicModelID(for spec: String?) -> String? {
         guard let spec else { return nil }
         let normalized = spec.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -13,10 +14,6 @@ public enum YuwpModelSupport {
         if normalized.contains("qwen3-asr-0.6b") { return "qwen3-asr-0.6b" }
         if normalized.contains("qwen3-asr-1.7b") { return "qwen3-asr-1.7b" }
         return nil
-    }
-
-    public static func isSupportedPublicModelID(_ modelID: String) -> Bool {
-        supportedPublicModelIDs.contains(modelID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
     }
 
     public static func resolveConfiguredModelURL(explicitSpec: String?) -> URL? {
@@ -77,38 +74,7 @@ public enum YuwpModelSupport {
     }
 
     private static func huggingFaceSnapshot(for repoId: String) -> URL? {
-        guard isRepoId(repoId) else { return nil }
-        let parts = repoId.split(separator: "/", maxSplits: 1).map(String.init)
-        guard parts.count == 2 else { return nil }
-
-        let roots = [
-            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".cache/huggingface/hub", isDirectory: true),
-            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches/huggingface/hub", isDirectory: true),
-        ]
-
-        for root in roots {
-            let snapshotsDir = root
-                .appendingPathComponent("models--\(parts[0])--\(parts[1])", isDirectory: true)
-                .appendingPathComponent("snapshots", isDirectory: true)
-
-            guard let snapshots = try? FileManager.default.contentsOfDirectory(
-                at: snapshotsDir,
-                includingPropertiesForKeys: [.contentModificationDateKey],
-                options: [.skipsHiddenFiles]
-            ) else { continue }
-
-            let sorted = snapshots.sorted {
-                let left = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-                let right = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-                return left > right
-            }
-
-            if let match = sorted.first(where: isValidModelDirectory(_:)) {
-                return match
-            }
-        }
-
-        return nil
+        HuggingFaceCache.snapshot(forRepoId: repoId, isValid: isValidModelDirectory(_:))
     }
 
     /// config.json, single-file or sharded safetensors, and a BPE vocabulary or tokenizer.json.

@@ -29,11 +29,14 @@ public struct StreamCreateBody: Equatable, Sendable {
     public let endpointingMs: Int?
     /// False when the client sent `stream_config.default_hints: false` to skip the dictionary.
     public let defaultHints: Bool
+    /// The client's `model`, when it is a string; the manager decides whether it applies.
+    public let model: String?
 
-    public init(contextualStrings: [String], endpointingMs: Int? = nil, defaultHints: Bool = true) {
+    public init(contextualStrings: [String], endpointingMs: Int? = nil, defaultHints: Bool = true, model: String? = nil) {
         self.contextualStrings = contextualStrings
         self.endpointingMs = endpointingMs
         self.defaultHints = defaultHints
+        self.model = model
     }
 }
 
@@ -66,7 +69,9 @@ public func parseStreamCreateBody(_ data: Data) -> Result<StreamCreateBody, Stre
         return .failure(.invalidEndpointing)
     }
     return validateContextualPhrases(dto.phrases ?? []).map {
-        StreamCreateBody(contextualStrings: $0, endpointingMs: dto.endpointingMs, defaultHints: dto.defaultHints)
+        StreamCreateBody(
+            contextualStrings: $0, endpointingMs: dto.endpointingMs, defaultHints: dto.defaultHints, model: dto.model
+        )
     }
 }
 
@@ -106,8 +111,10 @@ private struct StreamCreateRequestDTO: Decodable {
     var phrases: [String]?
     var endpointingMs: Int?
     var defaultHints = true
+    var model: String?
 
     enum CodingKeys: String, CodingKey {
+        case model
         case streamConfig = "stream_config"
     }
 
@@ -119,6 +126,8 @@ private struct StreamCreateRequestDTO: Decodable {
             throw StreamCreateBodyError.bodyNotObject
         }
 
+        // Tolerant: a model that is not a string is treated as absent.
+        model = try? container.decodeIfPresent(String.self, forKey: .model)
         guard container.contains(.streamConfig) else { return }
         if try container.decodeNil(forKey: .streamConfig) {
             throw StreamCreateBodyError.streamConfigNotObject

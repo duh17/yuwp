@@ -34,19 +34,23 @@ public struct ASRIPCRequest: Sendable, Codable, Equatable {
     public let sessionID: String?
     public let language: String?
     public let contextualStrings: [String]
+    /// `create` only: a Yuwp model id for the session's stop pass.
+    public let model: String?
 
     public init(
         id: UInt64,
         command: ASRIPCCommand,
         sessionID: String? = nil,
         language: String? = nil,
-        contextualStrings: [String] = []
+        contextualStrings: [String] = [],
+        model: String? = nil
     ) {
         self.id = id
         self.command = command
         self.sessionID = sessionID
         self.language = language
         self.contextualStrings = contextualStrings
+        self.model = model
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -55,6 +59,7 @@ public struct ASRIPCRequest: Sendable, Codable, Equatable {
         case sessionID = "session_id"
         case language
         case contextualStrings = "contextual_strings"
+        case model
     }
 
     public init(from decoder: Decoder) throws {
@@ -64,6 +69,7 @@ public struct ASRIPCRequest: Sendable, Codable, Equatable {
         sessionID = try container.decodeIfPresent(String.self, forKey: .sessionID)
         language = try container.decodeIfPresent(String.self, forKey: .language)
         contextualStrings = try container.decodeIfPresent([String].self, forKey: .contextualStrings) ?? []
+        model = try container.decodeIfPresent(String.self, forKey: .model)
     }
 }
 
@@ -83,6 +89,8 @@ public struct ASRIPCResponse: Sendable, Codable, Equatable {
     public let updateKind: String?
     public let batchCorrected: Bool?
     public let isFinal: Bool?
+    /// `stop` only: the model that ran the final pass.
+    public let batchModel: String?
 
     public init(
         id: UInt64,
@@ -99,7 +107,8 @@ public struct ASRIPCResponse: Sendable, Codable, Equatable {
         activeText: String? = nil,
         updateKind: String? = nil,
         batchCorrected: Bool? = nil,
-        isFinal: Bool? = nil
+        isFinal: Bool? = nil,
+        batchModel: String? = nil
     ) {
         self.id = id
         self.ok = ok
@@ -116,6 +125,7 @@ public struct ASRIPCResponse: Sendable, Codable, Equatable {
         self.updateKind = updateKind
         self.batchCorrected = batchCorrected
         self.isFinal = isFinal
+        self.batchModel = batchModel
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -134,6 +144,7 @@ public struct ASRIPCResponse: Sendable, Codable, Equatable {
         case updateKind = "update_kind"
         case batchCorrected = "batch_corrected"
         case isFinal = "is_final"
+        case batchModel = "batch_model"
     }
 }
 

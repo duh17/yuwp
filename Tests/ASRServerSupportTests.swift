@@ -42,6 +42,30 @@ struct ASRServerSupportTests {
         #expect(config.vadEnabled)
     }
 
+    @Test func cliParserCollectsEveryKeepLoadedAndTheMemoryBudget() throws {
+        let config = try parseASRServerCLI(arguments: [
+            "--keep-loaded", "cohere-transcribe-2", "--model-memory-budget", "12.5",
+            "--keep-loaded", "/models/nano",
+        ])
+        #expect(config.keepLoaded == ["cohere-transcribe-2", "/models/nano"])
+        #expect(config.modelMemoryBudgetBytes == 12_500_000_000)
+        #expect(try parseASRServerCLI(arguments: []).modelMemoryBudgetBytes == nil)
+    }
+
+    @Test(arguments: ["0", "-4", "lots", "inf", "nan"])
+    func cliParserRejectsAnInvalidMemoryBudget(value: String) {
+        #expect(throws: ASRServerCLIError.invalidModelMemoryBudget(value)) {
+            try parseASRServerCLI(arguments: ["--model-memory-budget", value])
+        }
+    }
+
+    @Test(arguments: ["--keep-loaded", "--model-memory-budget"])
+    func cliParserRejectsAModelFlagWithoutAValue(flag: String) {
+        #expect(throws: ASRServerCLIError.missingValue(flag: flag)) {
+            try parseASRServerCLI(arguments: [flag])
+        }
+    }
+
     @Test func cliParserRejectsInvalidBatchChunking() {
         #expect(throws: ASRServerCLIError.invalidBatchChunking("nope")) {
             try parseASRServerCLI(arguments: ["--batch-chunking", "nope"])
@@ -482,8 +506,10 @@ struct ASRServerSupportTests {
         let response = routeRequest(request, context: context)
         let json = try #require(try JSONSerialization.jsonObject(with: response.body) as? [String: Any])
         let error = try #require(json["error"] as? [String: Any])
-        #expect(response.status == 400)
+        #expect(response.status == 404)
+        #expect(error["code"] as? String == "model_not_found")
         #expect(error["param"] as? String == "model")
+        #expect(manager.transcribeCallCount == 0)
     }
 
     @Test func streamRoutesDelegateToManager() throws {
@@ -733,7 +759,7 @@ struct ASRServerSupportTests {
         let batch = MockBatchTranscriber(name: "batch", text: "from the batch role")
         let manager = StreamingSessionManager(transcriber: live, batchTranscriber: batch)
 
-        let sid = try #require(manager.create() as String?)
+        let sid = manager.create().sessionID
         _ = manager.feed(sid, pcmData: Data(repeating: 0, count: 640))
         let stopped = try #require(manager.stop(sid))
 
@@ -747,7 +773,7 @@ struct ASRServerSupportTests {
         let offManager = StreamingSessionManager(
             transcriber: offLive, batchTranscriber: batch, batchRetranscribeEnabled: false
         )
-        let offSID = try #require(offManager.create() as String?)
+        let offSID = offManager.create().sessionID
         _ = offManager.feed(offSID, pcmData: Data(repeating: 0, count: 640))
         let offStopped = try #require(offManager.stop(offSID))
 
@@ -791,6 +817,9 @@ struct ASRServerSupportTests {
 }
 
 private final class FakeManager: ASRServing, @unchecked Sendable {
+
+    let models = ASRModelPool()
+    func batchService(for model: InstalledASRModel) throws -> any BatchTranscriptionServing { self }
     var createdSessionID = "fake-session"
     var feedResponse: [String: Any]? = nil
     var stopResponse: [String: Any]? = nil
@@ -805,10 +834,10 @@ private final class FakeManager: ASRServing, @unchecked Sendable {
     var lastCreatedLanguage: String?
     var lastCreatedContextualStrings: [String] = []
 
-    func create(language: String?, contextualStrings: [String], endpointingMs: Int?) -> String {
+    func create(language: String?, contextualStrings: [String], endpointingMs: Int?, model: String?) -> SessionCreateResult {
         lastCreatedLanguage = language
         lastCreatedContextualStrings = contextualStrings
-        return createdSessionID
+        return SessionCreateResult(sessionID: createdSessionID, contextApplied: !contextualStrings.isEmpty)
     }
 
     func feed(_ sid: String, pcmData: Data) -> [String: Any]? {

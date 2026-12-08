@@ -258,69 +258,6 @@ private func loadDefaultVAD() -> SileroVAD? {
     try? SileroVAD()
 }
 
-private final class LocalBatchTranscriptionService: BatchTranscriptionServing, @unchecked Sendable {
-    private let transcriber: any BatchASRTranscriber
-    private let inferenceLock = NSLock()
-
-    init(transcriber: any BatchASRTranscriber) {
-        self.transcriber = transcriber
-    }
-
-    var hasR2T2BatchDelimiter: Bool { transcriber.descriptor.family == .confucius4R2T2 }
-
-    func transcribeChunk(audio: [Float], language: String?, temperature: Float, task: BatchASRTask) throws -> TranscriptionResult {
-        inferenceLock.lock()
-        defer { inferenceLock.unlock() }
-        return try transcriber.transcribe(
-            audio: audio,
-            request: BatchASRRequest(language: language, temperature: temperature, task: task)
-        )
-    }
-
-    func subtitleItems(
-        audio: [Float],
-        transcript: String?,
-        language: String?,
-        temperature: Float,
-        aligner: ForcedAligner
-    ) throws -> (transcript: String, language: String, items: [ForcedAlignItem]) {
-        let trimmedTranscript = transcript?.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        inferenceLock.lock()
-        defer { inferenceLock.unlock() }
-
-        let resolvedTranscript: String
-        let resolvedLanguage: String
-        if let trimmedTranscript, !trimmedTranscript.isEmpty {
-            resolvedTranscript = trimmedTranscript
-            resolvedLanguage = language ?? "English"
-        } else {
-            let result = try transcriber.transcribe(
-                audio: audio, request: BatchASRRequest(language: language, temperature: temperature)
-            )
-            resolvedTranscript = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            resolvedLanguage = language ?? result.language ?? "English"
-        }
-
-        guard !resolvedTranscript.isEmpty else {
-            return (resolvedTranscript, resolvedLanguage, [])
-        }
-
-        let items = aligner.align(audio: audio, text: resolvedTranscript, language: resolvedLanguage)
-        return (resolvedTranscript, resolvedLanguage, items)
-    }
-
-    func nativeTimedItems(
-        audio: [Float], transcript: String?, language: String?, temperature: Float
-    ) throws -> TimedTranscription {
-        inferenceLock.lock()
-        defer { inferenceLock.unlock() }
-        return try transcriber.timedTranscription(
-            audio: audio, request: BatchASRRequest(language: language, temperature: temperature), transcript: transcript
-        )
-    }
-}
-
 /// Which mechanism times the words for this invocation. Planning it separately from
 /// loading keeps `none` provably off the aligner path: only `.aligner` loads it.
 enum SubtitleTimingPlan: Equatable {
@@ -364,7 +301,7 @@ private func run(config: CLIConfig) throws {
         timestamps = try loadDefaultAligner().map { .aligner($0) }
     }
     let vad = loadDefaultVAD()
-    let service = LocalBatchTranscriptionService(transcriber: transcriber)
+    let service = LockedBatchTranscriptionService(transcriber: transcriber)
 
     let audio = try loadAudioFile(audioURL)
     let audioDuration = Double(audio.count) / Double(ASRAudio.sampleRate)
