@@ -12,6 +12,9 @@
 //                [--repeats N] [--timing] [--lookahead N]
 //       CohereTranscriber.profile per clip (phases with barriers, graph sizes, the product's queued decode),
 //       plus the unbarriered transcribe (and timedTranscription with --timing) of the same clip.
+//   cohere-bench tokens --model <dir> --manifest <m.jsonl> --out <t.jsonl> [--repeats N]
+//       Greedy token ids per 35 s chunk for each clip ({"id", "wav", "language"?} per line; English by default),
+//       the token-identity check of speed work, and the median of N warm `transcribe` calls per clip.
 //   cohere-bench quant --model <dir> --out <q.json>
 //       Load-time quantization of the decoder's per-step matrices (the shapes config.json gives) at 8 and 4 bits,
 //       group 32 (the cost a load-time 4-bit decoder adds), and the matrix-vector time of one decoder step's
@@ -287,6 +290,44 @@ do {
         ]
         try writeJSON(meta, to: outPath + ".meta.json")
         print(String(format: "%.0f s of audio in %.1f s: %.1fx real time", audioS, procS, audioS / max(procS, 1e-9)))
+
+    case "tokens":
+        guard let cohere = transcriber as? CohereTranscriber else { fail("tokens needs a Cohere Transcribe 2 model") }
+        guard let manifestPath = option("--manifest", args) else { fail("tokens needs --manifest") }
+        let repeats = option("--repeats", args).flatMap(Int.init) ?? 3
+        let rows = try String(contentsOfFile: manifestPath, encoding: .utf8).split(separator: "\n").compactMap {
+            try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]
+        }
+        let loadBefore = loadAverage()
+        FileManager.default.createFile(atPath: outPath, contents: nil)
+        let out = try FileHandle(forWritingTo: URL(fileURLWithPath: outPath))
+        for row in rows {
+            guard let id = row["id"] as? String, let wav = row["wav"] as? String else { continue }
+            let clipLanguage = row["language"] as? String ?? language
+            let audio = try loadAudioFile(URL(fileURLWithPath: wav))
+            let tokens = try cohere.greedyTokenIDs(audio: audio, language: clipLanguage)  // also warms this shape
+            let clipRequest = BatchASRRequest(language: clipLanguage)
+            var times: [Double] = []
+            for _ in 0 ..< repeats {
+                let start = DispatchTime.now().uptimeNanoseconds
+                _ = try cohere.transcribe(audio: audio, request: clipRequest)
+                times.append(seconds(since: start) * 1000)
+            }
+            let record: [String: Any] = [
+                "id": id, "language": clipLanguage, "dur": Double(audio.count) / 16000, "tokens": tokens,
+                "ms": times,
+            ]
+            out.write(try JSONSerialization.data(withJSONObject: record))
+            out.write(Data("\n".utf8))
+        }
+        try out.close()
+        let meta: [String: Any] = [
+            "model": modelPath, "repeats": repeats, "load_s": loadS, "loadavg_1m_start": loadBefore,
+            "loadavg_1m_end": loadAverage(), "peak_footprint_bytes": footprint().peak,
+            "mlx_peak_memory_bytes": MLX.Memory.peakMemory, "chip": chipName(),
+        ]
+        try writeJSON(meta, to: outPath + ".meta.json")
+        print("tokens for \(rows.count) clips -> \(outPath)")
 
     case "profile":
         guard let cohere = transcriber as? CohereTranscriber else { fail("profile needs a Cohere Transcribe 2 model") }

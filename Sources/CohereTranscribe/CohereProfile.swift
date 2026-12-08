@@ -161,6 +161,15 @@ extension CohereTranscriber {
         return profile
     }
 
+    /// Greedy token ids of each 35 s chunk, as `transcribe` decodes them: the
+    /// token-identity check of speed work (`cohere-bench tokens`).
+    public func greedyTokenIDs(audio: [Float], language: String?) throws -> [[Int]] {
+        let language = Self.promptLanguage(language)
+        return try CohereAudioFrontEnd.chunkRanges(audio).map {
+            try transcribeTokens(audio: Array(audio[$0]), language: language, maxNewTokens: nil)
+        }
+    }
+
     /// Primitive names in the unevaluated graph that produces `outputs`.
     static func primitives(_ outputs: [MLXArray]) -> [String: Int] {
         var counts: [String: Int] = [:]
