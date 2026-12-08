@@ -124,10 +124,18 @@ struct CohereLinear {
         if let bias { return y + bias }
         return y
     }
+
+    /// `residual + self(x)`, the product and the residual sum in one kernel.
+    func callAsFunction(_ x: MLXArray, residual: MLXArray) -> MLXArray {
+        let y = addMM(residual, x, weight.T)
+        if let bias { return y + bias }
+        return y
+    }
 }
 
-/// RMSNorm exactly as transformers' `CohereAsrV2RMSNorm`: variance and
-/// reciprocal square root in float32, scale in the input dtype.
+/// RMSNorm as transformers' `CohereAsrV2RMSNorm`, in MLX's fused kernel: variance
+/// and reciprocal square root in float32, the normalized value cast to the input
+/// dtype before the weight scales it, as the reference does.
 struct CohereRMSNorm {
     let weight: MLXArray
     let eps: Float
@@ -135,10 +143,7 @@ struct CohereRMSNorm {
     var tensors: [MLXArray] { [weight] }
 
     func callAsFunction(_ x: MLXArray) -> MLXArray {
-        let dtype = x.dtype
-        let variance = mean(square(x.asType(.float32)), axis: -1, keepDims: true)
-        let normalized = x.asType(.float32) * rsqrt(variance + eps)
-        return weight * normalized.asType(dtype)
+        MLXFast.rmsNorm(x, weight: weight, eps: eps)
     }
 }
 

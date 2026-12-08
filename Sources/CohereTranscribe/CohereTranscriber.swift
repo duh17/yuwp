@@ -79,25 +79,32 @@ public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
         // `hasTimestampHead`: the config declares the heads and the alignment
         // tokenizer ships with them.
         let alignmentHead = descriptor.hasTimestampHead ? config.alignmentHead : nil
-        let weights = try CohereWeights(directory: directory, alignmentHeads: alignmentHead != nil)
-        let encoder = try CohereEncoder(config: config.encoder, weights: weights)
-        let decoder = try CohereDecoder(config: config.decoder, weights: weights)
-        let timer = try alignmentHead.map { head in
-            try CohereWordTimer(
-                heads: CohereAlignmentHeads(config: head, weights: weights),
-                tokenizer: tokenizer,
-                alignmentTokenizer: ASRTokenizerLoader.load(
-                    from: directory.appendingPathComponent(ASRModelDescriptor.cohereAlignmentTokenizerDirectory)
-                ),
-                parameters: .load(from: directory)
-            )
-        }
-        try weights.validate()
+        // The checkpoint's arrays load lazily and the weights object is released
+        // before the graph's tensors are evaluated, so a tensor built from others
+        // (stacked projections, folded scales) does not keep its sources resident.
+        let (encoder, decoder, timer) = try {
+            let weights = try CohereWeights(directory: directory, alignmentHeads: alignmentHead != nil)
+            let encoder = try CohereEncoder(config: config.encoder, weights: weights)
+            let decoder = try CohereDecoder(config: config.decoder, weights: weights)
+            let timer = try alignmentHead.map { head in
+                try CohereWordTimer(
+                    heads: CohereAlignmentHeads(config: head, weights: weights),
+                    tokenizer: tokenizer,
+                    alignmentTokenizer: ASRTokenizerLoader.load(
+                        from: directory.appendingPathComponent(ASRModelDescriptor.cohereAlignmentTokenizerDirectory)
+                    ),
+                    parameters: .load(from: directory)
+                )
+            }
+            try weights.validate()
+            return (encoder, decoder, timer)
+        }()
         let promptIDs = try promptIDs(config: config, tokenizer: tokenizer)
         // Evaluate what the graph holds, not the raw safetensors arrays: the
         // transposed convolutions and folded BatchNorm parameters are lazy until
         // then, while the unused featurizer tensors need no evaluation at all.
         eval(encoder.tensors + decoder.tensors + (timer?.heads.tensors ?? []))
+        MLX.Memory.clearCache()
         fputs("[Cohere] Model loaded in \(String(format: "%.1f", Date().timeIntervalSince(started)))s\n", stderr)
         return CohereTranscriber(
             descriptor: descriptor, config: config, encoder: encoder, decoder: decoder, tokenizer: tokenizer,
@@ -373,22 +380,15 @@ public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
         // The batch pass normalizes the request language the same way: `Chinese`,
         // `ja-JP` and `EN` all have to reach their prompt token, not `<|unklang|>`.
         let prompt = promptTokenIDs(language: language)
-        var cache = CohereDecoderCache(layers: config.decoder.layers)
+        var cache = decoder.makeCache()
         let prefillStart = Date()
-        var logits = decoder(
-            inputIDs: prompt.map(Int32.init), cachedTokens: 0, cache: &cache, cross: cross
-        )
+        var logits = decoder(inputIDs: prompt.map(Int32.init), cache: &cache, cross: cross)
         eval(logits)
         let prefillMs = Date().timeIntervalSince(prefillStart) * 1000
 
-        let limit = min(
-            maxNewTokens ?? Self.maxSequenceLength,
-            max(0, Self.maxSequenceLength - prompt.count),
-            config.decoder.maxPositionEmbeddings - prompt.count
-        )
+        let limit = min(maxNewTokens ?? Self.maxSequenceLength, max(0, decoder.maxSequenceLength - prompt.count))
         let decodeStart = Date()
         var generated: [Int] = []
-        var cached = prompt.count
         while generated.count < limit {
             // `.item` evaluates the graph, so the logits need no extra eval here.
             let next = argMax(logits, axis: -1).item(Int.self)
@@ -396,10 +396,7 @@ public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
             generated.append(next)
             if stopOnRepetition, Self.isRepeating(generated) { break }
             guard generated.count < limit else { break }
-            logits = decoder(
-                inputIDs: [Int32(next)], cachedTokens: cached, cache: &cache, cross: cross
-            )
-            cached += 1
+            logits = decoder(inputIDs: [Int32(next)], cache: &cache, cross: cross)
         }
         return (generated, prefillMs, Date().timeIntervalSince(decodeStart) * 1000)
     }

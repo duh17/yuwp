@@ -199,23 +199,43 @@ struct CohereEncoderBlock {
 }
 
 /// SwiGLU feed-forward: `down(silu(gate(x)) * up(x))`, all three with a bias in
-/// the encoder.
+/// the encoder. The gate and up projections are stacked at load into one matrix
+/// (and one bias), so one product serves both.
 struct CohereFeedForward {
-    private let gate: CohereLinear
-    private let up: CohereLinear
+    private let gateUp: CohereLinear
     private let down: CohereLinear
 
     init(prefix: String, bias use: CohereWeights.Bias = .optional, weights: CohereWeights) throws {
-        gate = try weights.linear(prefix + ".gate_proj", bias: use)
-        up = try weights.linear(prefix + ".up_proj", bias: use)
+        let gate = try weights.linear(prefix + ".gate_proj", bias: use)
+        let up = try weights.linear(prefix + ".up_proj", bias: use)
+        gateUp = CohereLinear(
+            weight: concatenated([gate.weight, up.weight], axis: 0),
+            bias: gate.bias.flatMap { gateBias in up.bias.map { concatenated([gateBias, $0]) } }
+        )
         down = try weights.linear(prefix + ".down_proj", bias: use)
     }
 
     func callAsFunction(_ x: MLXArray) -> MLXArray {
-        down(cohereSilu(gate(x)) * up(x))
+        down(activated(x))
     }
 
-    var tensors: [MLXArray] { gate.tensors + up.tensors + down.tensors }
+    /// `residual + self(x)`, the down projection and the residual sum in one kernel.
+    func callAsFunction(_ x: MLXArray, residual: MLXArray) -> MLXArray {
+        down(activated(x), residual: residual)
+    }
+
+    private func activated(_ x: MLXArray) -> MLXArray {
+        let projected = gateUp(x)
+        let width = projected.dim(-1) / 2
+        return cohereSwiGLU([projected[.ellipsis, ..<width], projected[.ellipsis, width...]])[0]
+    }
+
+    var tensors: [MLXArray] { gateUp.tensors + down.tensors }
+}
+
+/// `silu(gate) * up` in one fused elementwise kernel.
+private let cohereSwiGLU = compile(shapeless: true) { (arrays: [MLXArray]) -> [MLXArray] in
+    [cohereSilu(arrays[0]) * arrays[1]]
 }
 
 /// Bidirectional self-attention with per-head QK RMSNorm and rotary embeddings.

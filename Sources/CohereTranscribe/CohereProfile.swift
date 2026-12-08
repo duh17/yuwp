@@ -107,24 +107,21 @@ extension CohereTranscriber {
 
         let cross = decoder.crossState(encoderHidden: encoded.hidden, validFrames: encoded.validFrames)
         profile.crossBuildMs = lap()
-        eval(cross.keys + cross.values + [cross.mask])
+        eval(cross.keys + cross.values)
         profile.crossEvalMs = lap()
         profile.syncs += 1
 
         let prompt = promptTokenIDs(language: language)
         profile.promptTokens = prompt.count
-        let limit = min(
-            Self.maxSequenceLength - prompt.count, config.decoder.maxPositionEmbeddings - prompt.count
-        )
-        var cache = CohereDecoderCache(layers: config.decoder.layers)
-        var logits = decoder(inputIDs: prompt.map(Int32.init), cachedTokens: 0, cache: &cache, cross: cross)
+        let limit = decoder.maxSequenceLength - prompt.count
+        var cache = decoder.makeCache()
+        var logits = decoder(inputIDs: prompt.map(Int32.init), cache: &cache, cross: cross)
         profile.prefillBuildMs = lap()
         eval(logits)
         profile.prefillEvalMs = lap()
         profile.syncs += 1
 
         var generated: [Int] = []
-        var cached = prompt.count
         while generated.count < limit {
             let next = argMax(logits, axis: -1).item(Int.self)
             profile.decodeSyncMs += lap()
@@ -133,14 +130,13 @@ extension CohereTranscriber {
             if next == config.decoder.eosTokenID { break }
             generated.append(next)
             guard generated.count < limit else { break }
-            logits = decoder(inputIDs: [Int32(next)], cachedTokens: cached, cache: &cache, cross: cross)
+            logits = decoder(inputIDs: [Int32(next)], cache: &cache, cross: cross)
             profile.decodeBuildMs += lap()
             profile.decodeBuildThreadCPUMs += lapCPUMs
             if generated.count == 1 {
                 profile.decoderStepPrimitives = Self.primitives([logits])
                 _ = lap()
             }
-            cached += 1
         }
         profile.tokens = generated.count
 
@@ -175,16 +171,15 @@ extension CohereTranscriber {
         let start = DispatchTime.now().uptimeNanoseconds
         let cpuStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
         var hostNs: UInt64 = 0
-        var cache = CohereDecoderCache(layers: config.decoder.layers)
+        var cache = decoder.makeCache()
         var mark = DispatchTime.now().uptimeNanoseconds
-        let logits = decoder(inputIDs: MLXArray(prompt.map(Int32.init)), cachedTokens: 0, cache: &cache, cross: cross)
+        let logits = decoder(inputIDs: MLXArray(prompt.map(Int32.init)), cache: &cache, cross: cross)
         var next = argMax(logits, axis: -1).asType(.int32)
         asyncEval(next)
         hostNs += DispatchTime.now().uptimeNanoseconds - mark
         var queued: [MLXArray] = [next]
         var tokens: [Int] = []
         var syncs = 0
-        var cached = prompt.count
         var finished = false
         while !finished {
             // Read the oldest queued token once `lookahead` steps are in flight.
@@ -197,12 +192,11 @@ extension CohereTranscriber {
             }
             if finished || queued.count >= limit { continue }
             mark = DispatchTime.now().uptimeNanoseconds
-            let stepLogits = decoder(inputIDs: next.reshaped(1), cachedTokens: cached, cache: &cache, cross: cross)
+            let stepLogits = decoder(inputIDs: next.reshaped(1), cache: &cache, cross: cross)
             next = argMax(stepLogits, axis: -1).asType(.int32)
             asyncEval(next)
             hostNs += DispatchTime.now().uptimeNanoseconds - mark
             queued.append(next)
-            cached += 1
         }
         let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
         let cpuMs = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - cpuStart) / 1e6
