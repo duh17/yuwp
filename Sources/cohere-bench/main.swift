@@ -9,8 +9,8 @@
 //       pipeline: BatchTranscriptionPipeline.transcribe, the path `yuwp-asr transcribe` and the server's
 //                 batch endpoint take (Silero VAD only for a model that does not segment long audio itself).
 //   cohere-bench profile --model <dir> (--audio <file>... | --manifest <m.jsonl> [--every K]) --out <p.json>
-//                [--repeats N] [--timing]
-//       CohereTranscriber.profile per clip (phases with barriers, graph sizes, GPU-side-argmax lookahead decode),
+//                [--repeats N] [--timing] [--lookahead N]
+//       CohereTranscriber.profile per clip (phases with barriers, graph sizes, the product's queued decode),
 //       plus the unbarriered transcribe (and timedTranscription with --timing) of the same clip.
 //   cohere-bench quant --model <dir> --out <q.json>
 //       Load-time quantization of the decoder's per-step matrices (the shapes config.json gives) at 8 and 4 bits,
@@ -292,6 +292,7 @@ do {
         guard let cohere = transcriber as? CohereTranscriber else { fail("profile needs a Cohere Transcribe 2 model") }
         let timing = args.contains("--timing")
         let repeats = option("--repeats", args).flatMap(Int.init) ?? 1
+        let lookahead = option("--lookahead", args).flatMap(Int.init) ?? CohereTranscriber.decodeLookahead
         var clips = values("--audio", args).map { Clip(id: URL(fileURLWithPath: $0).lastPathComponent, path: $0) }
         if let manifestPath = option("--manifest", args) {
             let every = option("--every", args).flatMap(Int.init) ?? 1
@@ -302,9 +303,9 @@ do {
         let encoder = JSONEncoder()
         for clip in clips {
             let audio = try loadAudioFile(URL(fileURLWithPath: clip.path))
-            _ = cohere.profile(audio: audio, language: language, timing: timing)  // warm this shape
+            _ = cohere.profile(audio: audio, language: language, timing: timing, lookahead: lookahead)  // warm this shape
             for index in 0 ..< repeats {
-                let profile = cohere.profile(audio: audio, language: language, timing: timing)
+                let profile = cohere.profile(audio: audio, language: language, timing: timing, lookahead: lookahead)
                 var row = try JSONSerialization.jsonObject(with: encoder.encode(profile)) as? [String: Any] ?? [:]
                 row["totalMs"] = profile.totalMs
                 var start = DispatchTime.now().uptimeNanoseconds

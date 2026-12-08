@@ -380,25 +380,61 @@ public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
         // The batch pass normalizes the request language the same way: `Chinese`,
         // `ja-JP` and `EN` all have to reach their prompt token, not `<|unklang|>`.
         let prompt = promptTokenIDs(language: language)
+        let limit = min(maxNewTokens ?? Self.maxSequenceLength, max(0, decoder.maxSequenceLength - prompt.count))
+        let decoded = greedyDecode(
+            cross: cross, prompt: prompt, limit: limit, lookahead: Self.decodeLookahead,
+            stopOnRepetition: stopOnRepetition
+        )
+        return (decoded.tokens, decoded.prefillMs, decoded.decodeMs)
+    }
+
+    /// Decoder steps the GPU runs ahead of the host's end-of-text check.
+    public static let decodeLookahead = 4
+
+    struct GreedyDecode {
+        var tokens: [Int] = []
+        var prefillMs = 0.0
+        var decodeMs = 0.0
+        /// Decoder steps run after the prompt, those queued past the end included.
+        var steps = 0
+    }
+
+    /// Greedy ids after `prompt`, at most `limit`. Each step's token is chosen on
+    /// the GPU and feeds the next step's embedding without a host round trip;
+    /// steps are queued with `asyncEval`, and the host reads each token
+    /// `lookahead` steps behind the newest, so only the end-of-text check waits.
+    /// The ids are those of a host `argMax` per step; the steps queued past the
+    /// end are wasted work.
+    func greedyDecode(
+        cross: CohereDecoder.CrossState, prompt: [Int], limit: Int, lookahead: Int, stopOnRepetition: Bool
+    ) -> GreedyDecode {
+        var result = GreedyDecode()
+        guard limit > 0 else { return result }
         var cache = decoder.makeCache()
         let prefillStart = Date()
-        var logits = decoder(inputIDs: prompt.map(Int32.init), cache: &cache, cross: cross)
-        eval(logits)
-        let prefillMs = Date().timeIntervalSince(prefillStart) * 1000
+        var next = argMax(decoder(inputIDs: prompt.map(Int32.init), cache: &cache, cross: cross), axis: -1)
+        eval(next)
+        result.prefillMs = Date().timeIntervalSince(prefillStart) * 1000
 
-        let limit = min(maxNewTokens ?? Self.maxSequenceLength, max(0, decoder.maxSequenceLength - prompt.count))
         let decodeStart = Date()
-        var generated: [Int] = []
-        while generated.count < limit {
-            // `.item` evaluates the graph, so the logits need no extra eval here.
-            let next = argMax(logits, axis: -1).item(Int.self)
-            if next == config.decoder.eosTokenID { break }
-            generated.append(next)
-            if stopOnRepetition, Self.isRepeating(generated) { break }
-            guard generated.count < limit else { break }
-            logits = decoder(inputIDs: [Int32(next)], cache: &cache, cross: cross)
+        // Device tokens not yet read, oldest first; `produced` counts every token chosen.
+        var pending = [next]
+        var produced = 1
+        while !pending.isEmpty {
+            while pending.count <= lookahead, produced < limit {
+                next = argMax(decoder(inputIDs: next.reshaped(1), cache: &cache, cross: cross), axis: -1)
+                asyncEval(next)
+                pending.append(next)
+                produced += 1
+                result.steps += 1
+            }
+            let token = pending.removeFirst().item(Int.self)
+            if token == config.decoder.eosTokenID { break }
+            result.tokens.append(token)
+            if stopOnRepetition, Self.isRepeating(result.tokens) { break }
         }
-        return (generated, prefillMs, Date().timeIntervalSince(decodeStart) * 1000)
+        result.decodeMs = Date().timeIntervalSince(decodeStart) * 1000
+        return result
     }
 
     /// A greedy decoder on noise can fall into an N-gram cycle. Detect one from

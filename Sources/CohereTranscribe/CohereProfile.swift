@@ -5,9 +5,9 @@
 // building on the CPU (`…BuildMs`) apart from the wait for the result
 // (`…EvalMs`, MLX's command encoding plus the GPU). The barriers stop phases
 // from overlapping, so the sum is a little above an unbarriered `transcribe`.
-// It then decodes the same chunk again with the next token chosen on the GPU
-// and steps queued ahead (`lookahead…`), which measures what dropping the
-// per-token host sync is worth before any kernel work.
+// It then decodes the same chunk again the way the product does
+// (`greedyDecode`: the next token chosen on the GPU, steps queued ahead;
+// `lookahead…`), against the barriered per-token host sync above.
 
 import Foundation
 import MLX
@@ -51,23 +51,21 @@ public struct CohereChunkProfile: Codable, Sendable {
     public var decoderStepPrimitives: [String: Int] = [:]
     public var encoderPrimitives: [String: Int] = [:]
 
-    /// The same decode with the next token chosen on the GPU (`argMax` stays an
-    /// array), each step queued with `asyncEval`, and the host reading a token
-    /// only `lookahead` steps behind the newest queued one.
+    /// The product's decode of the same chunk (`greedyDecode`): the next token
+    /// chosen on the GPU, each step queued with `asyncEval`, and the host reading
+    /// a token only `lookahead` steps behind the newest queued one. Prefill included.
     public var lookahead = 0
     public var lookaheadDecodeMs = 0.0
-    /// CPU time building the step graphs and in `asyncEval`, within `lookaheadDecodeMs`.
-    public var lookaheadHostMs = 0.0
     /// The calling thread's CPU time over the whole lookahead decode.
     public var lookaheadThreadCPUMs = 0.0
+    /// Decoder steps after the prompt, those queued past the end included.
     public var lookaheadSteps = 0
-    public var lookaheadSyncs = 0
     public var lookaheadTokensMatch = false
 }
 
 extension CohereTranscriber {
     /// Profile one chunk of `audio` (at most 35 s) as the batch path decodes it.
-    public func profile(audio: [Float], language: String?, timing: Bool, lookahead: Int = 8) -> CohereChunkProfile {
+    public func profile(audio: [Float], language: String?, timing: Bool, lookahead: Int = decodeLookahead) -> CohereChunkProfile {
         precondition(CohereAudioFrontEnd.chunkRanges(audio).count == 1, "profile one chunk (at most 35 s)")
         let language = Self.promptLanguage(language)
         var profile = CohereChunkProfile()
@@ -149,58 +147,18 @@ extension CohereTranscriber {
             profile.syncs += 1
         }
 
-        let pipelined = lookaheadDecode(cross: cross, prompt: prompt, limit: limit, lookahead: lookahead)
+        let clock0 = DispatchTime.now().uptimeNanoseconds
+        let cpu0 = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        let pipelined = greedyDecode(
+            cross: cross, prompt: prompt, limit: limit, lookahead: lookahead, stopOnRepetition: false
+        )
         profile.lookahead = lookahead
-        profile.lookaheadDecodeMs = pipelined.ms
-        profile.lookaheadHostMs = pipelined.hostMs
-        profile.lookaheadThreadCPUMs = pipelined.cpuMs
+        profile.lookaheadDecodeMs = Double(DispatchTime.now().uptimeNanoseconds - clock0) / 1e6
+        profile.lookaheadThreadCPUMs = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - cpu0) / 1e6
         profile.lookaheadSteps = pipelined.steps
-        profile.lookaheadSyncs = pipelined.syncs
         profile.lookaheadTokensMatch = pipelined.tokens == generated
         MLX.Memory.clearCache()
         return profile
-    }
-
-    /// Greedy decode from the prompt with no per-token host wait: each step's
-    /// token is `argMax` on the GPU and feeds the next step's embedding lookup
-    /// lazily; the host checks for EOS `lookahead` steps behind. Steps queued
-    /// past EOS are wasted work, as in cohere-metal.
-    private func lookaheadDecode(
-        cross: CohereDecoder.CrossState, prompt: [Int], limit: Int, lookahead: Int
-    ) -> (tokens: [Int], ms: Double, hostMs: Double, cpuMs: Double, steps: Int, syncs: Int) {
-        let start = DispatchTime.now().uptimeNanoseconds
-        let cpuStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
-        var hostNs: UInt64 = 0
-        var cache = decoder.makeCache()
-        var mark = DispatchTime.now().uptimeNanoseconds
-        let logits = decoder(inputIDs: MLXArray(prompt.map(Int32.init)), cache: &cache, cross: cross)
-        var next = argMax(logits, axis: -1).asType(.int32)
-        asyncEval(next)
-        hostNs += DispatchTime.now().uptimeNanoseconds - mark
-        var queued: [MLXArray] = [next]
-        var tokens: [Int] = []
-        var syncs = 0
-        var finished = false
-        while !finished {
-            // Read the oldest queued token once `lookahead` steps are in flight.
-            while queued.count > tokens.count + lookahead || (queued.count >= limit && queued.count > tokens.count) {
-                let token = queued[tokens.count].item(Int.self)
-                syncs += 1
-                if token == config.decoder.eosTokenID { finished = true; break }
-                tokens.append(token)
-                if tokens.count >= limit { finished = true; break }
-            }
-            if finished || queued.count >= limit { continue }
-            mark = DispatchTime.now().uptimeNanoseconds
-            let stepLogits = decoder(inputIDs: next.reshaped(1), cache: &cache, cross: cross)
-            next = argMax(stepLogits, axis: -1).asType(.int32)
-            asyncEval(next)
-            hostNs += DispatchTime.now().uptimeNanoseconds - mark
-            queued.append(next)
-        }
-        let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
-        let cpuMs = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - cpuStart) / 1e6
-        return (tokens, ms, Double(hostNs) / 1e6, cpuMs, queued.count, syncs)
     }
 
     /// Primitive names in the unevaluated graph that produces `outputs`.
