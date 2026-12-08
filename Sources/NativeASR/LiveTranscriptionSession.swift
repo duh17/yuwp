@@ -20,6 +20,26 @@ public protocol LiveTranscriptionSession: AnyObject, Sendable {
     /// Finish with no pending audio: the same text `finishOnStop` would return.
     func finalize() -> String
     var processedChunkCount: Int { get }
+    /// The committed words with their times, for a session whose model times
+    /// them; empty otherwise.
+    var committedWords: [LiveWord] { get }
+}
+
+extension LiveTranscriptionSession {
+    public var committedWords: [LiveWord] { [] }
+}
+
+/// A committed live word and where it was spoken, in seconds from the session's start.
+public struct LiveWord: Sendable, Equatable {
+    public let word: String
+    public let start: Double
+    public let end: Double
+
+    public init(word: String, start: Double, end: Double) {
+        self.word = word
+        self.start = start
+        self.end = end
+    }
 }
 
 /// A server's batch role that can run one session's stop pass on a model the

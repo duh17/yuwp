@@ -149,6 +149,8 @@ private final class ManagedStreamingSession: @unchecked Sendable {
     let gate = SessionOperationGate()
     var pendingAudio = StreamingAudioAccumulator()
     var preview = FirstPartialPreview()
+    /// Timed committed words already sent (`words`).
+    var reportedWordCount = 0
     var lastActivity: Date
     var recordingData: Data?
     var vadStream = SileroVAD.StreamState()
@@ -508,6 +510,15 @@ final class StreamingSessionManager: @unchecked Sendable {
                 batchCorrected: batchCorrected,
                 preview: managedSession.preview
             )
+            // Additive: the words committed since the previous response, timed by
+            // the live model's own heads (Cohere Transcribe 2 only).
+            let words = session.committedWords
+            if words.count > managedSession.reportedWordCount {
+                response["words"] = words[managedSession.reportedWordCount...].map {
+                    ["word": $0.word, "start": $0.start, "end": $0.end] as [String: Any]
+                }
+                managedSession.reportedWordCount = words.count
+            }
             if let endpoint = managedSession.endpoint {
                 response["speech_active"] = endpoint.speechActive
                 response["speech_final"] = speechFinal
@@ -1041,6 +1052,11 @@ private func makeIPCResponse(id: UInt64, from payload: [String: Any]) -> ASRIPCR
         updateKind: payload["update_kind"] as? String,
         batchCorrected: payload["batch_corrected"] as? Bool,
         isFinal: payload["is_final"] as? Bool,
+        words: (payload["words"] as? [[String: Any]])?.compactMap { word in
+            guard let text = word["word"] as? String, let start = word["start"] as? Double,
+                  let end = word["end"] as? Double else { return nil }
+            return ASRIPCWord(word: text, start: start, end: end)
+        },
         batchModel: payload["batch_model"] as? String
     )
 }

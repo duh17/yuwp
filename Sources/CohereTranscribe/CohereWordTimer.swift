@@ -70,6 +70,15 @@ struct CohereWordTimer {
         }
     }
 
+    /// What `time` reads from one window's encoder pass: the outputs of the
+    /// heads' encoder blocks, the model's input `(frames, mel)` and its real length.
+    struct Window {
+        let timingHidden: MLXArray
+        let boundaryHidden: MLXArray
+        let features: MLXArray
+        let validFrames: Int
+    }
+
     static let hopSeconds = Double(CohereAudioFrontEnd.hopLength) / Double(CohereAudioFrontEnd.sampleRate)
 
     let heads: CohereAlignmentHeads
@@ -100,21 +109,45 @@ struct CohereWordTimer {
     /// Each word of `text` with its CTC labels (none for punctuation only), as
     /// `_map_to_ctc_labels`. `language` is the prompt language (nil: unhinted).
     func targets(_ text: String, language: String?) -> [(word: String, labels: [Int])] {
-        let noSpace = language.map { CohereTranscriber.noSpaceLanguages.contains($0) }
+        let ids = tokenizer.encode(text: text, addSpecialTokens: false)
+        return labeled(words(ids, noSpace: Self.noSpace(text, language: language)))
+    }
+
+    /// `targets`, and where each word ends as `count` of the text up to it. A
+    /// piece decoded alone turns a character the tokenizer split into bytes into
+    /// one U+FFFD per byte (as `_split_words` does); the text up to a piece is
+    /// decoded whole, so such a character counts once, at its last byte.
+    func targets(
+        _ text: String, language: String?, endingAt count: (String) -> Int
+    ) -> (targets: [(word: String, labels: [Int])], ends: [Int]) {
+        let ids = tokenizer.encode(text: text, addSpecialTokens: false)
+        let noSpace = Self.noSpace(text, language: language)
+        let words = words(ids, noSpace: noSpace)
+        var end = 0
+        let ends = noSpace
+            ? ids.indices.map { count(tokenizer.decode(tokens: Array(ids[...$0]), skipSpecialTokens: false)) }
+            : words.map { end += count($0); return end }
+        return (labeled(words), ends)
+    }
+
+    private static func noSpace(_ text: String, language: String?) -> Bool {
+        language.map { CohereTranscriber.noSpaceLanguages.contains($0) }
             ?? CohereTranscriber.isMostlyChineseOrJapanese(text)
-        return words(text, noSpace: noSpace).map { word in
+    }
+
+    private func labeled(_ words: [String]) -> [(word: String, labels: [Int])] {
+        words.map { word in
             let folded = word.precomposedStringWithCompatibilityMapping.folding(options: .caseInsensitive, locale: nil)
             return (word, alignmentTokenizer.encode(text: folded, addSpecialTokens: false).filter { $0 != blank })
         }
     }
 
-    /// `_split_words`: the decoder tokenizer's pieces, each decoded on its own, for
-    /// text without spaces; otherwise its normalized text split at the word-start
-    /// marker. The tokenizer has no pre-tokenizer, so its pieces join back into
-    /// the normalized text, and decoding them turns each marker into a space and
-    /// strips the one its normalizer prepends.
-    func words(_ text: String, noSpace: Bool) -> [String] {
-        let ids = tokenizer.encode(text: text, addSpecialTokens: false)
+    /// `_split_words` on the decoder tokenizer's ids of the text: its pieces, each
+    /// decoded on its own, for text without spaces; otherwise its normalized text
+    /// split at the word-start marker. The tokenizer has no pre-tokenizer, so its
+    /// pieces join back into the normalized text, and decoding them turns each
+    /// marker into a space and strips the one its normalizer prepends.
+    private func words(_ ids: [Int], noSpace: Bool) -> [String] {
         if noSpace { return ids.map { tokenizer.decode(tokens: [$0], skipSpecialTokens: false) } }
         return tokenizer.decode(tokens: ids, skipSpecialTokens: false)
             .split(separator: " ", omittingEmptySubsequences: false).map(String.init)
@@ -122,14 +155,14 @@ struct CohereWordTimer {
 
     // MARK: - One chunk
 
-    /// The words of `text` timed on one chunk: `timingHidden` and `boundaryHidden`
-    /// are the outputs of the heads' encoder blocks, `features` the model's input
-    /// `(frames, mel)` and `validFrames` its real length.
-    func time(
-        _ text: String, language: String?, timingHidden: MLXArray, boundaryHidden: MLXArray,
-        features: MLXArray, validFrames: Int
-    ) -> Timing {
-        let words = targets(text, language: language)
+    /// The words of `text` timed on one chunk.
+    func time(_ text: String, language: String?, window: Window) -> Timing {
+        time(targets(text, language: language), window: window)
+    }
+
+    /// `targets` timed on one chunk; the words with labels come back in order.
+    func time(_ words: [(word: String, labels: [Int])], window: Window) -> Timing {
+        let validFrames = window.validFrames
         let labels = words.flatMap(\.labels)
         guard !labels.isEmpty, validFrames > 0 else { return Timing(words: [], ctcWords: [], error: nil) }
         let factor = parameters.subsamplingFactor
@@ -137,10 +170,10 @@ struct CohereWordTimer {
 
         // Only the transcript's classes and the blank (last) leave the GPU.
         let classes = Array(Set(labels)).sorted() + [blank]
-        let logits = heads.timestampLogits(timingHidden, frames: frames)
+        let logits = heads.timestampLogits(window.timingHidden, frames: frames)
         let logProbs = take(logits, MLXArray(classes.map(Int32.init)), axis: 1)
             - logSumExp(logits, axis: -1, keepDims: true)
-        let boundary = heads.boundaryLogits(boundaryHidden, features: features, validFrames: validFrames)
+        let boundary = heads.boundaryLogits(window.boundaryHidden, features: window.features, validFrames: validFrames)
         let boundaryScores = logSigmoid(boundary[..<validFrames])
         eval(logProbs, boundaryScores)
         return Self.timing(

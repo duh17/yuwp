@@ -33,9 +33,8 @@ public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
     let frontEnd = CohereAudioFrontEnd()
     private let promptIDs: CoherePromptIDs
     /// The word timing heads, when the checkpoint ships them and the alignment
-    /// tokenizer. `time` works on any window's encoder outputs (blocks
-    /// `wordTimestampLayer` / `wordBoundaryLayer` from `encoder.encode(capturing:)`)
-    /// and model input, with times from the window's start.
+    /// tokenizer. `time` works on any window `encode(features:validFrames:timing:)`
+    /// returns, with times from the window's start.
     let timer: CohereWordTimer?
 
     /// The checkpoint's verbatim transcript style; the batch API never asks for
@@ -215,9 +214,7 @@ public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
     func wordTimings(
         audio: [Float], request: BatchASRRequest, transcript supplied: String?
     ) throws -> (text: String, timings: [CohereWordTimer.Timing]) {
-        guard let timer, let head = config.alignmentHead else {
-            throw BatchASRError.noNativeTimestamps(family: descriptor.family)
-        }
+        guard let timer else { throw BatchASRError.noNativeTimestamps(family: descriptor.family) }
         guard request.task == .transcribe else { throw BatchASRError.unsupportedTask(family: descriptor.family) }
         let language = Self.promptLanguage(request.language)
         let suppliedText = supplied?.trimmed()
@@ -234,20 +231,13 @@ public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
         for (index, range) in ranges.enumerated() {
             let (features, validFrames) = frontEnd.features(Array(audio[range]))
             guard validFrames > 0 else { continue }
-            let input = features.asType(encoder.weightDType)
-            let encoded = encoder.encode(
-                input, validFrames: validFrames, capturing: [head.wordTimestampLayer, head.wordBoundaryLayer]
-            )
+            let encoded = encode(features: features, validFrames: validFrames, timing: true)
             let text = suppliedParts?[index] ?? decodeText(decodeTokens(
                 hidden: encoded.hidden, encodedFrames: encoded.validFrames, language: language, maxNewTokens: nil
             ).tokens)
             texts.append(text)
-            if let timingHidden = encoded.blocks[head.wordTimestampLayer],
-               let boundaryHidden = encoded.blocks[head.wordBoundaryLayer] {
-                timings.append(timer.time(
-                    text, language: language, timingHidden: timingHidden, boundaryHidden: boundaryHidden,
-                    features: input, validFrames: validFrames
-                ).offset(by: offset))
+            if let window = encoded.timing {
+                timings.append(timer.time(text, language: language, window: window).offset(by: offset))
             }
             // A chunk's words are shifted by the valid spectrogram frames before it.
             offset += Double(validFrames) * CohereWordTimer.hopSeconds
@@ -326,17 +316,34 @@ public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
     /// frames the audio really has.
     func encode(_ audio: [Float]) -> (hidden: MLXArray, validFrames: Int) {
         let (features, validFrames) = frontEnd.features(audio)
-        return encode(features: features, validFrames: validFrames)
+        let encoded = encode(features: features, validFrames: validFrames)
+        return (encoded.hidden, encoded.validFrames)
     }
 
     /// The encoder pass for features the caller already computed (a live step
-    /// reuses its own front end so it can time the phases).
-    func encode(features: MLXArray, validFrames: Int) -> (hidden: MLXArray, validFrames: Int) {
+    /// reuses its own front end so it can time the phases). With `timing`, it
+    /// also keeps what the word timer reads, when the checkpoint has the heads.
+    func encode(
+        features: MLXArray, validFrames: Int, timing: Bool = false
+    ) -> (hidden: MLXArray, validFrames: Int, timing: CohereWordTimer.Window?) {
         guard validFrames > 0, features.dim(0) > 0 else {
-            return (MLXArray.zeros([1, 0, config.encoder.hiddenSize]), 0)
+            return (MLXArray.zeros([1, 0, config.encoder.hiddenSize]), 0, nil)
         }
-        let (hidden, encodedFrames) = encoder(features.asType(encoder.weightDType), validFrames: validFrames)
-        return (hidden, encodedFrames)
+        let input = features.asType(encoder.weightDType)
+        guard timing, timer != nil, let head = config.alignmentHead else {
+            let (hidden, encodedFrames) = encoder(input, validFrames: validFrames)
+            return (hidden, encodedFrames, nil)
+        }
+        let encoded = encoder.encode(
+            input, validFrames: validFrames, capturing: [head.wordTimestampLayer, head.wordBoundaryLayer]
+        )
+        let window = encoded.blocks[head.wordTimestampLayer].flatMap { timingHidden in
+            encoded.blocks[head.wordBoundaryLayer].map {
+                CohereWordTimer.Window(
+                    timingHidden: timingHidden, boundaryHidden: $0, features: input, validFrames: validFrames)
+            }
+        }
+        return (encoded.hidden, encoded.validFrames, window)
     }
 
     /// Greedy token ids for one chunk of audio (at most 35 s).

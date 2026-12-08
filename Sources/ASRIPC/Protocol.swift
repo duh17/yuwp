@@ -73,6 +73,19 @@ public struct ASRIPCRequest: Sendable, Codable, Equatable {
     }
 }
 
+/// A newly committed live word and where it was spoken, in seconds from the session's start.
+public struct ASRIPCWord: Sendable, Codable, Equatable {
+    public let word: String
+    public let start: Double
+    public let end: Double
+
+    public init(word: String, start: Double, end: Double) {
+        self.word = word
+        self.start = start
+        self.end = end
+    }
+}
+
 public struct ASRIPCResponse: Sendable, Codable, Equatable {
     public let id: UInt64
     public let ok: Bool
@@ -89,6 +102,9 @@ public struct ASRIPCResponse: Sendable, Codable, Equatable {
     public let updateKind: String?
     public let batchCorrected: Bool?
     public let isFinal: Bool?
+    /// Words committed since the session's previous response, for live models
+    /// that time their words (Cohere Transcribe 2); absent otherwise.
+    public let words: [ASRIPCWord]?
     /// `stop` only: the model that ran the final pass.
     public let batchModel: String?
 
@@ -108,6 +124,7 @@ public struct ASRIPCResponse: Sendable, Codable, Equatable {
         updateKind: String? = nil,
         batchCorrected: Bool? = nil,
         isFinal: Bool? = nil,
+        words: [ASRIPCWord]? = nil,
         batchModel: String? = nil
     ) {
         self.id = id
@@ -125,6 +142,7 @@ public struct ASRIPCResponse: Sendable, Codable, Equatable {
         self.updateKind = updateKind
         self.batchCorrected = batchCorrected
         self.isFinal = isFinal
+        self.words = words
         self.batchModel = batchModel
     }
 
@@ -144,6 +162,7 @@ public struct ASRIPCResponse: Sendable, Codable, Equatable {
         case updateKind = "update_kind"
         case batchCorrected = "batch_corrected"
         case isFinal = "is_final"
+        case words
         case batchModel = "batch_model"
     }
 }

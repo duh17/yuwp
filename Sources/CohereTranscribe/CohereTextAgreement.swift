@@ -23,7 +23,8 @@ public struct CohereTextAgreement: Sendable {
     /// This step's uncommitted units after committing what agreement allowed:
     /// the text still shown as active.
     private var uncommitted: [String] = []
-    /// Committed units that overlap the current window, for the caller's audio trim.
+    /// Units of the last hypothesis before the ones it committed: the committed
+    /// text it anchored on, or the context a forced commit skipped.
     public private(set) var lastOverlap = 0
     /// Whether the last preview decode still contained committed text. One that
     /// did is the continuation of real speech; one that did not is entirely new
@@ -53,14 +54,23 @@ public struct CohereTextAgreement: Sendable {
     ///     (minus the held-back units) instead of waiting for agreement.
     ///   - commits: false keeps the decode as a preview. The window does not
     ///     hold enough speech yet, so nothing is committed.
+    ///   - spokenBefore: for a forced commit with no anchor, the leading units
+    ///     the caller's word timing places in audio already committed: they are
+    ///     the window's context, not new text.
+    ///   - releasingHeld: a forced commit keeps no unit back; the caller's next
+    ///     window no longer holds them whole.
     /// - Returns: the units added to the transcript, decoded as text.
     @discardableResult
-    public mutating func apply(_ hypothesis: String, forced: Bool = false, commits: Bool = true) -> String {
+    public mutating func apply(
+        _ hypothesis: String, forced: Bool = false, commits: Bool = true,
+        spokenBefore: Int = 0, releasingHeld: Bool = false
+    ) -> String {
         let units = Self.units(hypothesis, characterMode: characterMode)
         let overlap = Self.anchor(committed: committed, hypothesis: units)
-        lastOverlap = overlap ?? 0
+        let skipped = min(spokenBefore, units.count)
+        lastOverlap = overlap ?? (forced ? skipped : 0)
         let anchored = overlap.map { Array(units.dropFirst($0)) }
-        let tail = anchored ?? (forced ? units : [])
+        let tail = anchored ?? (forced ? Array(units.dropFirst(skipped)) : [])
         guard commits else {
             // An unanchored decode is entirely new audio: show all of it.
             lastPreviewAnchored = (overlap ?? 0) > 0
@@ -69,7 +79,7 @@ public struct CohereTextAgreement: Sendable {
         }
         let candidate: [String]
         if forced {
-            candidate = Array(tail.dropLast(min(holdback, tail.count)))
+            candidate = Array(tail.dropLast(releasingHeld ? 0 : min(holdback, tail.count)))
             // The held-back units stay active: the next decode confirms them, and
             // a stop right after a cap step must not lose them.
             uncommitted = Array(tail.dropFirst(candidate.count))

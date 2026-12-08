@@ -80,7 +80,8 @@ struct ASRIPCTests {
             committedText: "hello",
             activeText: "",
             updateKind: "final",
-            isFinal: true
+            isFinal: true,
+            words: [ASRIPCWord(word: "hello", start: 0.32, end: 0.71)]
         )
         let encodedResponse = try ASRIPCCodec.encode(response)
         let responseHeader = try #require(

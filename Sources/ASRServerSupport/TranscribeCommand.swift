@@ -103,7 +103,7 @@ enum CLIError: LocalizedError {
         case .invalidTimestampSource:
             return "--timestamp-source must be native, aligner or none"
         case .noNativeTimestamps:
-            return "--timestamp-source native needs a model with its own timestamp head (Nemotron Transcribe with ctc_timestamp/)."
+            return "--timestamp-source native needs a model with its own timestamp head (Cohere Transcribe 2, or Nemotron Transcribe with ctc_timestamp/)."
         }
     }
 }

@@ -785,8 +785,8 @@ struct CohereTranscribeTests {
         #expect(session.activeSegmentText().isEmpty || session.finalText().hasPrefix(committed))
     }
 
-    /// A pause after speech decodes every step and commits nothing, so the
-    /// boundary stops moving. The window must still stay inside the cap: a 10 s
+    /// A pause after speech adds no text, so the boundary stops moving and the
+    /// window reaches the cap. The window must still stay inside it: a 10 s
     /// window alone is 166 ms, over the 160 ms cadence, and past ~35 s it no
     /// longer fits one Cohere chunk. Once the window holds no speech the session
     /// skips the decode entirely, so a pause costs no GPU pass at all.
@@ -811,24 +811,64 @@ struct CohereTranscribeTests {
 
         feed(try loadAudioFile(Self.jfk), speechHint: SpeechActivityHint(hasSpeech: true, speechDurationSec: 0.16))
         let committed = session.committedSegmentText()
+        let text = session.finalText()
         let decodedBeforeThePause = session.decodeCount
         #expect(!committed.isEmpty, "a live pass over jfk.wav commits words")
+        #expect(!session.activeSegmentText().isEmpty, "the last word is held back before the pause")
 
         // Five seconds of pause: twice the cap, with nothing new to commit. Only
         // the first steps still hold the clip's last speech in their window; once
         // it has aged out, a step is decoding nothing at all.
         feed([Float](repeating: 0, count: step * 31), speechHint: nil)
         let duringPause = session.decodeCount - decodedBeforeThePause
-        #expect(session.committedSegmentText() == committed, "a pause commits nothing")
+        // A held-back word from the last committing decode is real text: nothing
+        // follows to confirm it, so the cap commits it before the re-based window
+        // would cut its audio, and the pause adds nothing else.
+        #expect(session.finalText() == text, "a pause changed the text")
+        #expect(session.committedSegmentText() == text, "the held word was not committed")
         #expect(largestWindow <= cap, "a step decoded \(largestWindow) samples, cap is \(cap)")
         #expect(duringPause <= 8, "a five-second pause ran \(duringPause) decodes, not 31")
-        // A held-back word from the last committing decode is real text: the pause
-        // keeps it, and the silent window after it changes nothing at all.
-        let tailAfterPause = session.activeSegmentText()
+        // The silent window after it changes nothing at all.
         let afterPause = session.decodeCount
         feed([Float](repeating: 0, count: step * 6), speechHint: nil)
         #expect(session.decodeCount == afterPause, "a silent window ran a decode")
-        #expect(session.activeSegmentText() == tailAfterPause, "a silent window changed the held tail")
+        #expect(session.finalText() == text, "a silent window changed the text")
+    }
+
+    /// The live transcript before the stop pass keeps every word the batch pass
+    /// hears: a boundary placed past audio that is not committed yet drops the
+    /// words there ("Americans,", "ask what you" with the unit-count estimate),
+    /// and one placed before committed text re-commits it. Each committed word
+    /// carries its time on the session clock, in order.
+    @Test(.enabled(if: CohereTranscribeTests.snapshotDirectory != nil))
+    func liveBoundaryKeepsEveryWordOfJFK() throws {
+        let transcriber = try Self.loadTranscriber(try #require(Self.snapshotDirectory))
+        let audio = try loadAudioFile(Self.jfk)
+        let config = CohereLiveConfig()
+        let session = CohereStreamingSession(transcriber: transcriber, config: config, language: "en")
+        let step = Int(config.stepSec * 16_000)
+        var offset = 0
+        while offset < audio.count {
+            let end = min(offset + step, audio.count)
+            _ = session.processChunk(
+                Array(audio[offset ..< end]),
+                speechHint: SpeechActivityHint(hasSpeech: true, speechDurationSec: config.stepSec)
+            )
+            offset = end
+        }
+
+        func words(_ text: String) -> [String] {
+            CohereTextAgreement.normalized(CohereTextAgreement.units(text, characterMode: false))
+                .filter { !$0.isEmpty }
+        }
+        let batch = try transcriber.transcribe(audio: audio, request: BatchASRRequest(language: "en")).text
+        #expect(words(session.finalText()) == words(batch), "live: \(session.finalText())")
+
+        let timed = session.committedWords
+        #expect(words(timed.map(\.word).joined(separator: " ")) == words(session.committedSegmentText()))
+        let duration = Double(audio.count) / 16_000
+        #expect(timed.allSatisfy { $0.start <= $0.end && $0.end <= duration })
+        #expect(zip(timed, timed.dropFirst()).allSatisfy { $0.end <= $1.start }, "\(timed)")
     }
 
     private static func diff(_ ours: [Float], _ reference: [Float]) -> (max: Float, rms: Float) {
@@ -1022,6 +1062,127 @@ struct CohereLiveAgreementTests {
         #expect(agreement.apply("one two three four") == "three")
         #expect(agreement.committedText == "one two three")
         #expect(agreement.activeTail == "four")
+    }
+
+    /// At the cap a decode that no longer anchors (its window starts inside a
+    /// committed word) would commit its context again; the units timing places
+    /// before the committed boundary are skipped instead.
+    @Test func anUnanchoredForcedCommitSkipsTheContextTimingPlaces() {
+        var agreement = CohereTextAgreement(holdback: 1, characterMode: false)
+        #expect(agreement.apply("his solo music didn't do", forced: true) == "his solo music didn't")
+        #expect(agreement.apply("sic didn't do overly well", forced: true, spokenBefore: 2) == "do overly")
+        #expect(agreement.lastOverlap == 2)
+        #expect(agreement.committedText == "his solo music didn't do overly")
+    }
+
+    /// Only units timing places before the committed boundary count as already
+    /// spoken: a leading character the alignment tokenizer cannot label (磁 has
+    /// no time) is new text, and the run stops there.
+    @Test func anUntimedLeadingUnitIsNotSkippedAsSpoken() {
+        let committedMiddle = 1.0
+        #expect(CohereStreamingSession.spokenBefore(
+            [nil, (start: 0.5, end: 0.7), (start: 1.2, end: 1.4)], committedMiddle: committedMiddle) == 0)
+        #expect(CohereStreamingSession.spokenBefore(
+            [(start: 0.5, end: 0.7), nil, (start: 0.8, end: 0.9)], committedMiddle: committedMiddle) == 1)
+        #expect(CohereStreamingSession.spokenBefore(
+            [(start: 0.5, end: 0.7), (start: 0.8, end: 0.9), (start: 1.2, end: 1.4)],
+            committedMiddle: committedMiddle) == 2)
+    }
+
+    /// A held unit with a pause after it is released at the cap: nothing will
+    /// follow to confirm it, and the re-based window would cut it.
+    @Test func aReleasedForcedCommitKeepsNothingBack() {
+        var agreement = CohereTextAgreement(holdback: 1, characterMode: false)
+        #expect(agreement.apply("And so, my fellow Americans,", forced: true, releasingHeld: true)
+            == "And so, my fellow Americans,")
+        #expect(agreement.activeTail.isEmpty)
+    }
+
+    typealias Word = CohereWordTimer.Word
+
+    static func starts(_ units: [String]) -> [Int] {
+        CohereStreamingSession.positions(units.map(CohereStreamingSession.comparableCount))
+    }
+
+    /// The timer's split with each target ending where its own text does.
+    static func split(_ targets: [(word: String, labels: [Int])], _ words: [Word], total: Int)
+        -> CohereStreamingSession.TimedSplit? {
+        let ends = starts(targets.map(\.word)).dropFirst()
+        return CohereStreamingSession.TimedSplit(targets: targets, ends: Array(ends), words: words, total: total)
+    }
+
+    /// The boundary is where the last committed word ends, not a share of the
+    /// window: here the speech fills its first half, so a unit-count estimate
+    /// (5 of 6 units of a 2 s window) would put it past "ask", which is not
+    /// committed, and the next window would lose it.
+    @Test func theBoundaryIsTheEndOfTheLastCommittedWord() throws {
+        let units = ["And", "so,", "my", "fellow", "Americans,", "—", "ask"]
+        let targets: [(word: String, labels: [Int])] = units.map { ($0, $0 == "—" ? [] : [1]) }
+        let timed = [
+            Word(text: "And", start: 0.10, end: 0.20), Word(text: "so,", start: 0.20, end: 0.35),
+            Word(text: "my", start: 0.40, end: 0.50), Word(text: "fellow", start: 0.50, end: 0.70),
+            Word(text: "Americans,", start: 0.70, end: 0.95), Word(text: "ask", start: 1.00, end: 1.10),
+        ]
+        let unitStarts = Self.starts(units)
+        let split = try #require(Self.split(targets, timed, total: unitStarts.last ?? 0))
+        // "And so," committed earlier (and is timed); this step commits through "—".
+        let placed = CohereStreamingSession.placeCommit(
+            unitStarts: unitStarts, committed: 2 ..< 6, split: split, timedFrom: 5
+        )
+        #expect(placed.last?.start == 0.70 && placed.last?.end == 0.95)
+        #expect(placed.words.map(\.text) == ["my", "fellow", "Americans,"])
+        #expect(placed.timedThrough == 22)
+    }
+
+    /// Chinese and Japanese commit characters but are timed per decoder token. A
+    /// token the commit splits puts the boundary at the committed share of its
+    /// time and is reported once, whole, when the rest of it commits.
+    @Test func aSplitTokenPlacesTheBoundaryInsideItAndIsReportedWhole() throws {
+        let unitStarts = Self.starts(["わ", "け", "で", "す。"])
+        let split = try #require(Self.split(
+            [("わけ", [1, 2]), ("です", [3, 4]), ("。", [])],
+            [Word(text: "わけ", start: 1.0, end: 1.5), Word(text: "です", start: 2.0, end: 2.5)],
+            total: unitStarts.last ?? 0
+        ))
+        let first = CohereStreamingSession.placeCommit(
+            unitStarts: unitStarts, committed: 0 ..< 3, split: split, timedFrom: 0
+        )
+        #expect(first.last?.start == 2.0 && first.last?.end == 2.25)
+        #expect(first.words.map(\.text) == ["わけ"])
+        #expect(first.timedThrough == 2)
+
+        // The next window starts at the token: "で" is committed context there.
+        let restStarts = Self.starts(["で", "す。"])
+        let rest = CohereStreamingSession.placeCommit(
+            unitStarts: restStarts, committed: 1 ..< 2,
+            split: try #require(Self.split(
+                [("です", [3, 4]), ("。", [])], [Word(text: "です", start: 2.0, end: 2.5)],
+                total: restStarts.last ?? 0
+            )),
+            timedFrom: 0
+        )
+        #expect(rest.last?.start == 2.0 && rest.last?.end == 2.5)
+        #expect(rest.words.map(\.text) == ["です"])
+    }
+
+    /// A character takes its share of its token's time; a unit of marks has none.
+    @Test func unitsTakeTheirShareOfTheirWordsTime() throws {
+        let unitStarts = Self.starts(["わ", "け", "で", "す。", "「"])
+        let split = try #require(Self.split(
+            [("わけ", [1, 2]), ("です", [3, 4]), ("。「", [])],
+            [Word(text: "わけ", start: 1.0, end: 1.5), Word(text: "です", start: 2.0, end: 2.5)],
+            total: unitStarts.last ?? 0
+        ))
+        let times = CohereStreamingSession.unitTimes(unitStarts: unitStarts, split: split)
+        #expect(times.map { $0?.start } == [1.0, 1.25, 2.0, 2.25, nil])
+        #expect(times.map { $0?.end } == [1.25, 1.5, 2.25, 2.5, nil])
+    }
+
+    /// A split that does not cover the same text, or a timing that missed a word
+    /// with labels, cannot be placed on the units.
+    @Test func mismatchedSplitsPlaceNothing() {
+        #expect(Self.split([("one", [1])], [Word(text: "one", start: 0, end: 0.2)], total: 6) == nil)
+        #expect(Self.split([("one", [1]), ("two", [2])], [], total: 6) == nil)
     }
 }
 
