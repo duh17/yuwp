@@ -9,7 +9,7 @@ public enum ASRModelFamily: String, Sendable, CaseIterable {
     case confucius4R2T2 = "confucius4-r2t2"
     /// NVIDIA's offline speech LM: speech and Sortformer experts with a Nemotron-H decoder.
     case nemotronTranscribe = "nemotron-transcribe"
-    /// Cohere's 2B offline FastConformer encoder + Transformer decoder, 14 languages.
+    /// Cohere Transcribe 2 (2B and Nano): offline FastConformer encoder + Transformer decoder, 14 languages.
     case cohereTranscribe2 = "cohere-transcribe-2"
 }
 

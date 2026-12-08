@@ -1,7 +1,7 @@
 // Cohere Transcribe 2 — live session by re-decoding a bounded window.
 //
 // The encoder has no cache, so one live step is one full pass over the last
-// `windowSec` seconds: log-mel, 48-layer FastConformer, cross-attention state,
+// `windowSec` seconds: log-mel, the FastConformer, cross-attention state,
 // prompt prefill and a greedy decode of the window's transcript. Decoder KV and
 // committed text cannot be reused across steps because every new audio frame
 // changes every encoder frame it attends to. What keeps the cost bounded is

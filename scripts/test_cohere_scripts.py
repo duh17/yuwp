@@ -59,6 +59,17 @@ class ReferenceTests(unittest.TestCase):
             self.assertEqual(out, home / "parity")
             self.assertTrue((home / "parity").is_dir())
 
+    def test_repo_id_names_the_snapshots_repo(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            hub = Path(root) / "hub"
+            for repo in ("cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"):
+                snapshot = hub / f"models--CohereLabs--{repo}" / "snapshots" / "abc123"
+                snapshot.mkdir(parents=True)
+                self.assertEqual(reference.repo_id(snapshot), f"CohereLabs/{repo}")
+            plain = Path(root) / "local-checkpoint"
+            plain.mkdir()
+            self.assertEqual(reference.repo_id(plain), str(plain))
+
 
 if __name__ == "__main__":
     unittest.main()

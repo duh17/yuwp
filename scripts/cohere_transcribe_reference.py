@@ -11,8 +11,9 @@
 # ///
 """Float-level reference artifacts for Cohere Transcribe 2 (CohereAsrV2).
 
-Runs the official transformers implementation of `CohereLabs/cohere-transcribe-2.0` on WAV
-clips and writes, per clip, everything a port has to match: the processor's normalized log-mel
+Runs the official transformers implementation of a Cohere Transcribe 2 checkpoint
+(`CohereLabs/cohere-transcribe-2.0` or `CohereLabs/cohere-transcribe-2.0-nano`, whichever `--model`
+names; the manifest's `source` is its repo) on WAV clips and writes, per clip, everything a port has to match: the processor's normalized log-mel
 features, the encoder's last hidden state, the decoder prompt ids, the greedy token ids and the
 decoded text. One `manifest.json` records shapes, versions, device and dtype.
 
@@ -44,11 +45,19 @@ not exist). `--language` (default `en`) applies to clips without a suffix.
 with the official `align_word_timestamps`, in the checkpoint's own dtype (bf16 weights, fp32
 alignment heads) on CPU with dither off, and writes one compact JSON fixture: per clip the
 transcript, each word with its 10 ms start and end, and the word timestamp head's (CTC-only)
-start and end. `Tests/fixtures/cohere/word_timestamps.json` is that output:
+start and end. `Tests/fixtures/cohere/word_timestamps.json` (2B) and `word_timestamps_nano.json`
+(Nano) are that output:
 
     uv run --script scripts/cohere_transcribe_reference.py \
         --model ~/.cache/huggingface/hub/models--CohereLabs--cohere-transcribe-2.0/snapshots/<sha> \
         --word-timestamps Tests/fixtures/cohere/word_timestamps.json --force
+    uv run --script scripts/cohere_transcribe_reference.py \
+        --model ~/.cache/huggingface/hub/models--CohereLabs--cohere-transcribe-2.0-nano/snapshots/<sha> \
+        --word-timestamps Tests/fixtures/cohere/word_timestamps_nano.json --force
+
+The Swift tests read the artifacts of the clip mode from `COHERE_PARITY` (2B) and
+`COHERE_NANO_PARITY` (Nano), each written from that checkpoint's `tests/audio` clips
+`en_us-1671__row_000110.wav`, `cmn_hans_cn-1759__row_000709.wav:zh` and `en_us-1852__row_000300.wav`.
 
 `--alignment-cases FIXTURE.json` writes seeded random cases of the two algorithms the word times
 rest on, with torchaudio's and the processor's answers: `forced_align` + `merge_tokens` on small
@@ -119,6 +128,14 @@ def snapshot_sha(model_dir: Path) -> str | None:
     return None
 
 
+def repo_id(model_dir: Path) -> str:
+    """The Hugging Face repo of a cache snapshot (`models--<org>--<name>/snapshots/<sha>`), else the path."""
+    for part in reversed(model_dir.expanduser().resolve().parts):
+        if part.startswith("models--"):
+            return part.removeprefix("models--").replace("--", "/", 1)
+    return str(model_dir)
+
+
 def read_wav(path: Path) -> tuple[np.ndarray, int | None]:
     """16 kHz mono samples, and the original rate when the file had to be resampled."""
     import soundfile
@@ -168,7 +185,8 @@ def write_word_timestamps(model_dir: Path, out: Path, force: bool) -> None:
     model.eval()
     log(f"transformers {transformers.__version__} torch {torch.__version__} torchaudio {torchaudio.__version__} "
         f"dtype {model.dtype}")
-    samples = json.loads((model_dir / "tests" / "samples.json").read_text())["samples"]
+    published = json.loads((model_dir / "tests" / "samples.json").read_text())
+    samples = published["samples"]
     clips = []
     for sample in samples:
         waveform, _ = read_wav(model_dir / "tests" / sample["audio"])
@@ -187,7 +205,7 @@ def write_word_timestamps(model_dir: Path, out: Path, force: bool) -> None:
         clips.append(word_timestamp_entry(sample, timed, ctc))
         log(f"{sample['sample_id']}: {len(clips[-1]['words'])} words {time.time() - started:.1f}s  {timed['text']}")
     fixture = {
-        "source": "CohereLabs/cohere-transcribe-2.0",
+        "source": published.get("model") or repo_id(model_dir),
         "source_sha": snapshot_sha(model_dir),
         "script": "scripts/cohere_transcribe_reference.py --word-timestamps",
         "transformers": transformers.__version__,
@@ -515,7 +533,7 @@ def main() -> None:
 
     manifest = {
         "model": str(model_dir),
-        "source": "CohereLabs/cohere-transcribe-2.0",
+        "source": repo_id(model_dir),
         "source_sha": snapshot_sha(model_dir),
         "script": "scripts/cohere_transcribe_reference.py",
         "device": device,

@@ -134,6 +134,11 @@ struct CohereTranscribeConfig {
             guard activation == "gelu" else {
                 throw CohereTranscribeError.unsupportedAlignmentActivation(activation)
             }
+            // The heads read encoder blocks by index (2B: 8 and 24 of 48; Nano: 8 and 18 of 24).
+            for layer in [alignment.wordTimestampLayer, alignment.wordBoundaryLayer]
+            where !(0 ..< config.encoder.layers).contains(layer) {
+                throw CohereTranscribeError.alignmentLayerOutOfRange(layer: layer, encoderLayers: config.encoder.layers)
+            }
             config.alignmentHead = alignment
         }
         return config
@@ -169,6 +174,7 @@ enum CohereTranscribeError: LocalizedError, Equatable {
     case unsupportedWeightType(key: String, type: String)
     case unusedWeights([String])
     case unusableTokenizer(String)
+    case alignmentLayerOutOfRange(layer: Int, encoderLayers: Int)
     case unsupportedAlignmentActivation(String)
 
     var errorDescription: String? {
@@ -191,6 +197,9 @@ enum CohereTranscribeError: LocalizedError, Equatable {
                 + keys.sorted().joined(separator: ", ")
         case .unusableTokenizer(let detail):
             return "Cohere Transcribe 2 tokenizer error: \(detail)"
+        case .alignmentLayerOutOfRange(let layer, let encoderLayers):
+            return "Cohere Transcribe 2 alignment_head_config reads encoder block \(layer); the encoder has "
+                + "\(encoderLayers)"
         case .unsupportedAlignmentActivation(let activation):
             return "Cohere Transcribe 2 alignment_head_config.hidden_act is \(activation); this port runs gelu"
         }

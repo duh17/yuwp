@@ -1,7 +1,8 @@
 // Cohere Transcribe 2 — FastConformer encoder.
 //
 // Port of `CohereAsrV2Encoder` (transformers, Apache-2.0): NeMo Conv2d
-// subsampling, then 48 Macaron Conformer blocks with rotary position embeddings,
+// subsampling, then `num_hidden_layers` Macaron Conformer blocks (48 in the 2B,
+// 24 in Nano) with rotary position embeddings,
 // per-head QK RMSNorm, a depthwise-convolution module with an inference
 // BatchNorm, SwiGLU feed-forwards whose residuals are scaled by 0.5, and a final
 // RMSNorm. The encoder attention is bidirectional; the audio's real length masks
