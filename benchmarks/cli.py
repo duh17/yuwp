@@ -3,7 +3,7 @@
 # dependencies = [
 #   "numpy", "psutil", "requests", "matplotlib",
 #   "onnxruntime", "transformers", "pyarrow", "soundfile", "soxr", "websockets",
-#   "opencc-python-reimplemented", "rapidfuzz",
+#   "opencc-python-reimplemented", "rapidfuzz", "fugashi", "unidic-lite",
 # ]
 # ///
 """Front door for repo-local benchmark tooling."""
@@ -22,6 +22,7 @@ if str(BENCHMARK_ROOT) not in sys.path:
 COMMANDS = {
     "asr": ("lib.asr", "Unified ASR benchmark scenarios: headline, load, quality, compare, remote, subtitles"),
     "plot": ("lib.plot_native", "Plot benchmark JSON from `asr load --json`"),
+    "timing": ("lib.timing", "Word-timing reference set (en/ja): fetch, align, build, score, qwen3, spotcheck"),
     "turn": ("lib.turn", "Realtime turn-detection eval: sources, build-set, replay, sim, report"),
 }
 

@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "seed": "yuwp-word-timing-v1",
+  "spread_limit_ms": 20,
+  "consensus_voters": ["hmm", "w2v2"],
+  "assets": {
+    "micromamba": {
+      "url": "https://conda.anaconda.org/conda-forge/osx-arm64/micromamba-2.10.0-0.tar.bz2",
+      "file": "tools/micromamba-2.10.0-0.tar.bz2",
+      "size": 7197729,
+      "sha256": "acef4eaab19ec2174ad5a449e5aad981ca326270db819502ff096a92fc31caa6",
+      "license": "BSD-3-Clause (micromamba 2.10.0, conda-forge)"
+    },
+    "librispeech": {
+      "url": "https://www.openslr.org/resources/12/test-clean.tar.gz",
+      "file": "test-clean.tar.gz",
+      "size": 346663984,
+      "sha256": "39fde525e59672dc6d1551919b1478f724438a95aa55f874b576be21967e6c23",
+      "license": "CC BY 4.0 (Panayotov et al., LibriSpeech, OpenSLR 12)"
+    },
+    "fm44": {
+      "url": "https://zenodo.org/api/records/24827034/files/Volume1.1.zip/content",
+      "file": "fm44-volume1.1.zip",
+      "size": 39914105,
+      "sha256": "a5c311643d7be3dc78e74f0c0281fa50e156ad846df62dffdd8be5d1c0a64791",
+      "license": "CC BY 4.0 (MATANO Fumiyoshi, FM44 CORPUS Volume 1, v1.1, doi:10.5281/zenodo.24827034)"
+    },
+    "mfa_english_acoustic": {
+      "url": "https://github.com/MontrealCorpusTools/mfa-models/releases/download/acoustic-english_us_arpa-v3.0.0/english_us_arpa.zip",
+      "file": "mfa/english_us_arpa.zip",
+      "size": 91928208,
+      "sha256": "d35ce271ded357d833d2f4b8d1041dc3748b9538567ba13f2c697f4e4126711b",
+      "license": "CC BY 4.0 (Montreal Forced Aligner models)"
+    },
+    "mfa_english_dictionary": {
+      "url": "https://github.com/MontrealCorpusTools/mfa-models/releases/download/dictionary-english_us_arpa-v3.0.0/english_us_arpa.dict",
+      "file": "mfa/english_us_arpa.dict",
+      "size": 7186498,
+      "sha256": "e8c6c7b036ae2b7c78d2768b8dc6b1f9359175b842956d00b48c53c9c332e6b0",
+      "license": "CC BY 4.0 (Montreal Forced Aligner models)"
+    },
+    "mfa_japanese_acoustic": {
+      "url": "https://github.com/MontrealCorpusTools/mfa-models/releases/download/acoustic-japanese_mfa-v3.0.0/japanese_mfa.zip",
+      "file": "mfa/japanese_mfa.zip",
+      "size": 92191596,
+      "sha256": "85928ffb1024486872a677a92e1fa94d2f997462d0b84c73a58aa9bb0e35179a",
+      "license": "CC BY 4.0 (Montreal Forced Aligner models)"
+    },
+    "mfa_japanese_dictionary": {
+      "url": "https://github.com/MontrealCorpusTools/mfa-models/releases/download/dictionary-japanese_mfa-v3.0.0/japanese_mfa.dict",
+      "file": "mfa/japanese_mfa.dict",
+      "size": 21264022,
+      "sha256": "4a0c66760576e4b7f3748f3169e7d5217c0135f857f0b5d34637c93a85fd1c91",
+      "license": "CC BY 4.0 (Montreal Forced Aligner models)"
+    }
+  },
+  "sets": {
+    "librispeech": {"language": "en", "assets": ["librispeech"], "selection": "5 seeded utterances from each of the 40 test-clean speakers", "per_speaker": 5, "commit_reference": true},
+    "fm44": {"language": "ja", "assets": ["fm44"], "selection": "all 100 clips", "commit_reference": true}
+  },
+  "voters": {
+    "en": {
+      "hmm": {"tool": "mfa", "acoustic": "mfa_english_acoustic", "dictionary": "mfa_english_dictionary", "family": "GMM-HMM (Montreal Forced Aligner 3, english_us_arpa 3.0.0)"},
+      "w2v2": {"tool": "hf_ctc", "model": "facebook/wav2vec2-base-960h", "revision": "22aad52d435eb6dbaf354bdad9b0da84ce7d6156", "family": "CTC wav2vec2 (20 ms frames)"},
+      "fastconformer": {"tool": "hf_ctc", "model": "nvidia/parakeet-ctc-1.1b", "revision": "20e63a0fed6aedba145b74b826dbd41df0941730", "family": "CTC FastConformer (80 ms frames)"}
+    },
+    "ja": {
+      "hmm": {"tool": "mfa", "acoustic": "mfa_japanese_acoustic", "dictionary": "mfa_japanese_dictionary", "family": "GMM-HMM (Montreal Forced Aligner 3, japanese_mfa 3.0.0)"},
+      "w2v2": {"tool": "hf_ctc", "model": "reazon-research/japanese-wav2vec2-large-rs35kh", "revision": "2162c9edb97f362f7623d6b3a2e417458e879bca", "family": "CTC wav2vec2 (20 ms frames)"},
+      "fastconformer": {"tool": "nemo_ctc", "model": "nvidia/parakeet-tdt_ctc-0.6b-ja", "revision": "44edb27eea9317daf89333e75eb830db4b1cc298", "family": "CTC FastConformer (80 ms frames)"}
+    }
+  }
+}

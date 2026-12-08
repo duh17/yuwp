@@ -77,6 +77,33 @@ Plot load benchmark JSON:
 uv run benchmarks/cli.py plot /tmp/yuwp-load.json --out-dir /tmp/yuwp-load-plots
 ```
 
+## Word timing
+
+`timing` measures word, token and character timestamps against reference sets
+built from CC BY audio: LibriSpeech test-clean (English) and FM44 (Japanese). A
+boundary is kept only when an HMM aligner and a CTC aligner agree within 20 ms.
+Any other set can be imported in the same neutral format and scored locally.
+Sources, format, method and limits: [fixtures/word-timing/README.md](fixtures/word-timing/README.md).
+
+```bash
+uv run benchmarks/cli.py timing setup-mfa        # Montreal Forced Aligner in a scratch micromamba env
+uv run benchmarks/cli.py timing fetch            # download + verify, 16 kHz clips, scoring units
+uv run benchmarks/cli.py timing align --set fm44 # reference aligners (isolated uv script envs)
+uv run benchmarks/cli.py timing build --set librispeech --set fm44
+uv run benchmarks/cli.py timing score --set fm44 --hyp /tmp/system-fm44.jsonl
+uv run benchmarks/cli.py timing qwen3 --set librispeech --set fm44   # Qwen3 forced aligner via align-test
+uv run benchmarks/cli.py timing native --set librispeech --set fm44 --model <dir> --label cohere-2b
+uv run benchmarks/cli.py timing spotcheck        # listening pages + TextGrids
+```
+
+`native` runs a batch model's own word timing through a scratch `yuwp-asr serve`
+(`verbose_json` words): `--mode reference` sends the reference transcript as
+`text` (forced alignment), `--mode transcribe` lets the model transcribe and the
+scorer matches its text to the reference.
+
+A system's timings are JSONL, one line per clip:
+`{"clip": "EMOTION100_001", "items": [{"text": "え", "start": 0.41, "end": 0.52}, ...]}`.
+
 ## Realtime turn detection
 
 `turn` evaluates end-of-turn decisions on the `/v1/realtime` socket
@@ -214,6 +241,9 @@ benchmarks/
   lib/multilingual_subtitles.py  # implementation for `asr multilingual-subtitles`
   fixtures/subtitle-multilingual/ # pinned CC BY YouTube manifest, scoring rules, caveats
   lib/plot_native.py        # implementation for `plot`
+  lib/timing*.py            # `timing`: sources, units, consensus, scorer, spot check
+  lib/timing_voters/        # reference aligners, each a uv script with its own environment
+  fixtures/word-timing/     # pinned plan, committed CC BY references, method and limits
   lib/turn*.py              # `turn` area: sources, build-set, replay, sim, metrics, report
   fixtures/semantic-turn/   # coding-agent instructions + voice descriptions for the turn eval
 ```

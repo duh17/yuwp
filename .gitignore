@@ -13,6 +13,8 @@ yuwp-stream-replay.html
 results/
 # Downloaded benchmark corpora and raw runs are always local-only.
 benchmarks/data/
+# Licence-restricted benchmark sets: local only, never committed.
+benchmarks/local/
 benchmarks/*
 !benchmarks/README.md
 !benchmarks/streaming-refactor-acceptance-criteria.md
