@@ -193,6 +193,27 @@ struct ASRModelRegistryTests {
         #expect(manager.tasks.isEmpty && manager.timedTranscripts.isEmpty)
     }
 
+    /// Qwen3-ASR and R2T2 declare language names, Cohere declares codes and the
+    /// Nemotron export declares none; clients compare one code form for all.
+    @Test func languagesAreNormalisedCodesForEveryFamily() throws {
+        var qwenConfig = qwen3ASRConfig
+        qwenConfig["support_languages"] = ["Chinese", "English", "Cantonese", "Japanese", "Swedish", "Filipino"]
+        let qwen = try modelDirectory(named: "qwen", config: qwenConfig, readme: nil)
+        #expect(try ASRModelDescriptor.resolve(at: qwen).languages == ["zh", "en", "yue", "ja", "sv", "fil"])
+
+        let cohere = try modelDirectory(named: "cohere", config: ["model_type": "cohere_asr_v2"], readme: nil)
+        try JSONSerialization.data(withJSONObject: [
+            "prompt_slots": ["language": ["values": ["ar", "ja", "zh"], "auto": "unklang"]],
+        ]).write(to: cohere.appendingPathComponent("processor_config.json"))
+        #expect(try ASRModelDescriptor.resolve(at: cohere).languages == ["ar", "ja", "zh"])
+
+        let nemotron = try modelDirectory(named: "nemotron", config: ["model_type": "nemotron_transcribe"], readme: nil)
+        let nemotronLanguages = try ASRModelDescriptor.resolve(at: nemotron).languages
+        #expect(nemotronLanguages.count == 40 && nemotronLanguages.contains("ja") && nemotronLanguages.contains("zh"))
+        let codeShape = nemotronLanguages.allSatisfy { (2 ... 3).contains($0.count) && $0 == $0.lowercased() }
+        #expect(codeShape)
+    }
+
     @Test func hfSnapshotIsNamedByRepoNotRevision() {
         let snapshot = URL(fileURLWithPath: "/hub/models--nativ-community--Nemotron-4bit/snapshots/c47153ca")
         #expect(ASRModelDescriptor(family: .nemotronTranscribe, directory: snapshot, weightBytes: 0).name

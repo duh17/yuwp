@@ -93,14 +93,20 @@ public struct ASRModelDescriptor: Sendable, Equatable {
     public let weightBytes: Int64
     /// Nemotron's CTC timestamp head sits in `ctc_timestamp/` next to the weights.
     public let hasTimestampHead: Bool
+    /// The languages the checkpoint transcribes, as lowercase ISO codes in its own order.
+    public let languages: [String]
 
     public static let timestampHeadDirectory = "ctc_timestamp"
 
-    public init(family: ASRModelFamily, directory: URL, weightBytes: Int64, hasTimestampHead: Bool = false) {
+    public init(
+        family: ASRModelFamily, directory: URL, weightBytes: Int64, hasTimestampHead: Bool = false,
+        languages: [String] = []
+    ) {
         self.family = family
         self.directory = directory
         self.weightBytes = weightBytes
         self.hasTimestampHead = hasTimestampHead
+        self.languages = languages
     }
 
     /// Directory name; for a Hugging Face cache snapshot, the repo folder
@@ -150,9 +156,52 @@ public struct ASRModelDescriptor: Sendable, Equatable {
             }
         return ASRModelDescriptor(
             family: family, directory: directory, weightBytes: weightBytes(in: directory),
-            hasTimestampHead: hasTimestampHead
+            hasTimestampHead: hasTimestampHead,
+            languages: languages(in: directory, config: config, family: family)
         )
     }
+
+    /// Qwen3-ASR and R2T2 list language names in `support_languages`; Cohere lists
+    /// codes in its processor's language slot. The Nemotron MLX export lists none,
+    /// so its family carries the language list of NVIDIA's model card.
+    static func languages(in directory: URL, config: [String: Any], family: ASRModelFamily) -> [String] {
+        let declared: [String]
+        if let names = config["support_languages"] as? [String] {
+            declared = names
+        } else if let data = FileManager.default.contents(
+            atPath: directory.appendingPathComponent("processor_config.json").path
+        ),
+            let processor = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+            let slots = processor["prompt_slots"] as? [String: Any],
+            let slot = slots["language"] as? [String: Any],
+            let codes = slot["values"] as? [String] {
+            declared = codes
+        } else if family == .nemotronTranscribe {
+            declared = nemotronLanguages
+        } else {
+            declared = []
+        }
+        var seen = Set<String>()
+        return declared.compactMap { name in
+            let lowered = name.trimmingCharacters(in: .whitespaces).lowercased()
+            let code = languageNameCodes[lowered] ?? normalizeLanguageCode(lowered)
+            guard let code, seen.insert(code).inserted else { return nil }
+            return code
+        }
+    }
+
+    /// Names Qwen3-ASR declares that `normalizeLanguageCode` does not map.
+    static let languageNameCodes = [
+        "czech": "cs", "danish": "da", "filipino": "fil", "finnish": "fi", "hungarian": "hu",
+        "macedonian": "mk", "persian": "fa", "romanian": "ro", "swedish": "sv",
+    ]
+
+    /// `language:` of huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B.
+    static let nemotronLanguages = [
+        "cs", "nl", "en", "fr", "de", "hi", "it", "ko", "pl", "pt", "ru", "sk", "es", "bg", "hr", "da",
+        "et", "fi", "hu", "ja", "lv", "lt", "ro", "sl", "sv", "th", "tr", "uk", "ar", "bn", "zh", "el",
+        "he", "id", "mt", "mr", "tl", "ta", "te", "vi",
+    ]
 
     static let r2t2BaseModel = "netease-youdao/confucius4-r2t2"
 
