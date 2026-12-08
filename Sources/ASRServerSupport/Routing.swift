@@ -190,7 +190,7 @@ private func handleStreamRoute(_ req: HTTPRequest, path: String, context: ASRRou
             if !createBody.contextualStrings.isEmpty, !context.roles.live.capabilities.contextHints {
                 return missingCapabilityResponse(
                     param: "stream_config.contextual_strings", capability: "context hints",
-                    role: "live", model: context.roles.live
+                    role: "live", model: InstalledASRModel(descriptor: context.roles.live)
                 )
             }
             let hints = createBody.defaultHints
@@ -269,9 +269,10 @@ private func handleBatchTranscriptionRequest(_ req: HTTPRequest, context: ASRRou
     case .success(let model): requestedModel = model
     case .failure(let rejection): return rejection.response
     }
-    // Every capability check below runs against the model that will run.
-    let batchModel = requestedModel?.descriptor ?? context.roles.batch
-    let modelID = requestedModel?.id ?? InstalledASRModel(descriptor: context.roles.batch).id
+    // Every capability check below runs against the model that will run, and names it.
+    let batchModel = requestedModel ?? InstalledASRModel(descriptor: context.roles.batch)
+    let role = requestedModel == nil ? "batch" : "requested"
+    let modelID = batchModel.id
     let named = { (response: HTTPResponse) in namingModel(response, id: modelID) }
 
     let language = effectiveLanguageHint(fields["language"])
@@ -282,13 +283,13 @@ private func handleBatchTranscriptionRequest(_ req: HTTPRequest, context: ASRRou
     let temperature = Float(fields["temperature"] ?? "0") ?? 0
     let includeDebug = parseDebugFlag(fields["debug"])
     let task: BatchASRTask
-    switch parseBatchTask(fields, format: requestedFormat, batchModel: batchModel) {
+    switch parseBatchTask(fields, format: requestedFormat, batchModel: batchModel, role: role) {
     case .success(let parsed): task = parsed
     case .failure(let rejection): return rejection.response
     }
     let timestamps: SubtitleTimestampSource?
     switch parseTimestampSource(
-        fields, format: requestedFormat, task: task, batchModel: batchModel, aligner: context.aligner
+        fields, format: requestedFormat, task: task, batchModel: batchModel, role: role, aligner: context.aligner
     ) {
     case .success(let parsed): timestamps = parsed
     case .failure(let rejection): return rejection.response
@@ -526,10 +527,11 @@ private func gigabytes(_ bytes: Int64) -> Double {
 }
 
 private func missingCapabilityResponse(
-    param: String, capability: String, role: String, model: ASRModelDescriptor
+    param: String, capability: String, role: String, model: InstalledASRModel
 ) -> HTTPResponse {
     invalidRequestResponse(
-        "\(param) needs \(capability), which the \(role) model \(model.name) (\(model.family.rawValue)) does not support.",
+        "\(param) needs \(capability), which the \(role) model \(model.id) (\(model.descriptor.family.rawValue)) "
+            + "does not support.",
         param: param
     )
 }
@@ -538,12 +540,14 @@ private struct BatchTaskRejection: Error {
     let response: HTTPResponse
 }
 
-/// `speaker_labels` and `translate_to` select a batch task the batch model must declare.
+/// `speaker_labels` and `translate_to` select a batch task the model that runs
+/// the request (`role`: the batch role's or the requested one) must declare.
 /// Neither output can be force-aligned, so subtitle formats reject them.
 private func parseBatchTask(
     _ fields: [String: String],
     format: String,
-    batchModel: ASRModelDescriptor
+    batchModel: InstalledASRModel,
+    role: String
 ) -> Result<BatchASRTask, BatchTaskRejection> {
     let speakerLabels = parseDebugFlag(fields["speaker_labels"])
     let target = fields["translate_to"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -553,9 +557,9 @@ private func parseBatchTask(
         return reject(invalidRequestResponse("speaker_labels cannot be combined with translate_to.", param: "speaker_labels"))
     }
     if speakerLabels {
-        guard batchModel.capabilities.speakerLabels else {
+        guard batchModel.descriptor.capabilities.speakerLabels else {
             return reject(missingCapabilityResponse(
-                param: "speaker_labels", capability: "speaker labels", role: "batch", model: batchModel
+                param: "speaker_labels", capability: "speaker labels", role: role, model: batchModel
             ))
         }
         guard format == "json" || format == "text" else {
@@ -566,9 +570,9 @@ private func parseBatchTask(
         return .success(.speakerLabels)
     }
     if !target.isEmpty {
-        guard batchModel.capabilities.translation else {
+        guard batchModel.descriptor.capabilities.translation else {
             return reject(missingCapabilityResponse(
-                param: "translate_to", capability: "translation", role: "batch", model: batchModel
+                param: "translate_to", capability: "translation", role: role, model: batchModel
             ))
         }
         guard format == "json" || format == "text" else {
@@ -588,10 +592,11 @@ private func parseTimestampSource(
     _ fields: [String: String],
     format: String,
     task: BatchASRTask,
-    batchModel: ASRModelDescriptor,
+    batchModel: InstalledASRModel,
+    role: String,
     aligner: ForcedAligner?
 ) -> Result<SubtitleTimestampSource?, BatchTaskRejection> {
-    let native = batchModel.capabilities.nativeTimestamps
+    let native = batchModel.descriptor.capabilities.nativeTimestamps
     let aligner = aligner.map { SubtitleTimestampSource.aligner($0) }
     let raw = fields["timestamp_source"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
     let reject: (HTTPResponse) -> Result<SubtitleTimestampSource?, BatchTaskRejection> = {
@@ -616,7 +621,7 @@ private func parseTimestampSource(
     if raw == "native" {
         guard native else {
             return reject(missingCapabilityResponse(
-                param: "timestamp_source", capability: "native timestamps", role: "batch", model: batchModel
+                param: "timestamp_source", capability: "native timestamps", role: role, model: batchModel
             ))
         }
         return .success(.native)

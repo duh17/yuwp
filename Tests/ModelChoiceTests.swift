@@ -320,6 +320,12 @@ struct ModelChoiceTests {
         #expect(refused.status == 400)
         #expect(error["param"] as? String == "speaker_labels")
         #expect((error["message"] as? String)?.contains("cohere-transcribe-2") == true)
+
+        // A model without its timing heads is named as the requested model, not the batch role.
+        let untimed = server.batch(["model": "cohere", "response_format": "srt", "timestamp_source": "native"])
+        let message = try #require((try body(untimed)["error"] as? [String: Any])?["message"] as? String)
+        #expect(untimed.status == 400)
+        #expect(message.contains("the requested model cohere (cohere-transcribe-2)"))
         #expect(server.loads.names == ["nemotron"])
     }
 
