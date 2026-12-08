@@ -6,8 +6,8 @@
 //       line, plus <out>.meta.json), so its bench/score.py scores both engines the same way.
 //       direct:   CohereTranscriber.transcribe (no word timing).
 //       native:   timedTranscription, the checkpoint's own word timing heads on.
-//       pipeline: BatchTranscriptionPipeline.transcribe with Silero VAD, the path `yuwp-asr transcribe`
-//                 and the server's batch endpoint take.
+//       pipeline: BatchTranscriptionPipeline.transcribe, the path `yuwp-asr transcribe` and the server's
+//                 batch endpoint take (Silero VAD only for a model that does not segment long audio itself).
 //   cohere-bench profile --model <dir> (--audio <file>... | --manifest <m.jsonl> [--every K]) --out <p.json>
 //                [--repeats N] [--timing]
 //       CohereTranscriber.profile per clip (phases with barriers, graph sizes, GPU-side-argmax lookahead decode),
@@ -95,6 +95,7 @@ func writeJSON(_ object: Any, to path: String) throws {
 final class DirectService: BatchTranscriptionServing, @unchecked Sendable {
     let transcriber: any BatchASRTranscriber
     init(_ transcriber: any BatchASRTranscriber) { self.transcriber = transcriber }
+    var segmentsLongAudio: Bool { transcriber.descriptor.capabilities.segmentsLongAudio }
 
     func transcribeChunk(audio: [Float], language: String?, temperature: Float, task: BatchASRTask) throws
         -> TranscriptionResult
@@ -234,7 +235,9 @@ do {
         let mode = option("--mode", args) ?? "direct"
         var clips = try manifest(manifestPath)
         if let limit = option("--limit", args).flatMap(Int.init) { clips = Array(clips.prefix(limit)) }
-        let vad = mode == "pipeline" ? try SileroVAD() : nil
+        // As `yuwp-asr transcribe`: Silero only for a model that does not segment long audio itself.
+        let vad = mode == "pipeline" && !transcriber.descriptor.capabilities.segmentsLongAudio
+            ? try SileroVAD() : nil
         let service = DirectService(transcriber)
         func run(_ audio: [Float]) throws -> TranscriptionResult {
             switch mode {

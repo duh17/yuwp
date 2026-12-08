@@ -295,6 +295,7 @@ final class LockedBatchTranscriptionService: BatchTranscriptionServing, @uncheck
     }
 
     var hasR2T2BatchDelimiter: Bool { transcriber.descriptor.family == .confucius4R2T2 }
+    var segmentsLongAudio: Bool { transcriber.descriptor.capabilities.segmentsLongAudio }
 
     func transcribeChunk(audio: [Float], language: String?, temperature: Float, task: BatchASRTask) throws -> TranscriptionResult {
         lock.lock()

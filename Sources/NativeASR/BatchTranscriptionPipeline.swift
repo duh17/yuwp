@@ -57,6 +57,8 @@ public enum BatchTranscriptionDefaults {
 
 public protocol BatchTranscriptionServing: AnyObject, Sendable {
     var hasR2T2BatchDelimiter: Bool { get }
+    /// The batch model splits long audio itself (`ASRModelCapabilities.segmentsLongAudio`).
+    var segmentsLongAudio: Bool { get }
     func transcribeChunk(audio: [Float], language: String?, temperature: Float, task: BatchASRTask) throws -> TranscriptionResult
     func subtitleItems(
         audio: [Float],
@@ -77,6 +79,7 @@ public protocol BatchTranscriptionServing: AnyObject, Sendable {
 
 public extension BatchTranscriptionServing {
     var hasR2T2BatchDelimiter: Bool { false }
+    var segmentsLongAudio: Bool { false }
 }
 
 /// What times subtitle words: the Qwen3 forced aligner, or the batch model's
@@ -177,7 +180,9 @@ public enum BatchTranscriptionPipeline {
     ) throws -> TranscriptionResult {
         let startedAt = Date()
         let audioDuration = Double(audio.count) / Double(ASRAudio.sampleRate)
-        let resolvedChunking = chunking.resolved(audioDuration: audioDuration, hasVAD: vad != nil)
+        // A model that segments long audio itself gets whole 120 s windows: no VAD.
+        let resolvedChunking = service.segmentsLongAudio
+            ? .energy : chunking.resolved(audioDuration: audioDuration, hasVAD: vad != nil)
         let chunks = try chunkAudio(audio, vad: vad, chunking: resolvedChunking)
         let chunkMode = chunkingLabel(resolvedChunking)
         log("\(chunkMode) chunking transcription: \(chunks.count) chunks from \(String(format: "%.1f", audioDuration))s")
@@ -272,10 +277,19 @@ public enum BatchTranscriptionPipeline {
     ) throws -> BatchSubtitleResult {
         let startedAt = Date()
         let audioDuration = Double(audio.count) / Double(ASRAudio.sampleRate)
-        let resolvedChunking = subtitleChunkingMode(chunking, audioDuration: audioDuration, hasVAD: vad != nil)
+        // A model that segments long audio itself and times its own words gets plain
+        // 120 s windows, no VAD, and times each as one clip. The forced aligner keeps
+        // the VAD clips capped at 30 s for every model: longer windows misplace
+        // Japanese words, and energy-only cuts cost the 2B Japanese accuracy.
+        let timesItself: Bool
+        if case .timed = timer { timesItself = service.segmentsLongAudio } else { timesItself = false }
+        let resolvedChunking = timesItself
+            ? .energy : subtitleChunkingMode(chunking, audioDuration: audioDuration, hasVAD: vad != nil)
         // Native timing keeps the 30 s clips too: longer windows let Nemotron drop
         // and reorder text, which costs far more timing than the context gains.
-        let asrChunks = try subtitleAudioChunks(audio, vad: vad, chunking: resolvedChunking)
+        let asrChunks = timesItself
+            ? try chunkAudio(audio, vad: nil, chunking: .energy)
+            : try subtitleAudioChunks(audio, vad: vad, chunking: resolvedChunking)
         let chunkMode = chunkingLabel(resolvedChunking)
         log("\(chunkMode) pre-ASR subtitle chunks: \(asrChunks.count) from \(String(format: "%.1f", audioDuration))s")
         log("\(chunkMode) pre-ASR subtitle ranges: \(formatChunkRanges(asrChunks))")
@@ -357,7 +371,10 @@ public enum BatchTranscriptionPipeline {
             items: allItems,
             audioDuration: audioDuration,
             processingTime: Date().timeIntervalSince(startedAt),
-            debug: BatchSubtitleDebug(chunkingMode: "\(chunkMode)-pre-asr-cap", chunkCount: debugChunks.count, chunks: debugChunks)
+            debug: BatchSubtitleDebug(
+                chunkingMode: timesItself ? "energy-model-segments" : "\(chunkMode)-pre-asr-cap",
+                chunkCount: debugChunks.count, chunks: debugChunks
+            )
         )
     }
 

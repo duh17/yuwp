@@ -300,7 +300,8 @@ private func run(config: CLIConfig) throws {
     case .aligner:
         timestamps = try loadDefaultAligner().map { .aligner($0) }
     }
-    let vad = loadDefaultVAD()
+    // Batch VAD only pre-splits audio for models that do not segment it themselves.
+    let vad = transcriber.descriptor.capabilities.segmentsLongAudio ? nil : loadDefaultVAD()
     let service = LockedBatchTranscriptionService(transcriber: transcriber)
 
     let audio = try loadAudioFile(audioURL)

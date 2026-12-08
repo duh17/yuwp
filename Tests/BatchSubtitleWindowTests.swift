@@ -96,6 +96,76 @@ struct BatchSubtitleWindowTests {
         #expect(result.text == "chunk chunk")
     }
 
+    /// A model that segments long audio itself (Cohere) gets the whole audio up to the
+    /// 120 s bound: Silero's pause split and the 30 s subtitle cap stay out, unless the
+    /// forced aligner times the words.
+    @Test func aModelThatSegmentsLongAudioGetsWholeWindowsWithoutVAD() throws {
+        let vad = try SileroVAD()
+        let speech = try loadAudioFile(URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("fixtures/jfk.wav"))
+        // Two utterances 2 s apart: VAD keeps them as separate chunks.
+        let audio = Array(speech.prefix(4 * rate)) + [Float](repeating: 0, count: 2 * rate)
+            + Array(speech.dropFirst(7 * rate).prefix(4 * rate))
+        let generic = WindowService(text: "chunk", language: "English")
+        _ = try BatchTranscriptionPipeline.transcribe(
+            using: generic, audio: audio, language: nil, temperature: 0, vad: vad, chunking: .automatic
+        )
+        #expect(generic.transcribeLengths.count > 1)
+
+        let segmenting = WindowService(text: "chunk", language: "English", segmentsLongAudio: true)
+        let whole = try BatchTranscriptionPipeline.transcribe(
+            using: segmenting, audio: audio, language: nil, temperature: 0, vad: vad, chunking: .vad
+        )
+        #expect(segmenting.transcribeLengths == [audio.count])
+        #expect(whole.text == "chunk")
+
+        // Past 120 s, the coarse energy bound still applies.
+        let long = WindowService(text: "chunk", language: "English", segmentsLongAudio: true)
+        _ = try BatchTranscriptionPipeline.transcribe(
+            using: long, audio: [Float](repeating: 0, count: 121 * rate), language: nil, temperature: 0,
+            vad: vad, chunking: .automatic
+        )
+        #expect(long.transcribeLengths == [1840800, 95200])
+
+        // Subtitles: one clip per 120 s window, timed natively on the file timeline.
+        var calls: [(Int, String?)] = []
+        let subtitled = try BatchTranscriptionPipeline.subtitle(
+            using: segmenting, audio: [Float](repeating: 0, count: 121 * rate), transcript: nil,
+            language: "en", temperature: 0, vad: vad, chunking: .automatic,
+            timer: .timed { window, text, _, _ in
+                calls.append((window.count, text))
+                let duration = Double(window.count) / Double(rate)
+                return TimedTranscription(
+                    result: TranscriptionResult(text: "word", language: nil, audioDuration: duration, processingTime: 0),
+                    items: [ForcedAlignItem(text: "word", startTime: 1, endTime: 2)]
+                )
+            }
+        )
+        #expect(calls.map(\.0) == [1840800, 95200] && calls.allSatisfy { $0.1 == nil })
+        #expect(subtitled.debug?.chunkingMode == "energy-model-segments")
+        #expect(subtitled.items.map(\.startTime) == [1, 1 + 1840800.0 / Double(rate)])
+
+        // The aligner path keeps the VAD clips and the aligner's 30 s cap.
+        var aligned: [Int] = []
+        let alignItems: ([Float], String, String?, Float) throws -> (transcript: String, language: String, items: [ForcedAlignItem]) = { window, text, _, _ in
+            aligned.append(window.count)
+            return (text, "English", [ForcedAlignItem(text: text, startTime: 0, endTime: 1)])
+        }
+        let alignedResult = try BatchTranscriptionPipeline.subtitle(
+            using: segmenting, audio: audio, transcript: nil, language: nil, temperature: 0,
+            vad: vad, chunking: .automatic, alignItems: alignItems
+        )
+        #expect(aligned.count > 1)
+        #expect(alignedResult.debug?.chunkingMode == "VAD-pre-asr-cap")
+        aligned.removeAll()
+        let alignedLong = try BatchTranscriptionPipeline.subtitle(
+            using: segmenting, audio: [Float](repeating: 0, count: 121 * rate), transcript: nil, language: nil,
+            temperature: 0, vad: vad, chunking: .automatic, alignItems: alignItems
+        )
+        #expect(aligned.count > 4 && aligned.allSatisfy { $0 <= 30 * rate })
+        #expect(alignedLong.debug?.chunkingMode == "VAD-pre-asr-cap")
+    }
+
     @Test func strictEnergyCutNeverExceedsThirtySecondsOrLeavesSubsecondTail() {
         var audio = [Float](repeating: 0.2, count: rate * 30 + rate / 2)
         for index in (29 * rate) ..< (29 * rate + rate / 5) { audio[index] = 0 }
@@ -257,14 +327,16 @@ private final class WindowService: BatchTranscriptionServing, @unchecked Sendabl
     let text: String
     let language: String?
     let hasR2T2BatchDelimiter: Bool
+    let segmentsLongAudio: Bool
     let detectedLanguages: [String?]?
     var transcribeLengths: [Int] = []
 
-    init(text: String, language: String?, hasR2T2BatchDelimiter: Bool = false,
+    init(text: String, language: String?, hasR2T2BatchDelimiter: Bool = false, segmentsLongAudio: Bool = false,
          detectedLanguages: [String?]? = nil) {
         self.text = text
         self.language = language
         self.hasR2T2BatchDelimiter = hasR2T2BatchDelimiter
+        self.segmentsLongAudio = segmentsLongAudio
         self.detectedLanguages = detectedLanguages
     }
 

@@ -48,6 +48,10 @@ public struct ASRModelCapabilities: Sendable, Equatable {
     /// Word timestamps from the model's own head; subtitles default to them
     /// and otherwise use the forced aligner.
     public let nativeTimestamps: Bool
+    /// The model splits long audio itself (at quiet points), so batch
+    /// transcription and subtitles hand it the whole audio instead of VAD or
+    /// 30 s pre-chunks.
+    public let segmentsLongAudio: Bool
     /// Rough resident size: the checkpoint's weight bytes.
     public let approximateMemoryBytes: Int64
 }
@@ -61,27 +65,32 @@ public extension ASRModelFamily {
         case .qwen3ASR:
             return ASRModelCapabilities(
                 streaming: .rollback, batch: true, contextHints: true, speakerLabels: false,
-                translation: false, nativeTimestamps: false, approximateMemoryBytes: weightBytes
+                translation: false, nativeTimestamps: false, segmentsLongAudio: false,
+                approximateMemoryBytes: weightBytes
             )
         case .confucius4R2T2:
             return ASRModelCapabilities(
                 streaming: .stablePrefix, batch: true, contextHints: true, speakerLabels: false,
-                translation: false, nativeTimestamps: false, approximateMemoryBytes: weightBytes
+                translation: false, nativeTimestamps: false, segmentsLongAudio: false,
+                approximateMemoryBytes: weightBytes
             )
         case .nemotronTranscribe:
             // The CTC timestamp head is a sidecar: quantized exports drop it.
             return ASRModelCapabilities(
                 streaming: .none, batch: true, contextHints: true, speakerLabels: true,
-                translation: true, nativeTimestamps: timestampHead, approximateMemoryBytes: weightBytes
+                translation: true, nativeTimestamps: timestampHead, segmentsLongAudio: false,
+                approximateMemoryBytes: weightBytes
             )
         case .cohereTranscribe2:
             // An encoder-decoder over the whole utterance: batch only, its own 14
             // languages, no prompt context or speakers, and word timing from its
             // own two heads. Its experimental live role is a loader opt-in, not a
-            // capability.
+            // capability. It splits audio longer than 35 s at quiet points itself,
+            // as the official feature extractor does.
             return ASRModelCapabilities(
                 streaming: .none, batch: true, contextHints: false, speakerLabels: false,
-                translation: false, nativeTimestamps: timestampHead, approximateMemoryBytes: weightBytes
+                translation: false, nativeTimestamps: timestampHead, segmentsLongAudio: true,
+                approximateMemoryBytes: weightBytes
             )
         }
     }

@@ -346,6 +346,7 @@ struct CohereTranscribeTests {
         #expect(!descriptor.capabilities.contextHints)
         #expect(!descriptor.capabilities.speakerLabels)
         #expect(!descriptor.capabilities.translation)
+        #expect(descriptor.capabilities.segmentsLongAudio)
         // No alignment heads declared, so subtitles need the forced aligner.
         #expect(!descriptor.capabilities.nativeTimestamps)
 

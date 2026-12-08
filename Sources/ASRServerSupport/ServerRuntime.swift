@@ -732,6 +732,7 @@ final class StreamingSessionManager: @unchecked Sendable {
     var batchModel: any BatchASRTranscriber { batchTranscriber ?? transcriber }
 
     public var hasR2T2BatchDelimiter: Bool { configuredBatchService.hasR2T2BatchDelimiter }
+    public var segmentsLongAudio: Bool { configuredBatchService.segmentsLongAudio }
 
     func transcribeChunk(
         audio: [Float],
