@@ -159,9 +159,7 @@ private func handleStreamRoute(_ req: HTTPRequest, path: String, context: ASRRou
         guard let query = requestQueryParameters(req.path) else {
             return jsonResponse(status: 400, ["error": "malformed query string"])
         }
-        let requestedLanguage = query["language"]
-            .flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .flatMap { $0.isEmpty ? nil : $0 }
+        let requestedLanguage = effectiveLanguageHint(query["language"])
         switch parseStreamCreateBody(req.body) {
         case .success(let createBody):
             if !createBody.contextualStrings.isEmpty, !context.roles.live.capabilities.contextHints {
@@ -256,7 +254,7 @@ private func handleBatchTranscriptionRequest(_ req: HTTPRequest, context: ASRRou
         }
     }
 
-    let language = fields["language"].flatMap { $0.isEmpty ? nil : $0 }
+    let language = effectiveLanguageHint(fields["language"])
     let transcript = fields["text"].flatMap {
         let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
@@ -353,6 +351,15 @@ private func handleBatchTranscriptionRequest(_ req: HTTPRequest, context: ASRRou
     } catch {
         return jsonResponse(status: 422, ["error": error.localizedDescription])
     }
+}
+
+/// A request's or session's language hint. Blank and `auto` mean no hint, like an
+/// absent field: every model then detects the language itself.
+func effectiveLanguageHint(_ value: String?) -> String? {
+    guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+          !trimmed.isEmpty, trimmed.lowercased() != "auto"
+    else { return nil }
+    return trimmed
 }
 
 // MARK: - Model Capabilities

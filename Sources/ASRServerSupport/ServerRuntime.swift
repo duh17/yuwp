@@ -271,6 +271,7 @@ final class StreamingSessionManager: @unchecked Sendable {
         previewsFirstPartial: Bool
     ) -> String {
         let sid = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12).lowercased())
+        let language = effectiveLanguageHint(language)
         // The stop-time final pass runs on the batch role when that pass is on,
         // and on nothing when `--disable-batch-retranscribe` turned it off. The
         // batch role is the live model unless `--batch-model` names another.

@@ -755,6 +755,39 @@ struct ASRServerSupportTests {
         #expect(offStopped["text"] as? String == "live")
         #expect(batch.passes.count == 1)
     }
+
+    /// `auto` and blank are no hint: the model must detect the language, not be
+    /// told it is called "auto". Covers sessions (HTTP, stdio and realtime all
+    /// create through the manager) and batch requests.
+    @Test func autoAndBlankLanguageReachTheModelAsNoHint() throws {
+        let live = MockLiveASRModel(name: "live")
+        let manager = StreamingSessionManager(transcriber: live)
+        for language in ["auto", " Auto ", "  ", "ja"] {
+            _ = manager.create(language: language)
+        }
+        #expect(live.sessionLanguages == [nil, nil, nil, "ja"])
+
+        for language in ["auto", "AUTO", " "] {
+            let fake = FakeManager()
+            fake.lastLanguage = "unset"
+            let multipart = makeMultipartRequest(
+                fields: ["language": language], fileName: "clip.wav", fileContentType: "audio/wav", fileData: Data([0])
+            )
+            let response = routeRequest(
+                HTTPRequest(
+                    method: "POST", path: "/v1/audio/transcriptions",
+                    headers: ["content-type": multipart.contentType], body: multipart.body
+                ),
+                context: ASRRouteContext(
+                    manager: fake, aligner: nil, vad: nil, roles: testRoles(live: "stream"),
+                    batchRetranscribeEnabled: true, loadAudio: { _ in Array(repeating: 0, count: 16_000) }
+                )
+            )
+            #expect(response.status == 200)
+            #expect(fake.transcribeCallCount == 1)
+            #expect(fake.lastLanguage == nil, "language=\(language)")
+        }
+    }
 }
 
 private final class FakeManager: ASRServing, @unchecked Sendable {
