@@ -81,11 +81,16 @@ SYSTEMS: dict[str, dict[str, Any]] = {
         "serve": ["--model", R2T2, "--aligner-model", ALIGNER],
         "fields": {},
     },
-    # Batch-only family: no timestamp head, so subtitles take the forced aligner.
+    # Batch-only family with its own word timing heads.
+    "cohere-2-native": {
+        "label": "Cohere Transcribe 2 bf16 + native timestamps",
+        "serve": ["--model", QWEN_06, "--batch-model", COHERE, "--aligner-model", ALIGNER],
+        "fields": {"timestamp_source": "native"},
+    },
     "cohere-2-aligner": {
         "label": "Cohere Transcribe 2 bf16 + aligner",
         "serve": ["--model", QWEN_06, "--batch-model", COHERE, "--aligner-model", ALIGNER],
-        "fields": {},
+        "fields": {"timestamp_source": "aligner"},
     },
 }
 

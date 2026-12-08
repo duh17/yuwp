@@ -268,12 +268,26 @@ struct CohereTranscribeTests {
         #expect(!descriptor.capabilities.contextHints)
         #expect(!descriptor.capabilities.speakerLabels)
         #expect(!descriptor.capabilities.translation)
+        // No alignment heads declared, so subtitles need the forced aligner.
         #expect(!descriptor.capabilities.nativeTimestamps)
 
         // Offline only: the live role rejects it with the existing role error.
         #expect(throws: ASRModelRoleError.notStreamingCapable(descriptor)) {
             _ = try loadLiveTranscriber(at: directory, liveCohereOptIn: false)
         }
+
+        // The heads in the config alone are not enough: their CTC labels ship as
+        // the alignment tokenizer.
+        try #"{"model_type": "cohere_asr_v2", "alignment_head_config": {"word_timestamp_layer": 8}}"#.write(
+            to: directory.appendingPathComponent("config.json"), atomically: true, encoding: .utf8
+        )
+        #expect(!(try ASRModelDescriptor.resolve(at: directory)).capabilities.nativeTimestamps)
+        let alignment = directory.appendingPathComponent("alignment_tokenizer")
+        try FileManager.default.createDirectory(at: alignment, withIntermediateDirectories: true)
+        try "{}".write(to: alignment.appendingPathComponent("tokenizer.json"), atomically: true, encoding: .utf8)
+        let timed = try ASRModelDescriptor.resolve(at: directory)
+        #expect(timed.hasTimestampHead)
+        #expect(timed.capabilities.nativeTimestamps)
     }
 
     /// A checkpoint that declares quantization is refused before any weight is read.
@@ -285,6 +299,28 @@ struct CohereTranscribeTests {
             to: directory.appendingPathComponent("config.json"), atomically: true, encoding: .utf8
         )
         #expect(throws: CohereTranscribeError.quantizedConfig(directory)) {
+            _ = try CohereTranscribeConfig.load(from: directory)
+        }
+    }
+
+    /// The boundary head runs exact GELU, the official default; a config naming
+    /// another activation is refused instead of timing words with the wrong one.
+    @Test func alignmentHeadActivationComesFromTheConfig() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        func write(activation: String?) throws {
+            let field = activation.map { ", \"hidden_act\": \"\($0)\"" } ?? ""
+            try """
+            {"model_type": "cohere_asr_v2", "alignment_head_config": {"word_timestamp_layer": 8\(field)}}
+            """.write(to: directory.appendingPathComponent("config.json"), atomically: true, encoding: .utf8)
+        }
+        try write(activation: nil)
+        #expect(try CohereTranscribeConfig.load(from: directory).alignmentHead != nil)
+        try write(activation: "gelu")
+        #expect(try CohereTranscribeConfig.load(from: directory).alignmentHead != nil)
+        try write(activation: "gelu_new")
+        #expect(throws: CohereTranscribeError.unsupportedAlignmentActivation("gelu_new")) {
             _ = try CohereTranscribeConfig.load(from: directory)
         }
     }
@@ -431,7 +467,7 @@ struct CohereTranscribeTests {
             "packed.weight": MLXArray.zeros([4, 4], dtype: .int32),
         ])
         defer { try? FileManager.default.removeItem(at: directory) }
-        let weights = try CohereWeights(directory: directory)
+        let weights = try CohereWeights(directory: directory, alignmentHeads: false)
         _ = weights.optional("packed.weight")
         #expect(throws: CohereTranscribeError.unsupportedWeightType(key: "packed.weight", type: "int32")) {
             try weights.validate()
@@ -446,7 +482,7 @@ struct CohereTranscribeTests {
             "leftover.weight": MLXArray.zeros([2, 2], dtype: .float32),
         ])
         defer { try? FileManager.default.removeItem(at: directory) }
-        let weights = try CohereWeights(directory: directory)
+        let weights = try CohereWeights(directory: directory, alignmentHeads: false)
         _ = weights.optional("used.weight")
         #expect(throws: CohereTranscribeError.unusedWeights(["leftover.weight"])) {
             try weights.validate()
@@ -459,7 +495,7 @@ struct CohereTranscribeTests {
             Self.tinyEncoderTensors(omitting: "encoder.layers.0.self_attn.linear_out.bias")
         )
         defer { try? FileManager.default.removeItem(at: directory) }
-        let weights = try CohereWeights(directory: directory)
+        let weights = try CohereWeights(directory: directory, alignmentHeads: false)
         #expect(throws: CohereTranscribeError.missingWeight("encoder.layers.0.self_attn.linear_out.bias")) {
             _ = try CohereEncoder(config: Self.tinyEncoderConfig, weights: weights)
         }
@@ -471,7 +507,7 @@ struct CohereTranscribeTests {
         for dtype in [DType.float32, .float16, .bfloat16] {
             let directory = try Self.syntheticDirectory(Self.tinyEncoderTensors(dtype: dtype))
             defer { try? FileManager.default.removeItem(at: directory) }
-            let weights = try CohereWeights(directory: directory)
+            let weights = try CohereWeights(directory: directory, alignmentHeads: false)
             let encoder = try CohereEncoder(config: Self.tinyEncoderConfig, weights: weights)
             #expect(encoder.weightDType == dtype)
 
@@ -515,11 +551,96 @@ struct CohereTranscribeTests {
                 _ = try transcriber.transcribe(audio: audio, request: BatchASRRequest(task: task))
             }
         }
-        #expect(throws: BatchASRError.noNativeTimestamps(family: .cohereTranscribe2)) {
+        #expect(throws: BatchASRError.unsupportedTask(family: .cohereTranscribe2)) {
             _ = try transcriber.timedTranscription(
-                audio: audio, request: BatchASRRequest(language: "en"), transcript: nil
+                audio: audio, request: BatchASRRequest(task: .speakerLabels), transcript: nil
             )
         }
+    }
+
+    /// Yuwp's native word times against the official `align_word_timestamps` on
+    /// every clip of the snapshot's tests (`Tests/fixtures/cohere/word_timestamps.json`,
+    /// bf16 checkpoint with fp32 heads, dither off). Each clip aligns the
+    /// reference's transcript, so the word lists must be identical; at least 99%
+    /// of the 10 ms boundaries and of the CTC-only boundaries must be within 10 ms.
+    @Test(.enabled(
+        if: CohereTranscribeTests.snapshotDirectory != nil && CohereTranscribeTests.testDataRoot != nil
+    ))
+    func nativeWordTimesMatchTheOfficialAlignment() throws {
+        let directory = try #require(Self.snapshotDirectory)
+        let descriptor = try ASRModelDescriptor.resolve(at: directory)
+        #expect(descriptor.capabilities.nativeTimestamps)
+        let transcriber = try CohereTranscriber.load(descriptor)
+        let fixture = Self.json(Self.fixtureDirectory.appendingPathComponent("word_timestamps.json"))
+        let clips = try #require(fixture["clips"] as? [[String: Any]])
+        #expect(clips.count == 28)
+
+        var placed: [String: [Double]] = [:]
+        var ctc: [String: [Double]] = [:]
+        for clip in clips {
+            let id = try #require(clip["id"] as? String)
+            let language = try #require(clip["language"] as? String)
+            let text = try #require(clip["text"] as? String)
+            let audioName = try #require((clip["audio"] as? String)?.replacingOccurrences(of: "audio/", with: ""))
+            let words = try #require(clip["words"] as? [[Any]])
+            let ctcTimes = try #require(clip["ctc"] as? [[NSNumber]])
+            let audio = try loadAudioFile(try #require(Self.audio(audioName), "missing test audio \(audioName)"))
+
+            let (_, timings) = try transcriber.wordTimings(
+                audio: audio, request: BatchASRRequest(language: language), transcript: text
+            )
+            let ours = timings.flatMap(\.words)
+            let oursCTC = timings.flatMap(\.ctcWords)
+            #expect(ours.map(\.text) == words.compactMap { $0.first as? String }, "\(id) words")
+            #expect(timings.compactMap(\.error).isEmpty == (clip["alignment_error"] is NSNull), "\(id) error")
+            for (word, reference) in zip(ours, words) {
+                let start = (reference[1] as? NSNumber)?.doubleValue ?? .nan
+                let end = (reference[2] as? NSNumber)?.doubleValue ?? .nan
+                placed[language, default: []] += [abs(word.start - start), abs(word.end - end)]
+                if max(abs(word.start - start), abs(word.end - end)) > 0.010 + 1e-9 {
+                    print("[cohere-parity] \(id) '\(word.text)' ours \(word.start)-\(word.end) official \(start)-\(end)")
+                }
+            }
+            for (word, reference) in zip(oursCTC, ctcTimes) {
+                ctc[language, default: []] += [
+                    abs(word.start - reference[0].doubleValue), abs(word.end - reference[1].doubleValue),
+                ]
+            }
+        }
+
+        for (name, deltas) in [("10 ms", placed), ("CTC", ctc)] {
+            let all = deltas.values.flatMap { $0 }
+            #expect(!all.isEmpty)
+            let within = all.filter { $0 <= 0.010 + 1e-9 }.count
+            #expect(Double(within) >= 0.99 * Double(all.count), "\(name): \(within) of \(all.count) within 10 ms")
+            for (language, values) in deltas.sorted(by: { $0.key < $1.key }) {
+                let sorted = values.sorted()
+                let exact = values.filter { $0 < 1e-9 }.count
+                let p99 = sorted[min(sorted.count - 1, Int((Double(sorted.count) * 0.99).rounded(.up)) - 1)]
+                print(String(
+                    format: "[cohere-parity] %@ %@ boundaries %d exact %.1f%% p99 %.0f ms max %.0f ms",
+                    name, language, values.count, 100 * Double(exact) / Double(values.count), p99 * 1000,
+                    (sorted.last ?? 0) * 1000
+                ))
+            }
+        }
+    }
+
+    /// Native timing on a transcript the model decodes itself: the result's text
+    /// is the plain transcription's, and the words cover it in order inside the audio.
+    @Test(.enabled(
+        if: CohereTranscribeTests.snapshotDirectory != nil && CohereTranscribeTests.testDataRoot != nil
+    ))
+    func nativeTimingDecodesWhenNoTranscriptIsGiven() throws {
+        let transcriber = try Self.loadTranscriber(try #require(Self.snapshotDirectory))
+        let audio = try loadAudioFile(try #require(Self.audio("en_us-1671__row_000110.wav")))
+        let request = BatchASRRequest(language: "en")
+        let timed = try transcriber.timedTranscription(audio: audio, request: request, transcript: nil)
+        #expect(timed.result.text == (try transcriber.transcribe(audio: audio, request: request)).text)
+        #expect(timed.items.map(\.text).joined(separator: " ") == timed.result.text)
+        let duration = Double(audio.count) / 16_000
+        #expect(zip(timed.items, timed.items.dropFirst()).allSatisfy { $0.endTime <= $1.startTime })
+        #expect(timed.items.allSatisfy { 0 <= $0.startTime && $0.startTime < $0.endTime && $0.endTime <= duration })
     }
 
     /// The official snapshot against the reference implementation's no-dither
@@ -901,5 +1022,131 @@ struct CohereLiveAgreementTests {
         #expect(agreement.apply("one two three four") == "three")
         #expect(agreement.committedText == "one two three")
         #expect(agreement.activeTail == "four")
+    }
+}
+
+/// The word timing algorithms on hand-built and recorded inputs, without a
+/// checkpoint: torchaudio's forced alignment and `merge_tokens`, the frame
+/// split, and the word boundary placement with its fallback to the CTC times.
+@Suite("Cohere Transcribe 2 word timing")
+struct CohereWordTimingTests {
+    static func cases(_ kind: String) -> [[String: Any]]? {
+        CohereTranscribeTests.json(
+            CohereTranscribeTests.fixtureDirectory.appendingPathComponent("alignment_cases.json"))[kind]
+            as? [[String: Any]]
+    }
+
+    static func logs(_ rows: [[Float]]) -> [Float] { rows.flatMap { $0.map { Float(log(Double($0))) } } }
+
+    @Test func viterbiTakesTheMostLikelyPath() {
+        // Classes a, b and the blank (last); the blank between a and b is likelier
+        // in frame 3 than either label.
+        let path = CohereCTC.forcedAlign(
+            logProbs: Self.logs([[0.1, 0.1, 0.8], [0.8, 0.1, 0.1], [0.8, 0.1, 0.1], [0.1, 0.1, 0.8], [0.1, 0.8, 0.1]]),
+            classes: 3, targets: [0, 1], blank: 2
+        )
+        #expect(path == [2, 0, 0, 2, 1])
+        #expect(CohereCTC.mergeTokens(path ?? [], blank: 2) == [1 ..< 3, 4 ..< 5])
+
+        // Equal scores everywhere: torchaudio keeps the label over a blank.
+        let third = Float(log(1.0 / 3))
+        #expect(CohereCTC.forcedAlign(
+            logProbs: [Float](repeating: third, count: 9), classes: 3, targets: [0], blank: 2) == [0, 0, 0])
+        // A repeated label needs a blank between its two frames.
+        #expect(CohereCTC.forcedAlign(
+            logProbs: [Float](repeating: third, count: 6), classes: 3, targets: [0, 0], blank: 2) == nil)
+    }
+
+    @Test func mergeTokensKeepsEachRunOfALabel() {
+        #expect(CohereCTC.mergeTokens([2, 0, 0, 2, 1, 1, 0], blank: 2) == [1 ..< 3, 4 ..< 6, 6 ..< 7])
+        #expect(CohereCTC.mergeTokens([2, 2], blank: 2).isEmpty)
+    }
+
+    /// torchaudio's answers on seeded random matrices with many ties, some with
+    /// barely enough frames (`--alignment-cases`).
+    @Test func forcedAlignmentMatchesTorchaudio() throws {
+        let cases = try #require(Self.cases("ctc"))
+        #expect(cases.count == 80)
+        for (index, item) in cases.enumerated() {
+            let logProbs = try #require(item["log_probs"] as? [NSNumber]).map(\.floatValue)
+            let path = CohereCTC.forcedAlign(
+                logProbs: logProbs, classes: try #require(item["classes"] as? Int),
+                targets: try #require(item["targets"] as? [Int]), blank: try #require(item["blank"] as? Int)
+            )
+            #expect(path == item["path"] as? [Int], "case \(index)")
+            let spans = CohereCTC.mergeTokens(path ?? [], blank: try #require(item["blank"] as? Int))
+            #expect(spans.map { [$0.lowerBound, $0.upperBound] } == item["spans"] as? [[Int]], "case \(index) spans")
+        }
+    }
+
+    /// The processor's `_place_word_boundaries` on seeded random score tracks,
+    /// 11 of them infeasible.
+    @Test func boundaryPlacementMatchesTheProcessor() throws {
+        let cases = try #require(Self.cases("boundaries"))
+        #expect(cases.count == 80)
+        var infeasible = 0
+        for (index, item) in cases.enumerated() {
+            let anchors = try #require(item["anchors"] as? [[Int]]).map { (Double($0[0]), Double($0[1])) }
+            let placed = CohereWordBoundaries.place(
+                startScores: try #require(item["start_scores"] as? [NSNumber]).map(\.doubleValue),
+                endScores: try #require(item["end_scores"] as? [NSNumber]).map(\.doubleValue),
+                anchors: anchors, window: try #require(item["window"] as? Double),
+                penalty: try #require(item["penalty"] as? Double), minDuration: try #require(item["min_duration"] as? Int)
+            )
+            let expected = item["placed"] as? [[Int]]
+            if expected == nil { infeasible += 1 }
+            #expect(placed?.map { [$0.start, $0.end] } == expected, "case \(index)")
+        }
+        #expect(infeasible == 11)
+    }
+
+    @Test func boundariesMoveToTheBoundaryHeadsPeaks() {
+        // Two words whose CTC spans are encoder frames 1 and 3 (spectrogram 8-16
+        // and 24-32); the boundary head is sure two frames earlier and later.
+        var scores = [Float](repeating: -5, count: 80)
+        for (frame, isEnd) in [(6, false), (19, true), (22, false), (35, true)] { scores[2 * frame + (isEnd ? 1 : 0)] = 0 }
+        let timing = CohereWordTimer.timing(
+            words: [("one", [5]), (",", []), ("two", [7])], classes: [5, 7, 9],
+            logProbs: CohereWordTimingTests.logs([
+                [0.1, 0.1, 0.8], [0.8, 0.1, 0.1], [0.1, 0.1, 0.8], [0.1, 0.8, 0.1], [0.1, 0.1, 0.8],
+            ]),
+            boundaryScores: scores, validFrames: 40, parameters: .init()
+        )
+        #expect(timing.error == nil)
+        let rounded = timing.offset(by: 0)
+        #expect(rounded.ctcWords == [.init(text: "one", start: 0.08, end: 0.16), .init(text: "two", start: 0.24, end: 0.32)])
+        #expect(rounded.words == [.init(text: "one", start: 0.06, end: 0.19), .init(text: "two", start: 0.22, end: 0.35)])
+    }
+
+    @Test func tooFewFramesSplitEachFrameAndAnInfeasiblePlacementKeepsTheCTCTimes() {
+        // Three labels on two encoder frames: each frame is split in two, so a
+        // label span is 4 spectrogram frames. Three words of at least 6 frames do
+        // not fit in 16, so the words keep the CTC times and say why.
+        let timing = CohereWordTimer.timing(
+            words: [("one", [5]), ("two", [7]), ("three", [5])], classes: [5, 7, 9],
+            logProbs: CohereWordTimingTests.logs([[0.7, 0.2, 0.1], [0.3, 0.6, 0.1]]),
+            boundaryScores: [Float](repeating: -1, count: 32), validFrames: 16, parameters: .init()
+        )
+        let ctc: [CohereWordTimer.Word] = [
+            .init(text: "one", start: 0, end: 0.08), .init(text: "two", start: 0.08, end: 0.12),
+            .init(text: "three", start: 0.12, end: 0.16),
+        ]
+        #expect(timing.ctcWords == ctc)
+        #expect(timing.words == ctc)
+        #expect(timing.error?.hasPrefix("Infeasible word boundary placement") == true)
+
+        // Four labels on one frame cannot be aligned even split in two.
+        let refused = CohereWordTimer.timing(
+            words: [("a", [5, 7, 5, 7])], classes: [5, 7, 9], logProbs: CohereWordTimingTests.logs([[0.4, 0.4, 0.2]]),
+            boundaryScores: [Float](repeating: -1, count: 16), validFrames: 8, parameters: .init()
+        )
+        #expect(refused.words.isEmpty)
+        #expect(refused.error?.contains("too few") == true)
+    }
+
+    @Test func chunkTimesShiftAndRoundToWholeFrames() {
+        let timing = CohereWordTimer.Timing(
+            words: [.init(text: "a", start: 0.07, end: 0.30000000000000004)], ctcWords: [], error: nil)
+        #expect(timing.offset(by: 35.01).words == [.init(text: "a", start: 35.08, end: 35.31)])
     }
 }

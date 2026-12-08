@@ -47,8 +47,21 @@ struct CohereTranscribeConfig {
         var decoderStartTokenID = 13_764
     }
 
+    /// `alignment_head_config`: the word timestamp (CTC) head and the word
+    /// boundary head, and the encoder blocks they read.
+    struct AlignmentHead: Equatable {
+        var wordTimestampLayer = 8
+        var vocabSize = 14_965
+        var wordBoundaryLayer = 24
+        var hiddenSize = 256
+        var kernelSize = 5
+        var wordBoundaryDilations = [1, 2, 4, 8]
+    }
+
     var encoder = Encoder()
     var decoder = Decoder()
+    /// Nil for a checkpoint whose config declares no alignment heads.
+    var alignmentHead: AlignmentHead?
 
     static func load(from directory: URL) throws -> CohereTranscribeConfig {
         let url = directory.appendingPathComponent("config.json")
@@ -105,6 +118,24 @@ struct CohereTranscribeConfig {
         config.decoder.eosTokenID = int(root, "eos_token_id", config.decoder.eosTokenID)
         config.decoder.decoderStartTokenID = int(
             root, "decoder_start_token_id", config.decoder.decoderStartTokenID)
+
+        if let head = root["alignment_head_config"] as? [String: Any] {
+            var alignment = AlignmentHead()
+            alignment.wordTimestampLayer = int(head, "word_timestamp_layer", alignment.wordTimestampLayer)
+            alignment.vocabSize = int(head, "vocab_size", alignment.vocabSize)
+            alignment.wordBoundaryLayer = int(head, "word_boundary_layer", alignment.wordBoundaryLayer)
+            alignment.hiddenSize = int(head, "hidden_size", alignment.hiddenSize)
+            alignment.kernelSize = int(head, "kernel_size", alignment.kernelSize)
+            if let dilations = head["word_boundary_dilations"] as? [NSNumber] {
+                alignment.wordBoundaryDilations = dilations.map(\.intValue)
+            }
+            // The boundary head runs exact GELU (`cohereGELU`), the official default.
+            let activation = head["hidden_act"] as? String ?? "gelu"
+            guard activation == "gelu" else {
+                throw CohereTranscribeError.unsupportedAlignmentActivation(activation)
+            }
+            config.alignmentHead = alignment
+        }
         return config
     }
 
@@ -138,6 +169,7 @@ enum CohereTranscribeError: LocalizedError, Equatable {
     case unsupportedWeightType(key: String, type: String)
     case unusedWeights([String])
     case unusableTokenizer(String)
+    case unsupportedAlignmentActivation(String)
 
     var errorDescription: String? {
         switch self {
@@ -159,6 +191,8 @@ enum CohereTranscribeError: LocalizedError, Equatable {
                 + keys.sorted().joined(separator: ", ")
         case .unusableTokenizer(let detail):
             return "Cohere Transcribe 2 tokenizer error: \(detail)"
+        case .unsupportedAlignmentActivation(let activation):
+            return "Cohere Transcribe 2 alignment_head_config.hidden_act is \(activation); this port runs gelu"
         }
     }
 }

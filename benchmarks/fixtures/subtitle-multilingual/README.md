@@ -25,7 +25,8 @@ characters), an SRT, and the wall time and memory peak under
 | `nemotron-aligner` | same | `timestamp_source=aligner` |
 | `qwen3-1.7b-aligner` | `--model Qwen3-ASR-1.7B-bf16 --aligner-model ForcedAligner` | — |
 | `r2t2-8bit-aligner` | `--model Confucius4-R2T2-8bit --aligner-model ForcedAligner` | — |
-| `cohere-2-aligner` | `--model Qwen3-ASR-0.6B-bf16 --batch-model cohere-transcribe-2.0 --aligner-model ForcedAligner` | — |
+| `cohere-2-native` | `--model Qwen3-ASR-0.6B-bf16 --batch-model cohere-transcribe-2.0 --aligner-model ForcedAligner` | `timestamp_source=native` |
+| `cohere-2-aligner` | same | `timestamp_source=aligner` |
 
 The Nemotron and Cohere servers carry the 0.6B live model because `serve` needs
 a streaming live role; those families are batch-only. Its ~1.2 GB is part of

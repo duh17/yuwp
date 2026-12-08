@@ -180,8 +180,9 @@ struct ModelChoiceTests {
         #expect(server.loads.names == ["nemotron"])
     }
 
-    /// Cohere has no timestamp head, so a request naming it is timed by the forced aligner on
-    /// Cohere's transcript, even when the configured batch role has a timestamp head of its own.
+    /// A Cohere checkpoint without its timing heads or alignment tokenizer has no native
+    /// timestamps, so a request naming it is timed by the forced aligner on Cohere's
+    /// transcript, even when the configured batch role has a timestamp head of its own.
     @Test(.enabled(
         if: !(ProcessInfo.processInfo.environment["ALIGNER_TEST"] ?? "").isEmpty, "Set ALIGNER_TEST=<model-dir> to run"
     ))
@@ -274,6 +275,37 @@ struct ModelChoiceTests {
         #expect(try body(response)["text"] as? String == "from batch")
         #expect(try body(response)["model"] as? String == "batch")
         #expect(server.loads.names.isEmpty)
+    }
+
+    /// A Cohere snapshot with its timing heads and alignment tokenizer times
+    /// subtitles natively when a request names it, though the batch role cannot.
+    @Test func aRequestedCohereSnapshotTimesSubtitlesWithItsOwnHeads() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ModelChoiceTests-\(UUID().uuidString)")
+            .appendingPathComponent("CohereLabs--cohere-transcribe-2.0")
+        defer { try? FileManager.default.removeItem(at: directory.deletingLastPathComponent()) }
+        let tokenizer = directory.appendingPathComponent("alignment_tokenizer")
+        try FileManager.default.createDirectory(at: tokenizer, withIntermediateDirectories: true)
+        try JSONSerialization.data(withJSONObject: [
+            "model_type": "cohere_asr_v2", "alignment_head_config": [String: Any](),
+        ]).write(to: directory.appendingPathComponent("config.json"))
+        try Data("{}".utf8).write(to: tokenizer.appendingPathComponent("tokenizer.json"))
+        let cohere = InstalledASRModel(descriptor: try ASRModelDescriptor.resolve(at: directory))
+        let server = TestServer(discovered: [cohere])
+
+        let models = routeRequest(
+            HTTPRequest(method: "GET", path: "/v1/models", headers: [:], body: Data()), context: server.context
+        )
+        let listed = try #require((try body(models)["data"] as? [[String: Any]])?.first {
+            $0["id"] as? String == "cohere-transcribe-2"
+        })
+        let capabilities = try #require(listed["capabilities"] as? [String: Any])
+        #expect(capabilities["native_timestamps"] as? Bool == true)
+
+        let srt = server.batch(["model": "cohere-transcribe-2", "response_format": "srt"])
+        #expect(srt.status == 200)
+        #expect(String(decoding: srt.body, as: UTF8.self).contains("timed"))
+        #expect(header(srt, "X-Yuwp-Model") == "cohere-transcribe-2")
     }
 
     @Test func capabilitiesAreCheckedAgainstTheRequestedModel() throws {

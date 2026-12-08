@@ -76,11 +76,12 @@ public extension ASRModelFamily {
             )
         case .cohereTranscribe2:
             // An encoder-decoder over the whole utterance: batch only, its own 14
-            // languages, and no prompt context, speakers or word timing. Its
-            // experimental live role is a loader opt-in, not a capability.
+            // languages, no prompt context or speakers, and word timing from its
+            // own two heads. Its experimental live role is a loader opt-in, not a
+            // capability.
             return ASRModelCapabilities(
                 streaming: .none, batch: true, contextHints: false, speakerLabels: false,
-                translation: false, nativeTimestamps: false, approximateMemoryBytes: weightBytes
+                translation: false, nativeTimestamps: timestampHead, approximateMemoryBytes: weightBytes
             )
         }
     }
@@ -91,12 +92,15 @@ public struct ASRModelDescriptor: Sendable, Equatable {
     public let family: ASRModelFamily
     public let directory: URL
     public let weightBytes: Int64
-    /// Nemotron's CTC timestamp head sits in `ctc_timestamp/` next to the weights.
+    /// Nemotron's CTC timestamp head sits in `ctc_timestamp/` next to the weights;
+    /// Cohere's config declares its `alignment_head_config` and its CTC labels
+    /// ship as `alignment_tokenizer/`.
     public let hasTimestampHead: Bool
     /// The languages the checkpoint transcribes, as lowercase ISO codes in its own order.
     public let languages: [String]
 
     public static let timestampHeadDirectory = "ctc_timestamp"
+    public static let cohereAlignmentTokenizerDirectory = "alignment_tokenizer"
 
     public init(
         family: ASRModelFamily, directory: URL, weightBytes: Int64, hasTimestampHead: Bool = false,
@@ -149,11 +153,21 @@ public struct ASRModelDescriptor: Sendable, Equatable {
         default:
             throw ASRModelDescriptorError.unsupportedModelType(modelType, directory)
         }
-        let head = directory.appendingPathComponent(timestampHeadDirectory)
-        let hasTimestampHead = family == .nemotronTranscribe
-            && ["ctc_timestamp.safetensors", "tokenizer.json"].allSatisfy {
+        let hasTimestampHead: Bool
+        switch family {
+        case .nemotronTranscribe:
+            let head = directory.appendingPathComponent(timestampHeadDirectory)
+            hasTimestampHead = ["ctc_timestamp.safetensors", "tokenizer.json"].allSatisfy {
                 FileManager.default.fileExists(atPath: head.appendingPathComponent($0).path)
             }
+        case .cohereTranscribe2:
+            hasTimestampHead = config["alignment_head_config"] is [String: Any]
+                && FileManager.default.fileExists(atPath: directory
+                    .appendingPathComponent(cohereAlignmentTokenizerDirectory)
+                    .appendingPathComponent("tokenizer.json").path)
+        case .qwen3ASR, .confucius4R2T2:
+            hasTimestampHead = false
+        }
         return ASRModelDescriptor(
             family: family, directory: directory, weightBytes: weightBytes(in: directory),
             hasTimestampHead: hasTimestampHead,

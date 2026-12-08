@@ -46,6 +46,15 @@ struct CohereEncoder {
 
     /// `features`: (frames, mel); `validFrames` is the audio's real log-mel length.
     func callAsFunction(_ features: MLXArray, validFrames: Int) -> (hidden: MLXArray, validFrames: Int) {
+        let output = encode(features, validFrames: validFrames, capturing: [])
+        return (output.hidden, output.validFrames)
+    }
+
+    /// The encoder pass that also returns the outputs of the `capturing` blocks
+    /// (0-based, before the final norm), which the word timing heads read.
+    func encode(
+        _ features: MLXArray, validFrames: Int, capturing: Set<Int>
+    ) -> (hidden: MLXArray, validFrames: Int, blocks: [Int: MLXArray]) {
         var hidden = subsampler(features, validFrames: validFrames)
         let total = hidden.dim(1)
         let valid = subsampledLength(validFrames)
@@ -53,10 +62,12 @@ struct CohereEncoder {
         let keyMask = MLXArray(Int32(0) ..< Int32(total))[.newAxis, .newAxis, .newAxis, 0...]
             .< Int32(valid)
         let attentionMask = which(keyMask, MLXArray.zeros([1]), MLXArray(Float(-1e30)))
-        for block in blocks {
+        var captured: [Int: MLXArray] = [:]
+        for (index, block) in blocks.enumerated() {
             hidden = block(hidden, attentionMask: attentionMask, validFrames: valid)
+            if capturing.contains(index) { captured[index] = hidden }
         }
-        return (outNorm(hidden), valid)
+        return (outNorm(hidden), valid, captured)
     }
 }
 

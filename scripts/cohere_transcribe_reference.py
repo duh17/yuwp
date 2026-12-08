@@ -5,7 +5,8 @@
 #     "numpy",
 #     "soundfile",
 #     "torch",
-#     "transformers[torch,audio] @ git+https://github.com/huggingface/transformers",
+#     "torchaudio",
+#     "transformers[torch,audio] @ git+https://github.com/huggingface/transformers@4d3c8dcf9064055d92f5ff36b6b5e25706cb79c0",
 # ]
 # ///
 """Float-level reference artifacts for Cohere Transcribe 2 (CohereAsrV2).
@@ -38,6 +39,21 @@ the fp32 front-end constants the reference feeds the model.
 
 Each positional clip is `PATH` or `PATH:LANGUAGE` (the suffix wins only when `PATH` itself does
 not exist). `--language` (default `en`) applies to clips without a suffix.
+
+`--word-timestamps FIXTURE.json` instead times every clip of the snapshot's `tests/samples.json`
+with the official `align_word_timestamps`, in the checkpoint's own dtype (bf16 weights, fp32
+alignment heads) on CPU with dither off, and writes one compact JSON fixture: per clip the
+transcript, each word with its 10 ms start and end, and the word timestamp head's (CTC-only)
+start and end. `Tests/fixtures/cohere/word_timestamps.json` is that output:
+
+    uv run --script scripts/cohere_transcribe_reference.py \
+        --model ~/.cache/huggingface/hub/models--CohereLabs--cohere-transcribe-2.0/snapshots/<sha> \
+        --word-timestamps Tests/fixtures/cohere/word_timestamps.json --force
+
+`--alignment-cases FIXTURE.json` writes seeded random cases of the two algorithms the word times
+rest on, with torchaudio's and the processor's answers: `forced_align` + `merge_tokens` on small
+log-probability matrices full of ties, and `_place_word_boundaries` on small score tracks, some
+of them infeasible (`Tests/fixtures/cohere/alignment_cases.json`; the model is not loaded).
 """
 
 from __future__ import annotations
@@ -116,6 +132,140 @@ def read_wav(path: Path) -> tuple[np.ndarray, int | None]:
     return np.asarray(waveform, dtype=np.float32).reshape(-1), sample_rate
 
 
+def word_timestamp_entry(sample: dict, timed: dict, ctc: dict) -> dict:
+    """One clip of the fixture: the 10 ms words and the CTC-only times of the same words."""
+    words = [[chunk["text"], *chunk["timestamp"]] for chunk in timed["chunks"]]
+    ctc_words = [chunk["text"] for chunk in ctc["chunks"]]
+    if ctc_words != [word for word, _, _ in words]:
+        raise SystemExit(f"{sample['sample_id']}: the CTC-only pass timed other words than the 10 ms pass")
+    return {
+        "id": sample["sample_id"],
+        "audio": sample["audio"],
+        "language": sample["language"],
+        "text": timed["text"],
+        "words": words,
+        "ctc": [list(chunk["timestamp"]) for chunk in ctc["chunks"]],
+        "alignment_error": timed["alignment_error"],
+        "ctc_alignment_error": ctc["alignment_error"],
+        "unaligned_words": len(timed["unaligned_words"]),
+    }
+
+
+def write_word_timestamps(model_dir: Path, out: Path, force: bool) -> None:
+    """The official word times of every snapshot test clip, in the checkpoint's dtype, dither off."""
+    import torch
+    import torchaudio
+    import transformers
+    from transformers import AutoProcessor, CohereAsrV2ForConditionalGeneration
+    from transformers.models.cohere_asr_v2.modeling_cohere_asr_v2 import CohereAsrV2AlignmentLogits
+
+    out = out.expanduser()
+    if out.exists() and not force:
+        raise SystemExit(f"{out} already exists: pass --force to replace it")
+    processor = AutoProcessor.from_pretrained(model_dir)
+    processor.feature_extractor.dither = 0.0
+    model = CohereAsrV2ForConditionalGeneration.from_pretrained(model_dir, dtype="auto")
+    model.eval()
+    log(f"transformers {transformers.__version__} torch {torch.__version__} torchaudio {torchaudio.__version__} "
+        f"dtype {model.dtype}")
+    samples = json.loads((model_dir / "tests" / "samples.json").read_text())["samples"]
+    clips = []
+    for sample in samples:
+        waveform, _ = read_wav(model_dir / "tests" / sample["audio"])
+        language = sample["language"]
+        inputs = processor.apply_transcription_request(audio=waveform, language=language).to("cpu", dtype=model.dtype)
+        started = time.time()
+        with torch.inference_mode():
+            outputs = model.generate(**inputs, return_alignment_logits=True, do_sample=False, num_beams=1)
+        texts = processor.decode(outputs.sequences, skip_special_tokens=True)
+        texts = [texts] if isinstance(texts, str) else texts
+        logits = outputs.alignment_logits
+        common = {"language": language, "audio_chunk_index": inputs["audio_chunk_index"]}
+        timed = processor.align_word_timestamps(texts, logits, inputs["attention_mask"], **common)[0]
+        ctc_only = CohereAsrV2AlignmentLogits(word_timestamp_logits=logits.word_timestamp_logits)
+        ctc = processor.align_word_timestamps(texts, ctc_only, inputs["attention_mask"], **common)[0]
+        clips.append(word_timestamp_entry(sample, timed, ctc))
+        log(f"{sample['sample_id']}: {len(clips[-1]['words'])} words {time.time() - started:.1f}s  {timed['text']}")
+    fixture = {
+        "source": "CohereLabs/cohere-transcribe-2.0",
+        "source_sha": snapshot_sha(model_dir),
+        "script": "scripts/cohere_transcribe_reference.py --word-timestamps",
+        "transformers": transformers.__version__,
+        "transformers_commit": "4d3c8dcf9064055d92f5ff36b6b5e25706cb79c0",
+        "torch": torch.__version__,
+        "torchaudio": torchaudio.__version__,
+        "device": "cpu",
+        "dtype": str(model.dtype).removeprefix("torch."),
+        "dither": 0.0,
+        "clips": clips,
+    }
+    # one clip per line: small, and a diff names the clip that moved
+    lines = [json.dumps(clip, ensure_ascii=False) for clip in clips]
+    header = json.dumps({key: value for key, value in fixture.items() if key != "clips"}, ensure_ascii=False)
+    out.write_text(header[:-1] + ', "clips": [\n' + ",\n".join(lines) + "\n]}\n")
+    log(f"wrote {out}")
+
+
+def write_alignment_cases(out: Path, force: bool, seed: int = 20260515) -> None:
+    """Random small cases of torchaudio's CTC alignment and the word boundary placement."""
+    import torch
+    from torchaudio.functional import forced_align, merge_tokens
+    from transformers.models.cohere_asr_v2.processing_cohere_asr_v2 import _place_word_boundaries
+
+    out = out.expanduser()
+    if out.exists() and not force:
+        raise SystemExit(f"{out} already exists: pass --force to replace it")
+    rng = np.random.default_rng(seed)
+    ctc = []
+    while len(ctc) < 80:
+        frames, classes = int(rng.integers(1, 15)), int(rng.integers(2, 7))
+        blank = int(rng.integers(0, classes))
+        labels = [int(label) for label in rng.choice([c for c in range(classes) if c != blank], rng.integers(1, 7))]
+        repeats = sum(a == b for a, b in zip(labels, labels[1:]))
+        if frames < len(labels) + repeats:
+            continue
+        # few distinct logits, so equal scores (ties) are common
+        logits = torch.tensor(rng.integers(0, 3, (frames, classes)), dtype=torch.float32)
+        log_probs = logits.log_softmax(-1)
+        path, scores = forced_align(log_probs[None], torch.tensor([labels]), blank=blank)
+        spans = merge_tokens(path[0], scores[0], blank=blank)
+        ctc.append(
+            {
+                "log_probs": log_probs.flatten().tolist(),
+                "classes": classes,
+                "blank": blank,
+                "targets": labels,
+                "path": path[0].tolist(),
+                "spans": [[span.start, span.end] for span in spans],
+            }
+        )
+    boundaries = []
+    while len(boundaries) < 80:
+        positions, words = int(rng.integers(12, 60)), int(rng.integers(1, 6))
+        cuts = sorted(int(cut) for cut in rng.choice(positions, 2 * words, replace=False))
+        anchors = [(cuts[2 * word], cuts[2 * word + 1]) for word in range(words)]
+        # rounded scores, so equal running maxima (ties) are common
+        start_scores = np.round(rng.normal(-2.0, 1.5, positions), 1)
+        end_scores = np.round(rng.normal(-2.0, 1.5, positions), 1)
+        window, min_duration = int(rng.integers(1, 12)), int(rng.integers(1, 7))
+        placed = _place_word_boundaries(
+            start_scores, end_scores, anchors, window=window, penalty=0.05, min_duration=min_duration
+        )
+        boundaries.append(
+            {
+                "start_scores": start_scores.tolist(),
+                "end_scores": end_scores.tolist(),
+                "anchors": [list(anchor) for anchor in anchors],
+                "window": window,
+                "penalty": 0.05,
+                "min_duration": min_duration,
+                "placed": None if placed is None else [list(pair) for pair in placed],
+            }
+        )
+    out.write_text(json.dumps({"seed": seed, "ctc": ctc, "boundaries": boundaries}, separators=(",", ":")) + "\n")
+    log(f"wrote {out}: {sum(case['placed'] is None for case in boundaries)} infeasible placements")
+
+
 def run_clip(model, processor, waveform: np.ndarray, language: str, mode: str, device: str, dither: bool) -> dict:
     """One processor pass (with or without dither), one encoder pass and one greedy decode."""
     import torch
@@ -170,7 +320,12 @@ def run_clip(model, processor, waveform: np.ndarray, language: str, mode: str, d
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--model", required=True, type=Path, help="the HF snapshot directory (or a model id)")
-    parser.add_argument("--out", required=True, type=Path, help="output directory")
+    parser.add_argument("--out", type=Path, help="output directory (required with clips)")
+    parser.add_argument(
+        "--word-timestamps",
+        type=Path,
+        help="write the official word times of the snapshot's tests/samples.json clips to this JSON fixture",
+    )
     parser.add_argument("--force", action="store_true", help="replace an existing output directory")
     parser.add_argument(
         "--device",
@@ -185,8 +340,21 @@ def main() -> None:
         type=Path,
         help="optional golden fixture (token_ids + transcriptions, one row per clip, in clip order)",
     )
-    parser.add_argument("clips", nargs="+", help="WAV path, or WAV path:LANG")
+    parser.add_argument(
+        "--alignment-cases",
+        type=Path,
+        help="write random torchaudio forced_align and word boundary placement cases to this JSON fixture",
+    )
+    parser.add_argument("clips", nargs="*", help="WAV path, or WAV path:LANG")
     args = parser.parse_args()
+    if args.alignment_cases is not None:
+        write_alignment_cases(args.alignment_cases, args.force)
+        return
+    if args.word_timestamps is not None:
+        write_word_timestamps(args.model.expanduser(), args.word_timestamps, args.force)
+        return
+    if not args.clips or args.out is None:
+        parser.error("pass --out and at least one clip, or --word-timestamps")
 
     import torch
     import transformers

@@ -3,7 +3,7 @@
 // The official Hugging Face snapshot's `model.safetensors` is a NeMo-style state
 // dict in PyTorch layout: `encoder.*` for the FastConformer encoder,
 // `transf_decoder._decoder.*` for the decoder and `aux_ctc.*` for the two word
-// timing heads. Linear weights are `(out, in)`; 1-D convs `(C_out, C_in, K)` and
+// timing heads (kept only when the native timestamp path loads them). Linear weights are `(out, in)`; 1-D convs `(C_out, C_in, K)` and
 // 2-D convs `(C_out, C_in, K_h, K_w)` are transposed here to MLX's channels-last
 // layout. The model must read every tensor it is given
 // (`preprocessor.featurizer.*` and `*.num_batches_tracked` aside), and every
@@ -28,7 +28,9 @@ final class CohereWeights {
     /// The tensors the graph read, by their key in `arrays`.
     private var used: Set<String> = []
 
-    init(directory: URL) throws {
+    /// `alignmentHeads`: keep the `aux_ctc.*` word timing heads, which only the
+    /// native timestamp path reads; without it they are dropped on load.
+    init(directory: URL, alignmentHeads: Bool) throws {
         let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
         let all = files.filter { $0.pathExtension == "safetensors" }
         let weights = all.filter { $0.lastPathComponent.hasPrefix("model") }
@@ -38,8 +40,7 @@ final class CohereWeights {
         for file in selected.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
             arrays.merge(try MLX.loadArrays(url: file)) { _, new in new }
         }
-        // The word timing heads are not wired into this port yet.
-        arrays = arrays.filter { !$0.key.hasPrefix("aux_ctc.") }
+        if !alignmentHeads { arrays = arrays.filter { !$0.key.hasPrefix("aux_ctc.") } }
         self.arrays = arrays
     }
 
@@ -90,10 +91,13 @@ final class CohereWeights {
 
     /// A 1-D convolution with the bias its module declares:
     /// `(C_out, C_in, K)` -> `(C_out, K, C_in)`.
-    func conv1d(_ prefix: String, bias use: Bias = .optional, stride: Int, padding: Int, groups: Int) throws -> CohereConv1d {
+    func conv1d(
+        _ prefix: String, bias use: Bias = .optional, stride: Int, padding: Int, groups: Int, dilation: Int = 1
+    ) throws -> CohereConv1d {
         let weight = try self(prefix + ".weight").transposed(0, 2, 1).contiguous()
         return CohereConv1d(
-            weight: weight, bias: try biasArray(prefix, use), stride: stride, padding: padding, groups: groups
+            weight: weight, bias: try biasArray(prefix, use), stride: stride, padding: padding, groups: groups,
+            dilation: dilation
         )
     }
 
@@ -144,13 +148,22 @@ struct CohereConv1d {
     let stride: Int
     let padding: Int
     let groups: Int
+    var dilation = 1
 
     var tensors: [MLXArray] { bias.map { [weight, $0] } ?? [weight] }
 
     func callAsFunction(_ x: MLXArray) -> MLXArray {
-        let y = conv1d(x, weight, stride: stride, padding: padding, groups: groups)
+        let y = conv1d(x, weight, stride: stride, padding: padding, dilation: dilation, groups: groups)
         if let bias { return y + bias }
         return y
+    }
+
+    /// The same convolution with float32 parameters.
+    func float32() -> CohereConv1d {
+        CohereConv1d(
+            weight: weight.asType(.float32), bias: bias?.asType(.float32), stride: stride, padding: padding,
+            groups: groups, dilation: dilation
+        )
     }
 }
 
