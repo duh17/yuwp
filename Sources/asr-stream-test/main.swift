@@ -672,17 +672,17 @@ private func runMain() throws {
         if parsed.chunkSecExplicit { liveConfig.chunkSec = parsed.chunkSec }
         config = liveConfig
     case nil:
-        switch transcriber.descriptor.capabilities.streaming {
+        var liveConfig = StreamConfig.forModel(transcriber.descriptor)
+        switch liveConfig.decodeMode {
         case .stablePrefix:
             config = .stablePrefix(
                 chunkSec: parsed.chunkSecExplicit ? parsed.chunkSec : 0.16,
                 finalizationPass: parsed.finalizationPass
             )
         case .windowRedecode:
-            var liveConfig = StreamConfig.forModel(transcriber.descriptor)
             if parsed.chunkSecExplicit { liveConfig.chunkSec = parsed.chunkSec }
             config = liveConfig
-        case .rollback, .none:
+        case .rollbackBatch:
             config = StreamConfig(
                 chunkSec: parsed.chunkSec,
                 batchRetranscribe: parsed.doBatchRetranscribe,

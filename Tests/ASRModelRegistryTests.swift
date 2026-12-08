@@ -90,23 +90,22 @@ struct ASRModelRegistryTests {
 
     /// The experimental Cohere live role is exactly the opt-in: refused without
     /// it, accepted with it. Both directions are pinned, so a developer's exported
-    /// `YUWP_EXPERIMENTAL_LIVE_COHERE` cannot flip either.
+    /// `YUWP_EXPERIMENTAL_LIVE_COHERE` cannot flip either. The family's declared
+    /// capabilities never move with it, and its live loop is the window re-decode.
     @Test func cohereFillsTheLiveRoleOnlyWhenTheOptInIsSet() throws {
         let directory = try modelDirectory(
             named: "cohere", config: ["model_type": "cohere_asr_v2"], readme: nil
         )
         let descriptor = try ASRModelDescriptor.resolve(at: directory)
 
-        let refused = descriptor.capabilities(liveCohereOptIn: false)
-        #expect(refused.streaming == .none)
-        #expect(refused.batch)
-        #expect(refused.contextHints == false)
+        #expect(descriptor.capabilities.streaming == .none)
+        #expect(descriptor.capabilities.batch)
+        #expect(descriptor.capabilities.contextHints == false)
         #expect(throws: ASRModelRoleError.notStreamingCapable(descriptor)) {
             _ = try loadLiveTranscriber(at: directory, liveCohereOptIn: false)
         }
 
-        // `/v1/info` prints this raw value for the live role.
-        #expect(descriptor.capabilities(liveCohereOptIn: true).streaming.rawValue == "window_redecode")
+        #expect(StreamConfig.forModel(descriptor).decodeMode == .windowRedecode)
         // Accepted as the live role, then refused by the checkpoint load: the
         // directory holds config.json only.
         do {

@@ -63,18 +63,21 @@ public struct StreamConfig: Sendable {
 
     public var isStablePrefix: Bool { decodeMode == .stablePrefix }
 
-    /// Live decode loop for a model's declared streaming mode.
+    /// Live decode loop for a model's declared streaming mode. Cohere Transcribe 2
+    /// declares none and fills the live role only behind its loader opt-in, with
+    /// its own window re-decode loop.
     public static func forModel(
         _ descriptor: ASRModelDescriptor,
         batchRetranscribe: Bool = true
     ) -> StreamConfig {
-        switch descriptor.capabilities.streaming {
-        case .stablePrefix:
-            return .stablePrefix()
-        case .windowRedecode:
+        if descriptor.family == .cohereTranscribe2 {
             // Only the cadence: the window, its context and the holdback live in
             // the re-decode session's own `CohereLiveConfig`.
             return StreamConfig(chunkSec: 0.16, decodeMode: .windowRedecode)
+        }
+        switch descriptor.capabilities.streaming {
+        case .stablePrefix:
+            return .stablePrefix()
         case .rollback, .none:
             return StreamConfig(batchRetranscribe: batchRetranscribe)
         }

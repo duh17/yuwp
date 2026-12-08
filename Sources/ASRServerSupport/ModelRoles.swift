@@ -35,21 +35,19 @@ public enum ASRModelRoleError: LocalizedError, Equatable {
 
 /// Load the live role. Qwen3-ASR and R2T2 run the incremental streaming session;
 /// Cohere Transcribe 2 runs the re-decode session, and only when its experimental
-/// opt-in is set (`YUWP_EXPERIMENTAL_LIVE_COHERE=1`).
+/// opt-in is set (`YUWP_EXPERIMENTAL_LIVE_COHERE=1`). The opt-in is read here
+/// alone: the family itself still declares no streaming.
 public func loadLiveTranscriber(
     at directory: URL,
     liveCohereOptIn: Bool = ASRExperimentalLiveModels.cohereTranscribe2
 ) throws -> any LiveASRModel {
     let descriptor = try ASRModelDescriptor.resolve(at: directory)
-    guard descriptor.capabilities(liveCohereOptIn: liveCohereOptIn).streaming != .none else {
-        throw ASRModelRoleError.notStreamingCapable(descriptor)
-    }
     switch descriptor.family {
-    case .cohereTranscribe2:
+    case .cohereTranscribe2 where liveCohereOptIn:
         return try CohereTranscriber.load(descriptor)
     case .qwen3ASR, .confucius4R2T2:
         return try Qwen3ASRTranscriber.load(descriptor)
-    case .nemotronTranscribe:
+    case .cohereTranscribe2, .nemotronTranscribe:
         throw ASRModelRoleError.notStreamingCapable(descriptor)
     }
 }

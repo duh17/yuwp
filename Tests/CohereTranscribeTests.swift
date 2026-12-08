@@ -271,9 +271,7 @@ struct CohereTranscribeTests {
 
         let descriptor = try ASRModelDescriptor.resolve(at: directory)
         #expect(descriptor.family == .cohereTranscribe2)
-        // The experimental live opt-in is pinned off, so an exported
-        // YUWP_EXPERIMENTAL_LIVE_COHERE cannot flip this case.
-        #expect(descriptor.capabilities(liveCohereOptIn: false).streaming == .none)
+        #expect(descriptor.capabilities.streaming == .none)
         #expect(descriptor.capabilities.batch)
         #expect(!descriptor.capabilities.contextHints)
         #expect(!descriptor.capabilities.speakerLabels)
