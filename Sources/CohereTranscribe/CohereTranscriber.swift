@@ -79,17 +79,12 @@ public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
         // transposed convolutions and folded BatchNorm parameters are lazy until
         // then, while the unused featurizer tensors need no evaluation at all.
         eval(encoder.tensors + decoder.tensors)
-        fputs("[Cohere] Model loaded in \(String(format: "%.1f", Date().timeIntervalSince(started)))s"
-            + " (\(weights.convLayout == .mlx ? "converted MLX" : "official PyTorch") weight layout)\n", stderr)
+        fputs("[Cohere] Model loaded in \(String(format: "%.1f", Date().timeIntervalSince(started)))s\n", stderr)
         return CohereTranscriber(
             descriptor: descriptor, config: config, encoder: encoder, decoder: decoder, tokenizer: tokenizer,
             promptIDs: promptIDs
         )
     }
-
-    /// Every tensor the load evaluated (internal, so a test can prove none is
-    /// still lazy).
-    var tensors: [MLXArray] { encoder.tensors + decoder.tensors }
 
     /// The prompt's six ids: the `▁` decoder start, then the template's tokens from
     /// the checkpoint's own tokenizer (one id each, or the checkpoint is unusable).

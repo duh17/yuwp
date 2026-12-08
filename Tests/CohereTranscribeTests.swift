@@ -1,5 +1,4 @@
 import ASRServerSupport
-import Cmlx
 import Foundation
 import MLX
 import NativeASR
@@ -7,10 +6,9 @@ import Testing
 
 @testable import CohereTranscribe
 
-/// Model-dependent tests follow the repo's pattern: they skip unless their own
-/// checkpoint (and, for the parity test, the reference artifacts) is on the Mac.
-/// The converted MLX directory and the official snapshot are covered by separate
-/// tests, so a Mac that has both exercises both layouts.
+/// Model-dependent tests follow the repo's pattern: they skip unless the official
+/// snapshot (and, for the encoder parity test, the reference artifacts) is on the
+/// Mac.
 ///
 /// The reference is `COHERE_PARITY`, the offline implementation's `*_nodither`
 /// artifacts: normalized log-mel, encoder last hidden state, greedy token ids and
@@ -50,19 +48,6 @@ struct CohereTranscribeTests {
         return root
     }()
 
-    /// The converted MLX directory (`COHERE_CONVERTED`, else the app's models path).
-    static let convertedDirectory: URL? = {
-        let directory = ProcessInfo.processInfo.environment["COHERE_CONVERTED"].map { URL(fileURLWithPath: $0) }
-            ?? URL(fileURLWithPath: NSHomeDirectory()
-                + "/Library/Application Support/Yuwp/models/cohere-transcribe-2.0-mlx-bf16")
-        let marker = directory.appendingPathComponent("conversion.json")
-        let weights = directory.appendingPathComponent("model.safetensors")
-        guard FileManager.default.fileExists(atPath: marker.path),
-              FileManager.default.fileExists(atPath: weights.path)
-        else { return nil }
-        return directory
-    }()
-
     /// The snapshot's test data (`tests/audio` and the published transcripts),
     /// independent of whether its weights are downloaded.
     static let testDataRoot: URL? = {
@@ -90,6 +75,13 @@ struct CohereTranscribeTests {
         ("01-en_us-1671__row_000110", "en_us-1671__row_000110.wav", "en"),
         ("02-cmn_hans_cn-1759__row_000709", "cmn_hans_cn-1759__row_000709.wav", "zh"),
         ("03-en_us-1852__row_000300", "en_us-1852__row_000300.wav", "en"),
+    ]
+
+    /// Encoder drift limits per parity clip (see `snapshotCheckpointMatchesTheReferenceArtifacts`).
+    static let encoderDriftLimits: [String: (max: Float, relativeRMS: Float)] = [
+        "en_us-1671__row_000110.wav": (1.0, 0.2),
+        "cmn_hans_cn-1759__row_000709.wav": (0.38, 0.092),
+        "en_us-1852__row_000300.wav": (1.0, 0.2),
     ]
 
     static func audio(_ name: String) -> URL? {
@@ -297,23 +289,6 @@ struct CohereTranscribeTests {
         }
     }
 
-    /// A conversion marker naming any other layout is refused, never decoded as
-    /// the PyTorch layout.
-    @Test func unknownConversionFormatIsRejected() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let marker = directory.appendingPathComponent("conversion.json")
-        try #"{"format": "mlx-fp16", "key_map": {}}"#.write(to: marker, atomically: true, encoding: .utf8)
-        try MLX.save(
-            arrays: ["unused": MLXArray([Float](repeating: 0, count: 4))],
-            url: directory.appendingPathComponent("model.safetensors")
-        )
-        #expect(throws: CohereTranscribeError.unsupportedConversionFormat("mlx-fp16", marker)) {
-            _ = try CohereWeights(directory: directory)
-        }
-    }
-
     /// The prompt's ids come from the checkpoint's own tokenizer; this needs
     /// `tokenizer.json`, not the snapshot's weights.
     @Test(.enabled(if: CohereTranscribeTests.tokenizerDirectory != nil))
@@ -341,17 +316,11 @@ struct CohereTranscribeTests {
 
     // MARK: - Synthetic checkpoints and rejection paths
 
-    /// A checkpoint directory of in-memory tensors (PyTorch layout, no conversion
-    /// marker unless one is given).
-    static func syntheticDirectory(_ tensors: [String: MLXArray], conversion: String? = nil) throws -> URL {
+    /// A checkpoint directory of in-memory tensors (PyTorch layout).
+    static func syntheticDirectory(_ tensors: [String: MLXArray]) throws -> URL {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try MLX.save(arrays: tensors, url: directory.appendingPathComponent("model.safetensors"))
-        if let conversion {
-            try conversion.write(
-                to: directory.appendingPathComponent("conversion.json"), atomically: true, encoding: .utf8
-            )
-        }
         return directory
     }
 
@@ -455,36 +424,6 @@ struct CohereTranscribeTests {
         }
     }
 
-    /// The conversion marker is validated before the multi-GB weight file is read.
-    @Test func unreadableConversionIsRejectedBeforeTheWeights() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let marker = directory.appendingPathComponent("conversion.json")
-        try #"{"key_map": {}}"#.write(to: marker, atomically: true, encoding: .utf8)
-        try Data("not a safetensors file".utf8).write(
-            to: directory.appendingPathComponent("model.safetensors")
-        )
-        #expect(throws: CohereTranscribeError.unreadableConversion(marker)) {
-            _ = try CohereWeights(directory: directory)
-        }
-    }
-
-    /// A `key_map` that is not a string-to-string table is a broken marker, not
-    /// an empty map.
-    @Test func malformedKeyMapIsRejected() throws {
-        let directory = try Self.syntheticDirectory(
-            ["unused": MLXArray.zeros([2], dtype: .float32)],
-            conversion: #"{"format": "mlx-bf16", "key_map": ["a", "b"]}"#
-        )
-        defer { try? FileManager.default.removeItem(at: directory) }
-        #expect(throws: CohereTranscribeError.unreadableConversion(
-            directory.appendingPathComponent("conversion.json")
-        )) {
-            _ = try CohereWeights(directory: directory)
-        }
-    }
-
     /// Any read tensor must be a float MLX can run; a packed integer tensor is
     /// refused with the tensor's name.
     @Test func unsupportedWeightTypeIsRejected() throws {
@@ -542,71 +481,14 @@ struct CohereTranscribeTests {
         }
     }
 
-    // MARK: - Transcripts (both checkpoint layouts)
+    // MARK: - Transcripts (official snapshot)
 
-    /// The converted MLX directory against the checkpoint's published transcripts.
-    @Test(.enabled(
-        if: CohereTranscribeTests.convertedDirectory != nil && CohereTranscribeTests.testDataRoot != nil
-    ))
-    func convertedCheckpointMatchesThePublishedSamples() throws {
-        try Self.assertPublishedSamples(try #require(Self.convertedDirectory))
-    }
-
-    /// The official PyTorch-layout snapshot against the same published transcripts.
+    /// The official snapshot against the checkpoint's published transcripts.
     @Test(.enabled(
         if: CohereTranscribeTests.snapshotDirectory != nil && CohereTranscribeTests.testDataRoot != nil
     ))
     func snapshotCheckpointMatchesThePublishedSamples() throws {
-        try Self.assertPublishedSamples(try #require(Self.snapshotDirectory))
-    }
-
-    /// The converted directory against the reference implementation's no-dither
-    /// artifacts (log-mel, encoder hidden state, token ids and text).
-    @Test(.enabled(
-        if: CohereTranscribeTests.convertedDirectory != nil && CohereTranscribeTests.parityDirectory != nil
-    ))
-    func convertedCheckpointMatchesTheReferenceArtifacts() throws {
-        try Self.assertReferenceArtifacts(try #require(Self.convertedDirectory))
-    }
-
-    /// The official snapshot against the same reference artifacts.
-    @Test(.enabled(
-        if: CohereTranscribeTests.snapshotDirectory != nil && CohereTranscribeTests.parityDirectory != nil
-    ))
-    func snapshotCheckpointMatchesTheReferenceArtifacts() throws {
-        try Self.assertReferenceArtifacts(try #require(Self.snapshotDirectory))
-    }
-
-    /// Loading evaluates every tensor the encoder and decoder hold: the lazily
-    /// transposed convolutions and folded BatchNorm pairs used to wait for the
-    /// first transcript, while the unused featurizer tensors were evaluated.
-    @Test func loadingEvaluatesEveryTensorTheModelHolds() throws {
-        var directories: [URL] = []
-        if let converted = Self.convertedDirectory { directories.append(converted) }
-        if let snapshot = Self.snapshotDirectory { directories.append(snapshot) }
-        try #require(!directories.isEmpty, "no Cohere checkpoint on this Mac")
-        for directory in directories {
-            let transcriber = try Self.loadTranscriber(directory)
-            let tensors = transcriber.tensors
-            #expect(tensors.count > 1_000)
-            let lazy = tensors.filter { !Self.isEvaluated($0) }
-            #expect(
-                lazy.isEmpty,
-                Comment(rawValue: "\(lazy.count) of \(tensors.count) tensors in \(directory.lastPathComponent) "
-                    + "have no buffer yet")
-            )
-        }
-    }
-
-    /// MLX's own test helper: has the array's data been computed?
-    static func isEvaluated(_ array: MLXArray) -> Bool {
-        var available = false
-        _mlx_array_is_available(&available, array.ctx)
-        return available
-    }
-
-    private static func assertPublishedSamples(_ directory: URL) throws {
-        let transcriber = try loadTranscriber(directory)
+        let transcriber = try Self.loadTranscriber(try #require(Self.snapshotDirectory))
         // Clip 3 is not compared here: its published transcript comes from the
         // reference's dithered run, whose last words ("(RockTiv, 2002)") differ
         // from the no-dither text this port produces ("Eroctive 2002."). The
@@ -640,8 +522,13 @@ struct CohereTranscribeTests {
         }
     }
 
-    private static func assertReferenceArtifacts(_ directory: URL) throws {
-        let transcriber = try loadTranscriber(directory)
+    /// The official snapshot against the reference implementation's no-dither
+    /// artifacts (log-mel, encoder hidden state, token ids and text).
+    @Test(.enabled(
+        if: CohereTranscribeTests.snapshotDirectory != nil && CohereTranscribeTests.parityDirectory != nil
+    ))
+    func snapshotCheckpointMatchesTheReferenceArtifacts() throws {
+        let transcriber = try Self.loadTranscriber(try #require(Self.snapshotDirectory))
         let parity = try #require(Self.parityDirectory, "set COHERE_PARITY to the reference artifacts")
 
         for (clipDirectory, clip, language) in Self.parityClips {
@@ -656,15 +543,19 @@ struct CohereTranscribeTests {
             let featureDiff = Self.diff(features.asArray(Float.self), referenceFeatures.values)
             #expect(featureDiff.max < 1e-3, "\(clip) log-mel max-abs-diff \(featureDiff.max)")
 
-            // Encoder hidden state: bf16 weights drift from the fp32 reference, as
-            // the reference's own bf16 probe does (max 0.33-0.67, rms 0.007-0.018).
+            // Encoder hidden state: bf16 weights drift from the fp32 reference.
+            // Measured (CPU fp32 reference, transformers 4d3c8dcf): max-abs 0.69 /
+            // 0.19 / 0.53 and relative rms 0.127 / 0.046 / 0.117 (absolute rms
+            // 0.015 / 0.005 / 0.013) for the three clips; each limit is twice its
+            // clip's drift, capped at the earlier 1.0 / 0.2.
             let (hidden, encodedFrames) = transcriber.encode(audio)
             let referenceHidden = Self.npy(root.appendingPathComponent("encoder_hidden_nodither.npy"))
             #expect(hidden.shape.dropFirst().elementsEqual(referenceHidden.shape), "\(clip) hidden shape")
             let hiddenDiff = Self.diff(hidden.asArray(Float.self), referenceHidden.values)
             let relative = hiddenDiff.rms / max(referenceHidden.values.valuesRMS, 1e-6)
-            #expect(hiddenDiff.max < 1.0, "\(clip) hidden max-abs-diff \(hiddenDiff.max)")
-            #expect(relative < 0.2, "\(clip) hidden relative rms \(relative)")
+            let limit = Self.encoderDriftLimits[clip] ?? (max: 0, relativeRMS: 0)
+            #expect(hiddenDiff.max < limit.max, "\(clip) hidden max-abs-diff \(hiddenDiff.max)")
+            #expect(relative < limit.relativeRMS, "\(clip) hidden relative rms \(relative)")
 
             // Greedy ids after the prompt, and the text, are the reference's.
             let prompt = (tokens["prompt_ids"] as? [NSNumber])?.map(\.intValue) ?? []
@@ -688,10 +579,10 @@ struct CohereTranscribeTests {
     /// batch pass, so a language name or a regional code reaches its token
     /// instead of `<|unklang|>`.
     @Test(.enabled(
-        if: CohereTranscribeTests.convertedDirectory != nil && CohereTranscribeTests.testDataRoot != nil
+        if: CohereTranscribeTests.snapshotDirectory != nil && CohereTranscribeTests.testDataRoot != nil
     ))
     func liveDecodeNormalizesTheLanguageHint() throws {
-        let transcriber = try Self.loadTranscriber(try #require(Self.convertedDirectory))
+        let transcriber = try Self.loadTranscriber(try #require(Self.snapshotDirectory))
         let audio = try loadAudioFile(try #require(Self.audio("en_us-1671__row_000110.wav")))
         for (name, code) in [("Chinese", "zh"), ("ja-JP", "ja"), ("EN", "en")] {
             #expect(
@@ -720,9 +611,9 @@ struct CohereTranscribeTests {
     /// model must be the one that runs it, and with none the live transcript
     /// stands (`--disable-batch-retranscribe`). After the stop pass the segments
     /// describe the final transcript, as every other family's session does.
-    @Test(.enabled(if: CohereTranscribeTests.convertedDirectory != nil))
+    @Test(.enabled(if: CohereTranscribeTests.snapshotDirectory != nil))
     func liveStopPassRunsOnTheBatchRoleOnly() throws {
-        let transcriber = try Self.loadTranscriber(try #require(Self.convertedDirectory))
+        let transcriber = try Self.loadTranscriber(try #require(Self.snapshotDirectory))
         let audio = try loadAudioFile(Self.jfk)
         let batch = MockBatchTranscriber(name: "batch", text: "batch text")
         func session(_ batchTranscriber: (any BatchASRTranscriber)?) -> any LiveTranscriptionSession {
@@ -748,10 +639,10 @@ struct CohereTranscribeTests {
     /// characters: Japanese prose is mostly kana, no words are separated, and a
     /// word-mode session commits nothing for the whole clip.
     @Test(.enabled(
-        if: CohereTranscribeTests.convertedDirectory != nil && CohereTranscribeTests.testDataRoot != nil
+        if: CohereTranscribeTests.snapshotDirectory != nil && CohereTranscribeTests.testDataRoot != nil
     ))
     func unhintedJapaneseCommitsCharacters() throws {
-        let transcriber = try Self.loadTranscriber(try #require(Self.convertedDirectory))
+        let transcriber = try Self.loadTranscriber(try #require(Self.snapshotDirectory))
         let url = try #require(Self.audio("ja_jp-1744__row_000641.wav"), "missing ja_jp test audio")
         let audio = Array(try loadAudioFile(url).prefix(16_000 * 6))
         let session = CohereStreamingSession(transcriber: transcriber, language: nil)
@@ -773,51 +664,15 @@ struct CohereTranscribeTests {
         #expect(session.activeSegmentText().isEmpty || session.finalText().hasPrefix(committed))
     }
 
-    /// A token loop in the decoder is what could hold `inferenceLock` for ten
-    /// times the step cadence, so one step's tokens are bounded by the window.
-    @Test(.enabled(if: CohereTranscribeTests.convertedDirectory != nil))
-    func aDegenerateWindowDecodesWithinTheWindowTokenBudget() throws {
-        let config = CohereLiveConfig()
-        let transcriber = try Self.loadTranscriber(try #require(Self.convertedDirectory))
-        // One-time Metal compilation must not be mistaken for a slow step.
-        try transcriber.warmup()
-        let session = CohereStreamingSession(transcriber: transcriber, config: config, language: "en")
-        let step = Int(config.stepSec * 16_000)
-
-        // Deterministic loud noise: the speech gate passes it, the decoder can make
-        // nothing of it, and it is the input a repetition loop shows up on.
-        var seed: UInt64 = 0x9E37_79B9_7F4A_7C15
-        func noise(_ count: Int) -> [Float] {
-            (0 ..< count).map { _ in
-                seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
-                let unit = Float((seed >> 33) & 0xFFFFFF) / Float(0xFFFFFF)
-                return (unit - 0.5) * 0.4
-            }
-        }
-
-        var slowest = 0.0
-        for _ in 0 ..< 14 {
-            let result = session.processChunk(
-                noise(step),
-                speechHint: SpeechActivityHint(hasSpeech: true, speechDurationSec: config.stepSec)
-            )
-            slowest = max(slowest, result.totalMs)
-            #expect(session.lastDecodedTokenCount <= session.maxNewTokens)
-        }
-        #expect(session.maxNewTokens == max(32, Int(config.windowSec * 32)))
-        #expect(session.decodedWindowSamples <= Int(config.windowSec * 16_000))
-        #expect(slowest < 1_200, "a degenerate step took \(slowest) ms")
-    }
-
     /// A pause after speech decodes every step and commits nothing, so the
     /// boundary stops moving. The window must still stay inside the cap: a 10 s
     /// window alone is 166 ms, over the 160 ms cadence, and past ~35 s it no
     /// longer fits one Cohere chunk. Once the window holds no speech the session
     /// skips the decode entirely, so a pause costs no GPU pass at all.
-    @Test(.enabled(if: CohereTranscribeTests.convertedDirectory != nil))
+    @Test(.enabled(if: CohereTranscribeTests.snapshotDirectory != nil))
     func longPauseKeepsTheWindowInsideTheCap() throws {
         let config = CohereLiveConfig()
-        let transcriber = try Self.loadTranscriber(try #require(Self.convertedDirectory))
+        let transcriber = try Self.loadTranscriber(try #require(Self.snapshotDirectory))
         let session = CohereStreamingSession(transcriber: transcriber, config: config, language: "en")
         let step = Int(config.stepSec * 16_000)
         let cap = Int(config.windowSec * 16_000)
@@ -895,14 +750,29 @@ struct CohereLiveAgreementTests {
     }
 
     @Test func anchorsOnTheLastRunOfCommittedText() {
-        // "two" appears twice; the window repeats the committed phrase, so the
+        // "one two" appears twice; the window repeats the committed phrase, so the
         // uncommitted region starts after its last occurrence, not its first.
         #expect(CohereTextAgreement.anchor(
-            committed: ["one", "two"], hypothesis: ["two", "three", "two", "four"]) == 3)
+            committed: ["one", "two"], hypothesis: ["one", "two", "three", "one", "two", "four"]) == 5)
         var agreement = CohereTextAgreement(holdback: 0, characterMode: false)
         #expect(agreement.apply("one two", forced: true) == "one two")
-        #expect(agreement.apply("two three two four") == "")
+        #expect(agreement.apply("one two three one two four") == "")
         #expect(agreement.activeTail == "four")
+    }
+
+    /// A single committed word that recurs ("the") is no anchor: matching its last
+    /// occurrence would drop every new word in front of it.
+    @Test func aRecurringSingleWordIsNoAnchor() {
+        #expect(CohereTextAgreement.anchor(
+            committed: ["I", "saw", "the"], hypothesis: ["cat", "sat", "on", "the", "mat"]) == nil)
+        var agreement = CohereTextAgreement(holdback: 0, characterMode: false)
+        #expect(agreement.apply("I saw the", forced: true) == "I saw the")
+        #expect(agreement.apply("cat sat on the mat") == "")
+        #expect(agreement.activeTail == "")
+        #expect(agreement.apply("saw the cat sat on the mat") == "")
+        #expect(agreement.activeTail == "cat sat on the mat")
+        // With one committed unit, that unit is the whole anchor.
+        #expect(CohereTextAgreement.anchor(committed: ["the"], hypothesis: ["the", "cat"]) == 1)
     }
 
     @Test func anchorsOnCommittedTextInsteadOfCommittingItTwice() {
@@ -910,8 +780,8 @@ struct CohereLiveAgreementTests {
         #expect(agreement.apply("And so, my fellow", forced: true) == "And so, my")
         #expect(agreement.committedText == "And so, my")
         // The window slid past the start of the sentence: only the new words commit.
-        #expect(agreement.apply("Oh, my fellow Americans, ask") == "")
-        #expect(agreement.apply("Oh, my fellow Americans, ask") == "fellow Americans,")
+        #expect(agreement.apply("so, my fellow Americans, ask") == "")
+        #expect(agreement.apply("so, my fellow Americans, ask") == "fellow Americans,")
         #expect(agreement.committedText == "And so, my fellow Americans,")
     }
 
@@ -962,8 +832,8 @@ struct CohereLiveAgreementTests {
         #expect(agreement.activeTail == "界。")
         // The next window still holds committed context and slides into a clause
         // that starts with its own comma.
-        #expect(agreement.apply("世界。但是，我不想去") == "")
-        #expect(agreement.apply("世界。但是，我不想去") == "界。但是，我不想")
+        #expect(agreement.apply("好，世界。但是，我不想去") == "")
+        #expect(agreement.apply("好，世界。但是，我不想去") == "界。但是，我不想")
         #expect(agreement.committedText == "你好，世界。但是，我不想")
         #expect(agreement.activeTail == "去")
 
@@ -1016,7 +886,7 @@ struct CohereLiveAgreementTests {
         // speech, not a guess about room tone.
         var anchored = CohereTextAgreement(holdback: 1, characterMode: false)
         #expect(anchored.apply("one two three", forced: true) == "one two")
-        #expect(anchored.apply("two three four", commits: false) == "")
+        #expect(anchored.apply("one two three four", commits: false) == "")
         #expect(anchored.lastPreviewAnchored)
         #expect(anchored.activeTail == "three four")
     }

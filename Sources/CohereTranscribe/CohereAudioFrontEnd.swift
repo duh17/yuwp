@@ -10,10 +10,10 @@
 // each utterance is normalized per bin over its valid frames.
 //
 // Yuwp runs the dither-free path, which is the path the checkpoint's NeMo
-// lineage and our fp32 parity artifacts use. The official `transformers`
-// pipeline always adds 1e-5 torch-seeded noise; that RNG is not ported, so on
-// quiet clips the transcript can differ from the official pipeline in the last
-// word or two.
+// lineage and our parity references use. The official `transformers` pipeline
+// adds 1e-5 dither noise from a torch generator seeded by each clip's sample
+// count: deterministic, but that RNG is not ported, so on quiet clips the
+// transcript can differ from the official pipeline in the last word or two.
 
 import Foundation
 import MLX

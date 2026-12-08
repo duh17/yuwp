@@ -135,8 +135,6 @@ enum CohereTranscribeError: LocalizedError, Equatable {
     case quantizedConfig(URL)
     case missingWeights(URL)
     case missingWeight(String)
-    case unsupportedConversionFormat(String, URL)
-    case unreadableConversion(URL)
     case unsupportedWeightType(key: String, type: String)
     case unusedWeights([String])
     case unusableTokenizer(String)
@@ -154,11 +152,6 @@ enum CohereTranscribeError: LocalizedError, Equatable {
             return "No model*.safetensors in \(url.path)"
         case .missingWeight(let key):
             return "Cohere Transcribe 2 checkpoint is missing the tensor \(key)"
-        case .unsupportedConversionFormat(let format, let url):
-            return "\(url.path) declares weight format \(format); this port reads only mlx-bf16 "
-                + "converted directories"
-        case .unreadableConversion(let url):
-            return "\(url.path) has no readable format string"
         case .unsupportedWeightType(let key, let type):
             return "Cohere Transcribe 2 tensor \(key) is \(type); this port runs bf16, f16 or f32 weights"
         case .unusedWeights(let keys):

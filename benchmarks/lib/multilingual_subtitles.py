@@ -53,7 +53,10 @@ NEMOTRON = (
 QWEN_17 = MODELS / "mlx-community--Qwen3-ASR-1.7B-bf16"
 QWEN_06 = MODELS / "mlx-community--Qwen3-ASR-0.6B-bf16"
 R2T2 = MODELS / "mlx-community--Confucius4-R2T2-8bit"
-COHERE = MODELS / "cohere-transcribe-2.0-mlx-bf16"
+COHERE = (
+    Path.home() / ".cache" / "huggingface" / "hub" / "models--CohereLabs--cohere-transcribe-2.0"
+    / "snapshots" / "48365bd792a8542f8a833ee468c261106a9dc80d"
+)
 ALIGNER = MODELS / "mlx-community--Qwen3-ForcedAligner-0.6B-8bit"
 
 # Live model for batch-only Nemotron servers: the smallest streaming model.

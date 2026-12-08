@@ -146,16 +146,19 @@ public struct CohereTextAgreement: Sendable {
     /// Where the uncommitted region starts: after the run of committed units
     /// (at most six) that this hypothesis also contains. The last such run wins,
     /// so a decode that repeats an earlier committed phrase does not re-commit
-    /// it. Nil when the hypothesis does not reach back to anything committed.
-    /// Units with no comparable content are skipped, and the match maps back to
-    /// the unit index the caller drops from.
+    /// it. A run is at least two units unless only one is committed: a single
+    /// common word ("the", "の") recurs, and anchoring on its last occurrence
+    /// would drop every new word before it. Nil when the hypothesis does not
+    /// reach back to anything committed. Units with no comparable content are
+    /// skipped, and the match maps back to the unit index the caller drops from.
     static func anchor(committed: [String], hypothesis: [String]) -> Int? {
         let lhs = normalized(committed).filter { !$0.isEmpty }
         let rhs = indexed(normalized(hypothesis))
         guard !hypothesis.isEmpty, !rhs.values.isEmpty else { return nil }
         if lhs.isEmpty { return 0 }
+        let shortest = min(2, lhs.count)
         var count = min(6, lhs.count, rhs.values.count)
-        while count > 0 {
+        while count >= shortest {
             let needle = Array(lhs.suffix(count))
             var start = rhs.values.count - count
             while start >= 0 {

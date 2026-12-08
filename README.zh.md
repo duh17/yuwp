@@ -127,7 +127,7 @@ scripts/fetch_nemotron_timestamp_head.py --model-dir <nemotron-dir>
 
 批量请求还可以设置 `speaker_labels=true`（带 `<spk:N>` 标签的转写，编号仅在每个分块内有效）或 `translate_to=<语言>`，`response_format` 须为 `json` 或 `text`。批量模型不支持该能力时返回 400，`param` 字段指明对应参数。`GET /v1/info` 会在 `roles.live` 和 `roles.batch` 中报告各模型的模型族和能力。
 
-[Cohere Transcribe 2](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) 是第二个可选的批量角色模型族：2B FastConformer 编码器加 Transformer 解码器，转写 `ar de el en es fr it ja ko nl pl pt vi zh` 这 14 种语言，未指定语言时自动识别。它只能离线运行（`streaming: none`），不能作为实时模型。Yuwp 可以直接加载官方快照或转换后的 MLX 目录（由 `conversion.json` 标记文件区分），超过 35 秒的音频在静音处切分，而不是截断。它没有提示词上下文、没有说话人标签、也没有时间戳头，因此 `speaker_labels` 和 `translate_to` 会返回 400，字幕改用强制对齐器。解码为贪心解码，不应用 `temperature`。Yuwp 运行的是检查点 NeMo 血脉和我们的 fp32 对拍产物所使用的无抖动前端，所以在安静片段上，官方 `transformers` 流水线的最后几个词可能不同。
+[Cohere Transcribe 2](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) 是第二个可选的批量角色模型族：2B FastConformer 编码器加 Transformer 解码器，转写 `ar de el en es fr it ja ko nl pl pt vi zh` 这 14 种语言，未指定语言时自动识别。它只能离线运行（`streaming: none`），不能作为实时模型。Yuwp 直接加载官方快照，超过 35 秒的音频在静音处切分，而不是截断。它没有提示词上下文、也没有说话人标签，因此 `speaker_labels` 和 `translate_to` 会返回 400。检查点自带两个词级计时头，Yuwp 暂未使用，所以字幕改用强制对齐器。解码为贪心解码，不应用 `temperature`。Yuwp 运行的是检查点 NeMo 血脉和我们的 fp32 对拍产物所使用的无抖动前端，所以在安静片段上，官方 `transformers` 流水线的最后几个词可能不同。
 
 ### 选择模型
 
