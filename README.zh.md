@@ -129,6 +129,40 @@ scripts/fetch_nemotron_timestamp_head.py --model-dir <nemotron-dir>
 
 [Cohere Transcribe 2](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) 是第二个可选的批量角色模型族：2B FastConformer 编码器加 Transformer 解码器，转写 `ar de el en es fr it ja ko nl pl pt vi zh` 这 14 种语言，未指定语言时自动识别。它只能离线运行（`streaming: none`），不能作为实时模型。Yuwp 可以直接加载官方快照或转换后的 MLX 目录（由 `conversion.json` 标记文件区分），超过 35 秒的音频在静音处切分，而不是截断。它没有提示词上下文、没有说话人标签、也没有时间戳头，因此 `speaker_labels` 和 `translate_to` 会返回 400，字幕改用强制对齐器。解码为贪心解码，不应用 `temperature`。Yuwp 运行的是检查点 NeMo 血脉和我们的 fp32 对拍产物所使用的无抖动前端，所以在安静片段上，官方 `transformers` 流水线的最后几个词可能不同。
 
+### 选择模型
+
+由客户端选择模型；服务器从不按语言替客户端挑选。
+
+- `POST /v1/audio/transcriptions` 接受 `model`：下表中的 Yuwp 模型 id、对应的 Hugging Face 仓库 id，或已安装目录名。不带 `model` 时由批量角色处理。能力检查（`speaker_labels`、`translate_to`、`timestamp_source`）针对实际运行的模型。未安装的名字返回 404，`code: model_not_found`；不能转写文件、或仅权重就超出内存预算的模型返回 400，`code: model_not_supported`；加载失败的模型返回 500，`type: server_error`，`code: model_load_failed`。`/v1/info` 中 `model_id` 报告的 id 仍表示批量角色，即使某个已安装模型也叫这个名字。JSON 响应带 `model`，所有格式都带 `X-Yuwp-Model` 响应头，写明实际运行的模型。
+- `GET /v1/models` 列出已配置的角色和所有已安装模型：`id`、`object`、`created`、`owned_by`、`family`、`roles`（它在本服务器担任的角色）、`capabilities`（`streaming`、`batch`、`context_hints`、`speaker_labels`、`translation`、`native_timestamps`、`approx_memory_gb`，以及 ISO 代码形式的 `languages`）、`loaded`、`keep_loaded`，以及 `default`（不带 `model` 的请求所用模型）。
+- 会话可以指定结束时最终校正所用的模型：流式会话创建请求体的 `model`、realtime 会话的 `transcription.model`，或 stdio `create` 的 `model`。若是已安装且能转写文件的 Yuwp 模型 id，就由它做最终校正；实时文字和停顿时的校正仍用已配置的模型。其他值（例如仓库 id）保留已配置的模型，并只记录一次日志。会话所选模型给出的文字会替换实时文字，即使更短。HTTP 和 stdio 的结束响应用 `batch_model` 写明产出最终文字的模型；若保留的是实时文字（校正失败、没有返回文字，或已配置的 R2T2 校正结果比实时文字短），则不带该字段。realtime 的 `completed` 事件不带 `batch_model`。若该模型不接受提示词上下文（Cohere），会话的提示词和 realtime `prompt` 只作用于实时文字，创建时返回 `context_applied: false`。
+- `language` 为 `auto` 或空白时视为没有提示，与不传相同。
+
+| Id | 仓库 | 听写 |
+| :-- | :-- | :-: |
+| `qwen3-asr-0.6b` | `mlx-community/Qwen3-ASR-0.6B-4bit` | 是 |
+| `qwen3-asr-0.6b-bf16` | `mlx-community/Qwen3-ASR-0.6B-bf16` | 是 |
+| `qwen3-asr-1.7b-4bit` | `mlx-community/Qwen3-ASR-1.7B-4bit` | 是 |
+| `qwen3-asr-1.7b` | `mlx-community/Qwen3-ASR-1.7B-bf16` | 是 |
+| `r2t2-8bit` | `mlx-community/Confucius4-R2T2-8bit` | 是 |
+| `r2t2-bf16` | `mlx-community/Confucius4-R2T2-bf16` | 是 |
+| `cohere-transcribe-2` | `CohereLabs/cohere-transcribe-2.0` | 否 |
+| `cohere-transcribe-2-nano` | `CohereLabs/cohere-transcribe-2.0-nano` | 否 |
+| `nemotron-3.5-transcribe` | `nativ-community/Nemotron-3.5-Transcribe-30B-A4B-EA-4bit` | 否 |
+
+Yuwp 在 `~/Library/Application Support/Yuwp/models` 和 Hugging Face 缓存（`$HF_HOME/hub`、`$HUGGINGFACE_HUB_CACHE`、`~/.cache/huggingface/hub`，最后是 `~/Library/Caches/huggingface/hub`）中查找这些模型，新下载的模型在下一个请求时即可使用。
+
+内存：实时模型和批量模型在启动时加载并常驻。每个 `--keep-loaded <路径或 id>`（可重复）在服务器就绪后于后台加载，听写可立即开始，加载后常驻；加载完成前 `/v1/models` 显示 `loaded: false`。找不到或加载失败的常驻模型会记录日志并跳过。请求或会话指定的其他模型在首次使用时加载；加载前，先按最近最少使用的顺序卸载空闲的按需模型，直到新权重能放进 `--model-memory-budget <GB>`（默认物理内存的 60%）。常驻模型计入预算，但超出预算也照常加载。请求仍在使用的模型不会被卸载，也不会重复加载，因此只有多个请求同时使用不同的按需模型时，权重才可能超出预算，日志会记录这一情况。`GET /v1/info` 新增 `roles.live.id` 和 `roles.batch.id`、`model_memory_budget_gb`、`keep_loaded`（id 列表），以及 `memory`（MLX 的 `active_bytes`、`cache_bytes`、`peak_bytes`、`cache_limit_bytes`）。
+
+```bash
+yuwp-asr serve --transport http --port 7940 --model <r2t2-dir> --batch-model <r2t2-dir> \
+  --keep-loaded cohere-transcribe-2
+curl -sf http://127.0.0.1:7940/v1/models | jq '.data[] | {id, loaded, keep_loaded}'
+curl -sf http://127.0.0.1:7940/v1/audio/transcriptions -F file=@clip.wav -F model=cohere-transcribe-2
+```
+
+在应用中，Settings → Transcription → Models 列出本机上的模型。听写模型始终在内存中；勾选其他模型的“Keep in memory”，即可随服务器一起加载。Cohere Transcribe 2 和 Nano 可在此从官方 CohereLabs 仓库下载；下载不会改变听写模型，仅支持批量的模型也不会出现在听写模型选择器中。
+
 批量转写会自动分块：短文件使用 VAD，超过 120 秒的文件按能量边界分块。`--batch-chunking automatic|vad|energy` 只影响批量转写，不影响实时流式转写。显式选择 `vad` 时，如果批量 VAD 无法加载，则回退到能量分块。旧的 `--disable-vad` 参数还会关闭流式 VAD。`GET /v1/info` 会报告请求的批量分块模式、实际采用的模式，以及批量 VAD 是否可用。
 
 启动 TTS HTTP 服务器：

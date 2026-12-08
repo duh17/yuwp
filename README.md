@@ -164,7 +164,7 @@ Streams without `endpointing_ms` keep the old response shape.
   Otherwise a pending turn ends with the usual `speech_stopped` + `committed` (or `cleared`). A manual `input_audio_buffer.commit` during a pending turn sends only `committed`, as under `server_vad`. Without the opt-in, or under `server_vad`, neither event is sent.
 - Each item streams append-only `delta` text while audio arrives. Deltas carry only words two consecutive decodes agree on, and the newest word is held back until the next one appears, so a rewritten word or a pause period is never sent. Chinese and Japanese stream per character; Thai, Lao, Khmer, and Burmese, written without spaces between words, stream only at phrase spaces, usually nothing until `completed`. `completed` carries the stop-time decode, with final punctuation, and may differ from the joined deltas.
 - At most 8 sockets are open at once; more get a 503 before the upgrade.
-- `audio.input.transcription.prompt` becomes the model's system context (dictionary hints such as `Vocabulary: Oppi, Yuwp`); `language` pins the language; `model` is echoed but ignored.
+- `audio.input.transcription.prompt` becomes the model's system context (dictionary hints such as `Vocabulary: Oppi, Yuwp`); `language` pins the language; `model` is echoed and, when it is an installed Yuwp model id, picks each item's stop-pass model (see [Choosing a model](#choosing-a-model)).
 
 Plain batch transcription uses VAD for short files and energy boundaries for files longer than 120 seconds. Subtitles use VAD boundaries at any length when available, then cut audio to at most 30 seconds **before** ASR. Each clip is transcribed and aligned with its own text. If VAD cannot load, subtitles use capped energy cuts. Supplying `text` with an HTTP subtitle request instead distributes that supplied text across clips approximately; it does not run ASR or guarantee word-level placement. Pass `language` for mixed-script text or all-Kanji Japanese, where the script alone does not identify the language.
 
@@ -192,6 +192,40 @@ With the sidecar, the batch role reports `native_timestamps: true`, and subtitle
 Batch requests can also set `speaker_labels=true` (transcript with `<spk:N>` tags, IDs local to each chunk) or `translate_to=<language>`, with `response_format` `json` or `text`. A batch model that lacks the capability returns a 400 whose `param` names the field. `GET /v1/info` reports `roles.live` and `roles.batch` with each model's family and capabilities.
 
 [Cohere Transcribe 2](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) is a second optional batch-role family: a 2B FastConformer encoder with a Transformer decoder that transcribes the 14 languages `ar de el en es fr it ja ko nl pl pt vi zh` and detects the language when none is given. It is offline only (`streaming: none`), so it cannot be the live model. Yuwp loads either the official snapshot or a converted MLX directory (told apart by the `conversion.json` marker file), and splits audio longer than 35 s at quiet points rather than truncating it. It has no prompt context, no speaker tags and no timestamp head, so `speaker_labels` and `translate_to` are its 400s and subtitles fall back to the forced aligner. Decoding is greedy; `temperature` is not applied. Yuwp runs the dither-free front end that the checkpoint's NeMo lineage and our fp32 parity artifacts use, so on quiet clips the official `transformers` pipeline can differ in its last word or two.
+
+### Choosing a model
+
+Clients choose the model; the server never picks one by language.
+
+- `POST /v1/audio/transcriptions` takes `model`: a Yuwp model id from the table below, its Hugging Face repo id, or an installed directory name. Without it the request runs on the batch role. Capability checks (`speaker_labels`, `translate_to`, `timestamp_source`) apply to the model that runs. A name that is not installed gets a 404 with `code: model_not_found`; a model that cannot transcribe files, or whose weights alone exceed the memory budget, gets a 400 with `code: model_not_supported`; one that fails to load gets a 500 with `type: server_error` and `code: model_load_failed`. The id `/v1/info` reports as `model_id` still means the batch role, even when an installed model answers to the same name. JSON responses carry `model`, and every format carries an `X-Yuwp-Model` header naming the model that ran.
+- `GET /v1/models` lists the configured roles and every installed model: `id`, `object`, `created`, `owned_by`, `family`, `roles` (the roles it holds on this server), `capabilities` (`streaming`, `batch`, `context_hints`, `speaker_labels`, `translation`, `native_timestamps`, `approx_memory_gb`, and `languages` as ISO codes), `loaded`, `keep_loaded`, and `default` (the model a request without `model` runs on).
+- A session can name its stop-pass model: `model` in the stream-create body, `transcription.model` in a realtime session, or `model` in a stdio `create`. An installed Yuwp model id that can transcribe files runs the stop-time final pass; live text and pause corrections stay on the configured models. Any other value, such as a repo id, keeps the configured model and is logged once. Text from a model the session chose replaces the live text, even when it is shorter. The HTTP and stdio stop payloads name in `batch_model` the model whose final pass produced the returned text; it is absent when the live text stood (the pass failed or returned nothing, or the configured R2T2 pass came back shorter than the live text). Realtime `completed` events carry no `batch_model`. When that model takes no prompt context (Cohere), the session's hints and realtime `prompt` reach only the live text, and create returns `context_applied: false`.
+- `language` of `auto` or blank means no hint, the same as leaving it out.
+
+| Id | Repo | Dictation |
+| :-- | :-- | :-: |
+| `qwen3-asr-0.6b` | `mlx-community/Qwen3-ASR-0.6B-4bit` | yes |
+| `qwen3-asr-0.6b-bf16` | `mlx-community/Qwen3-ASR-0.6B-bf16` | yes |
+| `qwen3-asr-1.7b-4bit` | `mlx-community/Qwen3-ASR-1.7B-4bit` | yes |
+| `qwen3-asr-1.7b` | `mlx-community/Qwen3-ASR-1.7B-bf16` | yes |
+| `r2t2-8bit` | `mlx-community/Confucius4-R2T2-8bit` | yes |
+| `r2t2-bf16` | `mlx-community/Confucius4-R2T2-bf16` | yes |
+| `cohere-transcribe-2` | `CohereLabs/cohere-transcribe-2.0` | no |
+| `cohere-transcribe-2-nano` | `CohereLabs/cohere-transcribe-2.0-nano` | no |
+| `nemotron-3.5-transcribe` | `nativ-community/Nemotron-3.5-Transcribe-30B-A4B-EA-4bit` | no |
+
+Yuwp looks for these in `~/Library/Application Support/Yuwp/models` and the Hugging Face cache (`$HF_HOME/hub`, `$HUGGINGFACE_HUB_CACHE`, `~/.cache/huggingface/hub`, then `~/Library/Caches/huggingface/hub`), and sees a newly downloaded one on the next request.
+
+Memory: the live and batch models load at startup and stay loaded. Each `--keep-loaded <path-or-id>` (repeatable) loads in the background once the server is up, so dictation starts at once, and then stays loaded; `/v1/models` shows it `loaded: false` until then. A keep-loaded model that cannot be found or loaded is logged and skipped. Any other model a request or session names loads on first use. Before it loads, idle on-demand models are evicted, least recently used first, until the new weights fit `--model-memory-budget <GB>` (default 60% of RAM). Kept models count against the budget but load even beyond it. A model a request is still using is never evicted or loaded twice, so the weights can exceed the budget only while requests use different on-demand models at once; the log says so. `GET /v1/info` adds `roles.live.id` and `roles.batch.id`, `model_memory_budget_gb`, `keep_loaded` (ids), and `memory` (MLX `active_bytes`, `cache_bytes`, `peak_bytes`, `cache_limit_bytes`).
+
+```bash
+yuwp-asr serve --transport http --port 7940 --model <r2t2-dir> --batch-model <r2t2-dir> \
+  --keep-loaded cohere-transcribe-2
+curl -sf http://127.0.0.1:7940/v1/models | jq '.data[] | {id, loaded, keep_loaded}'
+curl -sf http://127.0.0.1:7940/v1/audio/transcriptions -F file=@clip.wav -F model=cohere-transcribe-2
+```
+
+In the app, Settings → Transcription → Models lists the models on this Mac. The dictation model is always in memory; tick "Keep in memory" for another to load it with the server. Cohere Transcribe 2 and Nano download there from the official CohereLabs repos; a download never changes the dictation model, and batch-only models never appear in the dictation picker.
 
 `--batch-chunking automatic|vad|energy` affects batch jobs, not live streaming. Explicit `vad` falls back to energy if batch VAD cannot load. The legacy `--disable-vad` flag also turns off streaming VAD. `GET /v1/info` reports the requested batch mode, the plain-transcription resolution, and whether batch VAD is available. Subtitle JSON with `debug=true` shows the actual subtitle chunk boundaries.
 
