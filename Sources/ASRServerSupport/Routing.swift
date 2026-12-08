@@ -244,10 +244,12 @@ private func handleBatchTranscriptionRequest(_ req: HTTPRequest, context: ASRRou
     guard req.method == "POST" else { return jsonResponse(status: 405, ["error": "method not allowed"]) }
 
     let fields: [String: String]
+    let granularityValues: [String]
     let filePart: MultipartPart
     switch parseMultipartUpload(req) {
-    case .success(let parsedFields, let parsedFilePart):
+    case .success(let parsedFields, let parsedGranularities, let parsedFilePart):
         fields = parsedFields
+        granularityValues = parsedGranularities
         filePart = parsedFilePart
     case .failure(let response):
         return response
@@ -257,11 +259,16 @@ private func handleBatchTranscriptionRequest(_ req: HTTPRequest, context: ASRRou
     if (fields["stream"] ?? "false").lowercased() == "true" {
         return invalidRequestResponse("stream=true is not supported on this endpoint", param: "stream")
     }
-    guard ["json", "text", "srt", "vtt"].contains(requestedFormat) else {
+    guard ["json", "verbose_json", "text", "srt", "vtt"].contains(requestedFormat) else {
         return invalidRequestResponse(
-            "Unsupported response_format '\(requestedFormat)'. Supported values: text, json, srt, vtt.",
+            "Unsupported response_format '\(requestedFormat)'. Supported values: text, json, verbose_json, srt, vtt.",
             param: "response_format"
         )
+    }
+    let granularities: Set<String>
+    switch parseTimestampGranularities(granularityValues, format: requestedFormat) {
+    case .success(let parsed): granularities = parsed
+    case .failure(let rejection): return rejection.response
     }
 
     let requestedModel: InstalledASRModel?
@@ -294,8 +301,8 @@ private func handleBatchTranscriptionRequest(_ req: HTTPRequest, context: ASRRou
     case .success(let parsed): timestamps = parsed
     case .failure(let rejection): return rejection.response
     }
-    // Subtitles need word timing: refuse before reading the upload or loading a model.
-    if requestedFormat == "srt" || requestedFormat == "vtt", timestamps == nil {
+    // Subtitles and verbose_json need word timing: refuse before reading the upload or loading a model.
+    if ["srt", "vtt", "verbose_json"].contains(requestedFormat), timestamps == nil {
         return jsonResponse(status: 501, ["error": "aligner model not loaded"])
     }
 
@@ -341,7 +348,7 @@ private func handleBatchTranscriptionRequest(_ req: HTTPRequest, context: ASRRou
                 log: context.log
             )
             return named(textResponse(status: 200, result.text))
-        case "srt", "vtt":
+        case "srt", "vtt", "verbose_json":
             guard let timestamps else {
                 return jsonResponse(status: 501, ["error": "aligner model not loaded"])
             }
@@ -359,6 +366,7 @@ private func handleBatchTranscriptionRequest(_ req: HTTPRequest, context: ASRRou
             return named(makeSubtitleResponse(
                 result: subtitleResult,
                 format: requestedFormat,
+                granularities: granularities,
                 includeDebug: includeDebug
             ))
         default:
@@ -615,7 +623,8 @@ private func parseTimestampSource(
     }
     guard format != "text" else {
         return reject(invalidRequestResponse(
-            "timestamp_source needs response_format json, srt or vtt, not text.", param: "timestamp_source"
+            "timestamp_source needs response_format json, verbose_json, srt or vtt, not text.",
+            param: "timestamp_source"
         ))
     }
     if raw == "native" {
@@ -635,8 +644,34 @@ private func parseTimestampSource(
     return .success(aligner)
 }
 
+/// OpenAI's `timestamp_granularities[]`: `segment` and `word`, either or both.
+/// They shape `verbose_json` (segments by default), and `word` turns `vtt` into
+/// karaoke WebVTT; no other format takes them.
+private func parseTimestampGranularities(
+    _ values: [String], format: String
+) -> Result<Set<String>, BatchTaskRejection> {
+    let reject = { (message: String) -> Result<Set<String>, BatchTaskRejection> in
+        .failure(BatchTaskRejection(response: invalidRequestResponse(message, param: "timestamp_granularities")))
+    }
+    var granularities: Set<String> = []
+    for value in values {
+        let granularity = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard granularity == "segment" || granularity == "word" else {
+            return reject("Unsupported timestamp_granularities value '\(granularity)'. Supported values: segment, word.")
+        }
+        granularities.insert(granularity)
+    }
+    if granularities.isEmpty {
+        return .success(format == "verbose_json" ? ["segment"] : [])
+    }
+    guard format == "verbose_json" || format == "vtt" else {
+        return reject("timestamp_granularities needs response_format verbose_json or vtt, not \(format).")
+    }
+    return .success(granularities)
+}
+
 private enum MultipartUploadParseResult {
-    case success(fields: [String: String], filePart: MultipartPart)
+    case success(fields: [String: String], granularities: [String], filePart: MultipartPart)
     case failure(HTTPResponse)
 }
 
@@ -653,7 +688,11 @@ private func parseMultipartUpload(_ req: HTTPRequest) -> MultipartUploadParseRes
         return .failure(jsonResponse(status: 400, ["error": "missing file field"]))
     }
 
-    return .success(fields: fields, filePart: filePart)
+    // Repeatable, so read from the parts; OpenAI clients send the bracketed name.
+    let granularities = parts.filter {
+        $0.filename == nil && ($0.name == "timestamp_granularities[]" || $0.name == "timestamp_granularities")
+    }.compactMap(\.textValue)
+    return .success(fields: fields, granularities: granularities, filePart: filePart)
 }
 
 private func formFields(_ parts: [MultipartPart]) -> [String: String] {
@@ -754,10 +793,28 @@ private func parseDebugFlag(_ raw: String?) -> Bool {
 private func makeSubtitleResponse(
     result: BatchSubtitleResult,
     format: String,
+    granularities: Set<String> = [],
     includeDebug: Bool = false
 ) -> HTTPResponse {
     if format == "text" {
         return textResponse(status: 200, result.transcript)
+    }
+    if format == "verbose_json" {
+        let body = formatVerboseJSON(
+            transcript: result.transcript,
+            language: result.language,
+            duration: result.audioDuration,
+            items: result.items,
+            segments: granularities.contains("segment"),
+            words: granularities.contains("word")
+        )
+        return HTTPResponse(status: 200, contentType: "application/json", body: body)
+    }
+    if format == "vtt", granularities.contains("word") {
+        return textResponse(
+            status: 200, formatKaraokeVTT(result.items, language: result.language),
+            contentType: "text/vtt; charset=utf-8"
+        )
     }
 
     let subtitles = groupSubtitles(result.items, language: result.language)

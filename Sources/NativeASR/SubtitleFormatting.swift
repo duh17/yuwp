@@ -176,40 +176,41 @@ public func groupSubtitles(
     _ items: [ForcedAlignItem],
     strategy: any SubtitleStitchingStrategy
 ) -> [Subtitle] {
-    let timedItems = attachUntimedItems(items)
-    guard !timedItems.isEmpty else { return [] }
-
-    var subtitles: [Subtitle] = []
-    var currentWords: [ForcedAlignItem] = []
-    var currentUnits = 0
-    var subtitleIndex = 1
-
-    func flush() {
-        guard let first = currentWords.first, let last = currentWords.last else { return }
-        let text = AlignedTextRenderer.render(tokens: currentWords.map(\.text))
-        subtitles.append(Subtitle(index: subtitleIndex, start: first.startTime,
-                                  end: last.endTime, text: text))
-        subtitleIndex += 1
-        currentWords.removeAll()
-        currentUnits = 0
+    subtitleCues(attachUntimedItems(items), strategy: strategy).enumerated().map { index, cue in
+        cueSubtitle(cue, index: index + 1)
     }
+}
 
-    for (index, item) in timedItems.enumerated() {
-        currentWords.append(item)
-        currentUnits += max(1, strategy.unitCount(for: item))
+/// Timed words cut into cues by `strategy`; every cue is a non-empty run of `words`.
+private func subtitleCues(
+    _ words: [ForcedAlignItem],
+    strategy: any SubtitleStitchingStrategy
+) -> [ArraySlice<ForcedAlignItem>] {
+    var cues: [ArraySlice<ForcedAlignItem>] = []
+    var cueStart = 0
+    var units = 0
+    for (index, item) in words.enumerated() {
+        units += max(1, strategy.unitCount(for: item))
 
-        let duration = item.endTime - (currentWords.first?.startTime ?? item.startTime)
-        let atUnitLimit = currentUnits >= strategy.maxUnitsPerSubtitle
+        let duration = item.endTime - words[cueStart].startTime
+        let atUnitLimit = units >= strategy.maxUnitsPerSubtitle
         let atDurationLimit = duration >= strategy.maxDuration
         let atSentenceEnd = item.text.last.map { strategy.sentenceEndChars.contains($0) } ?? false
-        let hasPause = index + 1 < timedItems.count && (timedItems[index + 1].startTime - item.endTime) >= strategy.pauseThreshold
+        let hasPause = index + 1 < words.count && (words[index + 1].startTime - item.endTime) >= strategy.pauseThreshold
 
         if atUnitLimit || atDurationLimit || atSentenceEnd || hasPause {
-            flush()
+            cues.append(words[cueStart ... index])
+            cueStart = index + 1
+            units = 0
         }
     }
-    flush()
-    return subtitles
+    if cueStart < words.count { cues.append(words[cueStart...]) }
+    return cues
+}
+
+private func cueSubtitle(_ cue: ArraySlice<ForcedAlignItem>, index: Int) -> Subtitle {
+    Subtitle(index: index, start: cue[cue.startIndex].startTime, end: cue[cue.endIndex - 1].endTime,
+             text: AlignedTextRenderer.render(tokens: cue.map(\.text)))
 }
 
 /// Zero-duration model tokens have no acoustic span. Attach their text to the
@@ -274,8 +275,15 @@ public func restitchSubtitles(
     return groupSubtitles(subtitleItems(from: debug), language: language ?? payload.language, registry: registry)
 }
 
+private func milliseconds(_ seconds: Double) -> Int {
+    max(0, Int((seconds * 1000).rounded()))
+}
+
 private func formatTime(_ seconds: Double, separator: String = ",") -> String {
-    let totalMs = max(0, Int((seconds * 1000).rounded()))
+    formatTime(milliseconds: milliseconds(seconds), separator: separator)
+}
+
+private func formatTime(milliseconds totalMs: Int, separator: String) -> String {
     let ms = totalMs % 1000
     let s = (totalMs / 1000) % 60
     let m = (totalMs / 60000) % 60
@@ -302,6 +310,96 @@ public func formatVTT(_ subtitles: [Subtitle]) -> String {
     "WEBVTT\n\n" + subtitles.map { sub in
         "\(formatTime(sub.start, separator: ".")) --> \(formatTime(sub.end, separator: "."))\n\(sub.text)"
     }.joined(separator: "\n\n")
+}
+
+/// WebVTT for word-by-word (karaoke) highlighting: the cues `formatVTT` shows, with
+/// an inline `<hh:mm:ss.ttt>` timestamp before each word after the first. In Chinese
+/// and Japanese a token of several characters is split per character and its time
+/// shared out evenly (`splitPerCharacter`); a NOTE block says so when that happened.
+public func formatKaraokeVTT(
+    _ items: [ForcedAlignItem],
+    language: String?,
+    registry: SubtitleStitchingRegistry = .default
+) -> String {
+    let perCharacter = timesCharacters(language)
+    var interpolated = false
+    let cues = subtitleCues(attachUntimedItems(items), strategy: registry.strategy(for: language)).map { cue in
+        let start = milliseconds(cue[cue.startIndex].startTime)
+        let end = milliseconds(cue[cue.endIndex - 1].endTime)
+        var text = ""
+        var previous: String?
+        var lastTag = start
+        for word in cue {
+            let pieces = perCharacter ? splitPerCharacter(word) : [word]
+            if pieces.count > 1 { interpolated = true }
+            for piece in pieces {
+                let pieceText = piece.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !pieceText.isEmpty else { continue }
+                if let previous {
+                    text += AlignedTextRenderer.separator(between: previous, and: pieceText)
+                    // WebVTT wants each timestamp after the cue start and the one
+                    // before it, and before the cue end; a word that would break
+                    // that shares the previous word's highlight.
+                    let tag = milliseconds(piece.startTime)
+                    if tag > lastTag, tag < end {
+                        text += "<\(formatTime(milliseconds: tag, separator: "."))>"
+                        lastTag = tag
+                    }
+                }
+                text += escapedCueText(pieceText)
+                previous = pieceText
+            }
+        }
+        return "\(formatTime(milliseconds: start, separator: ".")) --> \(formatTime(milliseconds: end, separator: "."))\n\(text)"
+    }
+    let note = interpolated
+        ? "NOTE\nTimes inside multi-character tokens are interpolated evenly per character.\n\n"
+        : ""
+    return "WEBVTT\n\n" + note + cues.joined(separator: "\n\n")
+}
+
+/// A Chinese or Japanese token of several characters as one piece per character,
+/// the token's time shared out evenly. Punctuation and other non-CJK characters
+/// stay with the character before them (leading ones with the first). A token
+/// with fewer than two CJK characters, or with whitespace, comes back whole.
+public func splitPerCharacter(_ item: ForcedAlignItem) -> [ForcedAlignItem] {
+    let text = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !text.contains(where: \.isWhitespace) else { return [item] }
+    var pieces: [String] = []
+    var leading = ""
+    for character in text {
+        if ScriptClassifier.isCompactScript(character), !character.isPunctuation {
+            pieces.append(leading + String(character))
+            leading = ""
+        } else if pieces.isEmpty {
+            leading.append(character)
+        } else {
+            pieces[pieces.count - 1].append(character)
+        }
+    }
+    guard pieces.count > 1 else { return [item] }
+    let duration = item.endTime - item.startTime
+    let count = Double(pieces.count)
+    return pieces.enumerated().map { index, piece in
+        ForcedAlignItem(
+            text: piece,
+            startTime: item.startTime + duration * Double(index) / count,
+            endTime: index == pieces.count - 1 ? item.endTime : item.startTime + duration * Double(index + 1) / count
+        )
+    }
+}
+
+/// Chinese (and Cantonese) and Japanese karaoke highlights each character.
+private func timesCharacters(_ language: String?) -> Bool {
+    guard let code = normalizeLanguageCode(language)?.lowercased() else { return false }
+    let primary = code.split(separator: "-").first.map(String.init) ?? code
+    return ["ja", "zh", "yue"].contains(primary)
+}
+
+private func escapedCueText(_ text: String) -> String {
+    text.replacingOccurrences(of: "&", with: "&amp;")
+        .replacingOccurrences(of: "<", with: "&lt;")
+        .replacingOccurrences(of: ">", with: "&gt;")
 }
 
 public func formatLRC(_ subtitles: [Subtitle]) -> String {
@@ -365,6 +463,39 @@ public func normalizeLanguageCode(_ language: String?) -> String? {
         }
     }
     return output.joined(separator: "-")
+}
+
+/// OpenAI's `verbose_json` transcription. `segments` are the subtitle cues and
+/// `words` the timed words they are cut from, each token as the model timed it.
+/// OpenAI's decoder statistics (`seek`, `tokens`, `avg_logprob`, ...) have no
+/// counterpart here and are left out.
+public func formatVerboseJSON(
+    transcript: String,
+    language: String,
+    duration: Double,
+    items: [ForcedAlignItem],
+    segments: Bool,
+    words: Bool,
+    registry: SubtitleStitchingRegistry = .default
+) -> Data {
+    let timedWords = attachUntimedItems(items)
+    var payload: [String: Any] = [
+        "task": "transcribe",
+        "language": normalizeLanguageCode(language) ?? language,
+        "duration": duration,
+        "text": transcript,
+    ]
+    if segments {
+        payload["segments"] = subtitleCues(timedWords, strategy: registry.strategy(for: language))
+            .enumerated().map { index, cue -> [String: Any] in
+                let subtitle = cueSubtitle(cue, index: index)
+                return ["id": subtitle.index, "start": subtitle.start, "end": subtitle.end, "text": subtitle.text]
+            }
+    }
+    if words {
+        payload["words"] = timedWords.map { ["word": $0.text, "start": $0.startTime, "end": $0.endTime] }
+    }
+    return (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{}".utf8)
 }
 
 public func formatSubtitleJSON(

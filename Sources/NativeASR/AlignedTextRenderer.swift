@@ -40,6 +40,11 @@ public enum AlignedTextRenderer {
         join(segments)
     }
 
+    /// What `render` puts between two adjacent trimmed parts: a space or nothing.
+    public static func separator(between lhs: String, and rhs: String) -> String {
+        shouldInsertSpace(between: lhs, and: rhs) ? " " : ""
+    }
+
     private static func join<S: Sequence>(_ parts: S) -> String where S.Element == String {
         var result = ""
         var previousPart: String?

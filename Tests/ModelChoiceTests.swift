@@ -239,10 +239,11 @@ struct ModelChoiceTests {
         #expect(supplied.batchModel.requests.isEmpty)
     }
 
-    /// Subtitles need word timing. A requested model without a timestamp head on a
-    /// server without the aligner is refused before the upload is read or a model
-    /// loads, even when the configured batch role has its own timestamps.
-    @Test(arguments: ["srt", "vtt"])
+    /// Subtitles and verbose_json need word timing. A requested model without a
+    /// timestamp head on a server without the aligner is refused before the upload
+    /// is read or a model loads, even when the configured batch role has its own
+    /// timestamps.
+    @Test(arguments: ["srt", "vtt", "verbose_json"])
     func subtitlesWithoutTimingAreRefusedBeforeAnyLoad(format: String) throws {
         let server = TestServer(
             discovered: [installed("CohereLabs--cohere-transcribe-2.0", family: .cohereTranscribe2)],

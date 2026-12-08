@@ -123,11 +123,22 @@ Nemotron 自己的词级时间戳来自它的 CTC 时间戳头，量化导出会
 scripts/fetch_nemotron_timestamp_head.py --model-dir <nemotron-dir>
 ```
 
-有了它，批量角色报告 `native_timestamps: true`，字幕和词级时间默认用这个头：复用生成转写的那次编码，把转写强制对齐到 40 ms 的 CTC 帧上；中文和日文按字计时，其他语言按词。对齐算法遵循 NeMo 的 `MultiSpeakerSOTWordTimestampAligner`（无说话人模式），结果逐词一致。请求字段 `timestamp_source=native|aligner` 选择计时方式（仅 json、srt、vtt）：`aligner` 需要 `--aligner-model`，`native` 需要上述目录，否则返回 400，`param` 为 `timestamp_source`。`GET /v1/info` 的 `timestamp_source` 报告默认值，`yuwp-asr transcribe` 对应 `--timestamp-source`（或 `--no-timestamps`，跳过词级时间和对齐器）。
+有了它，批量角色报告 `native_timestamps: true`，字幕和词级时间默认用这个头：复用生成转写的那次编码，把转写强制对齐到 40 ms 的 CTC 帧上；中文和日文按字计时，其他语言按词。对齐算法遵循 NeMo 的 `MultiSpeakerSOTWordTimestampAligner`（无说话人模式），结果逐词一致。请求字段 `timestamp_source=native|aligner` 选择计时方式（仅 json、verbose_json、srt、vtt）：`aligner` 需要 `--aligner-model`，`native` 需要上述目录，否则返回 400，`param` 为 `timestamp_source`。`GET /v1/info` 的 `timestamp_source` 报告默认值，`yuwp-asr transcribe` 对应 `--timestamp-source`（或 `--no-timestamps`，跳过词级时间和对齐器）。
 
 批量请求还可以设置 `speaker_labels=true`（带 `<spk:N>` 标签的转写，编号仅在每个分块内有效）或 `translate_to=<语言>`，`response_format` 须为 `json` 或 `text`。批量模型不支持该能力时返回 400，`param` 字段指明对应参数。`GET /v1/info` 会在 `roles.live` 和 `roles.batch` 中报告各模型的模型族和能力。
 
 [Cohere Transcribe 2](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) 是第二个可选的批量角色模型族：2B FastConformer 编码器加 Transformer 解码器，转写 `ar de el en es fr it ja ko nl pl pt vi zh` 这 14 种语言，未指定语言时自动识别。它只能离线运行（`streaming: none`），不能作为实时模型。Yuwp 直接加载官方快照，超过 35 秒的音频在静音处切分，而不是截断。它没有提示词上下文、也没有说话人标签，因此 `speaker_labels` 和 `translate_to` 会返回 400。词级时间来自检查点自带的两个头，与转写共用同一次编码器计算（`nativeTimestamps`，字幕默认 `timestamp_source=native`）：编码器第 8 层上的 CTC 头把每个词放到 80 ms 帧上，第 24 层和 log-mel 上的边界头再把每个起止点移到最佳的 10 ms 帧，与官方 `align_word_timestamps` 相同。中文和日文按解码器 token 计时。超过一个 35 秒分块的用户文本按各块长度比例切分。`timestamp_source=aligner` 仍可选用强制对齐器。解码为贪心解码，不应用 `temperature`。Yuwp 运行的是检查点 NeMo 血脉和我们的 fp32 对拍产物所使用的无抖动前端，所以在安静片段上，官方 `transformers` 流水线的最后几个词可能不同。
+
+### 词级时间戳
+
+`response_format=verbose_json` 返回 OpenAI 的详细转写：`task`、`language`（与 `json` 相同，为 ISO 代码）、`duration`、`text`、`segments`（`id`、`start`、`end`、`text`，即字幕条目），发送 `timestamp_granularities[]=word` 时还有 `words`（`word`、`start`、`end`）。该字段可重复（`segment`、`word` 或两者；不带 `[]` 的名字也接受），不传时只有 segments。OpenAI 的解码统计（`seek`、`tokens`、`avg_logprob` 等）在这里没有对应值，因此省略。词级时间与字幕同源（模型自带的时间戳头或强制对齐器，遵循 `timestamp_source`），两者都没有时与 `srt` 一样返回 501。每个词是计时时的 token，保留标点；自身没有时长的 token 并入较近的词。Cohere 的中文和日文按 token 计时，所以一个词可能有多个字。
+
+`response_format=vtt` 加 `timestamp_granularities[]=word` 输出卡拉 OK 式 WebVTT：条目与普通 VTT 相同，每个词（第一个除外）前带内联时间戳 `<hh:mm:ss.ttt>`。中文和日文逐字标时间：多字 token 的时长平均分给每个字，并在文件头后加一个 `NOTE` 块说明。其他格式带 `timestamp_granularities` 返回 400。
+
+```bash
+curl -sf http://127.0.0.1:7940/v1/audio/transcriptions -F file=@clip.wav -F model=cohere-transcribe-2 \
+  -F response_format=verbose_json -F 'timestamp_granularities[]=word'
+```
 
 ### 选择模型
 
