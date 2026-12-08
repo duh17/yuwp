@@ -62,8 +62,16 @@ struct CohereDecoder {
     func callAsFunction(
         inputIDs: [Int32], cachedTokens: Int, cache: inout CohereDecoderCache, cross: CrossState
     ) -> MLXArray {
-        let length = inputIDs.count
-        var hidden = tokens[MLXArray(inputIDs)].reshaped(1, length, -1)
+        self(inputIDs: MLXArray(inputIDs), cachedTokens: cachedTokens, cache: &cache, cross: cross)
+    }
+
+    /// The same with the ids already on the device (`(length)`), so a token chosen
+    /// on the GPU can feed the next step without a host round trip.
+    func callAsFunction(
+        inputIDs: MLXArray, cachedTokens: Int, cache: inout CohereDecoderCache, cross: CrossState
+    ) -> MLXArray {
+        let length = inputIDs.dim(0)
+        var hidden = tokens[inputIDs].reshaped(1, length, -1)
         let mask: MLXArray? = cachedTokens == 0 && length > 1 ? Self.causalMask(length) : nil
         for (index, layer) in layers.enumerated() {
             hidden = layer(

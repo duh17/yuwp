@@ -26,9 +26,9 @@ public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
     static let maxSequenceLength = 512
 
     public let descriptor: ASRModelDescriptor
-    private let config: CohereTranscribeConfig
+    let config: CohereTranscribeConfig
     private let encoder: CohereEncoder
-    private let decoder: CohereDecoder
+    let decoder: CohereDecoder
     private let tokenizer: any Tokenizer
     let frontEnd = CohereAudioFrontEnd()
     private let promptIDs: CoherePromptIDs

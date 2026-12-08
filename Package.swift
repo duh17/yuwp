@@ -26,7 +26,7 @@ let package = Package(
                 "YuwpModelCatalog",
             ],
             path: "Sources",
-            exclude: ["NativeASR", "NativeTTS", "NativeMusic", "yuwp-music", "YuwpHTTPServerSupport", "ASRServerSupport", "ASRIPC", "asr-test", "tts-test", "yuwp-tts", "asr-bench", "asr-stream-test", "yuwp-asr", "align-test", "asr-stitch-debug", "NemotronTranscribe", "CohereTranscribe", "YuwpVocabulary", "YuwpModelCatalog"]
+            exclude: ["NativeASR", "NativeTTS", "NativeMusic", "yuwp-music", "YuwpHTTPServerSupport", "ASRServerSupport", "ASRIPC", "asr-test", "tts-test", "yuwp-tts", "asr-bench", "cohere-bench", "asr-stream-test", "yuwp-asr", "align-test", "asr-stitch-debug", "NemotronTranscribe", "CohereTranscribe", "YuwpVocabulary", "YuwpModelCatalog"]
         ),
         .target(
             name: "YuwpModelCatalog",
@@ -138,6 +138,11 @@ let package = Package(
             name: "asr-bench",
             dependencies: ["NativeASR"],
             path: "Sources/asr-bench"
+        ),
+        .executableTarget(
+            name: "cohere-bench",
+            dependencies: ["NativeASR", "CohereTranscribe", "ASRServerSupport", .product(name: "MLX", package: "mlx-swift")],
+            path: "Sources/cohere-bench"
         ),
         .executableTarget(
             name: "asr-stream-test",
