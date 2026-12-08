@@ -163,8 +163,22 @@ struct SettingsStoreTests {
         let installed = store.installedModelChoices.map(\.spec)
         let downloadable = store.downloadableModelChoices.map(\.spec)
         #expect(installed == ["mlx-community/Qwen3-ASR-0.6B-4bit", "mlx-community/Confucius4-R2T2-8bit"])
-        #expect(Set(installed + downloadable) == Set(DownloadableASRModel.supported.map(\.repoId)))
+        #expect(Set(installed + downloadable) == Set(DownloadableASRModel.supported.filter(\.canLive).map(\.repoId)))
         #expect(Set(installed).isDisjoint(with: downloadable))
+    }
+
+    /// Cohere Transcribe 2 and Nano cannot dictate: installed or not, the
+    /// dictation picker never offers them.
+    @Test @MainActor func batchOnlyModelsStayOutOfTheDictationPicker() {
+        let cohere = ["CohereLabs/cohere-transcribe-2.0", "CohereLabs/cohere-transcribe-2.0-nano"]
+        var snapshot = makeSnapshot()
+        snapshot.transcriptionModelInstalled = true
+        for installed in [Set<String>(), Set(cohere)] {
+            snapshot.installedModelRepoIds = installed
+            let store = SettingsStore(snapshot: snapshot)
+            let offered = (store.installedModelChoices + store.downloadableModelChoices).map(\.spec)
+            #expect(Set(offered).isDisjoint(with: cohere))
+        }
     }
 
     @Test @MainActor func customModelStaysInMenuAndIsMarkedMissing() {

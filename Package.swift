@@ -23,9 +23,14 @@ let package = Package(
                 .product(name: "Sparkle", package: "Sparkle"),
                 "ASRIPC",
                 "YuwpVocabulary",
+                "YuwpModelCatalog",
             ],
             path: "Sources",
-            exclude: ["NativeASR", "NativeTTS", "NativeMusic", "yuwp-music", "YuwpHTTPServerSupport", "ASRServerSupport", "ASRIPC", "asr-test", "tts-test", "yuwp-tts", "asr-bench", "asr-stream-test", "yuwp-asr", "align-test", "asr-stitch-debug", "NemotronTranscribe", "CohereTranscribe", "YuwpVocabulary"]
+            exclude: ["NativeASR", "NativeTTS", "NativeMusic", "yuwp-music", "YuwpHTTPServerSupport", "ASRServerSupport", "ASRIPC", "asr-test", "tts-test", "yuwp-tts", "asr-bench", "asr-stream-test", "yuwp-asr", "align-test", "asr-stitch-debug", "NemotronTranscribe", "CohereTranscribe", "YuwpVocabulary", "YuwpModelCatalog"]
+        ),
+        .target(
+            name: "YuwpModelCatalog",
+            path: "Sources/YuwpModelCatalog"
         ),
         .target(
             name: "YuwpHTTPServerSupport",
@@ -144,7 +149,7 @@ let package = Package(
         ),
         .target(
             name: "ASRServerSupport",
-            dependencies: ["NativeASR", "NemotronTranscribe", "CohereTranscribe", "ASRIPC", "YuwpVocabulary"],
+            dependencies: ["NativeASR", "NemotronTranscribe", "CohereTranscribe", "ASRIPC", "YuwpVocabulary", "YuwpModelCatalog"],
             path: "Sources/ASRServerSupport"
         ),
         .executableTarget(
@@ -164,7 +169,7 @@ let package = Package(
         ),
         .testTarget(
             name: "YuwpTests",
-            dependencies: ["Yuwp", "NativeASR", "NemotronTranscribe", "CohereTranscribe", "NativeTTS", "NativeMusic", "ASRServerSupport", "ASRIPC", "YuwpHTTPServerSupport", "yuwp_tts", "YuwpVocabulary"],
+            dependencies: ["Yuwp", "NativeASR", "NemotronTranscribe", "CohereTranscribe", "NativeTTS", "NativeMusic", "ASRServerSupport", "ASRIPC", "YuwpHTTPServerSupport", "yuwp_tts", "YuwpVocabulary", "YuwpModelCatalog"],
             path: "Tests",
             exclude: ["fixtures"]
         ),

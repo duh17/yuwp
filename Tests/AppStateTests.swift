@@ -2,6 +2,7 @@ import ASRIPC
 import Foundation
 import Testing
 @testable import Yuwp
+import YuwpModelCatalog
 
 @Suite("AppState")
 struct AppStateTests {
@@ -308,7 +309,7 @@ private func makeTemporaryModelDirectory() throws -> URL {
     let url = FileManager.default.temporaryDirectory
         .appendingPathComponent("yuwp-model-test-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-    for file in ModelLocator.requiredFiles {
+    for file in ASRModelDownloadFiles.qwenLayout.required {
         _ = FileManager.default.createFile(atPath: url.appendingPathComponent(file).path, contents: Data())
     }
     return url

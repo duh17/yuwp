@@ -213,8 +213,13 @@ final class SettingsStore: ObservableObject {
 
     // MARK: - Transcription
 
+    /// Models that can dictate; batch-only ones (Cohere) never appear in the dictation picker.
+    private var dictationModels: [DownloadableASRModel] {
+        DownloadableASRModel.supported.filter(\.canLive)
+    }
+
     var installedModelChoices: [TranscriptionModelChoice] {
-        var choices = DownloadableASRModel.supported
+        var choices = dictationModels
             .filter { snapshot.installedModelRepoIds.contains($0.repoId) }
             .map { TranscriptionModelChoice(spec: $0.repoId, title: choiceTitle($0)) }
         let current = snapshot.transcriptionModel
@@ -229,7 +234,7 @@ final class SettingsStore: ObservableObject {
     }
 
     var downloadableModelChoices: [TranscriptionModelChoice] {
-        DownloadableASRModel.supported
+        dictationModels
             .filter { !snapshot.installedModelRepoIds.contains($0.repoId) }
             .map { TranscriptionModelChoice(spec: $0.repoId, title: choiceTitle($0) + "…") }
     }
@@ -257,7 +262,8 @@ final class SettingsStore: ObservableObject {
     /// True when this Mac has no ASR model at all, so the row offers the model marked "Recommended
     /// for this Mac" instead of the configured one.
     private var recommendsInsteadOfConfigured: Bool {
-        snapshot.installedModelRepoIds.isEmpty && !snapshot.transcriptionModelInstalled
+        !dictationModels.contains { snapshot.installedModelRepoIds.contains($0.repoId) }
+            && !snapshot.transcriptionModelInstalled
             && snapshot.recommendedModelRepoId != nil
     }
 

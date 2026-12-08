@@ -1,17 +1,23 @@
 import Foundation
+import YuwpModelCatalog
 
 struct DownloadableASRModel: Sendable {
     let label: String
     let repoId: String
+    /// False for batch-only models (Cohere Transcribe 2): the dictation picker never offers them.
+    let canLive: Bool
+    let files: ASRModelDownloadFiles
 
-    static let supported: [DownloadableASRModel] = [
-        .init(label: "Qwen3-ASR 0.6B 4-bit (fast)", repoId: "mlx-community/Qwen3-ASR-0.6B-4bit"),
-        .init(label: "Qwen3-ASR 0.6B bf16", repoId: "mlx-community/Qwen3-ASR-0.6B-bf16"),
-        .init(label: "Qwen3-ASR 1.7B 4-bit", repoId: "mlx-community/Qwen3-ASR-1.7B-4bit"),
-        .init(label: "Qwen3-ASR 1.7B bf16 (accurate)", repoId: "mlx-community/Qwen3-ASR-1.7B-bf16"),
-        .init(label: "R2T2 8-bit", repoId: "mlx-community/Confucius4-R2T2-8bit"),
-        .init(label: "R2T2 bf16", repoId: "mlx-community/Confucius4-R2T2-bf16"),
-    ]
+    /// The catalog's models that Settings can download.
+    static let supported: [DownloadableASRModel] = ASRModelCatalog.entries.compactMap { entry in
+        entry.download.map {
+            DownloadableASRModel(label: entry.label, repoId: entry.repoId, canLive: entry.canLive, files: $0)
+        }
+    }
+
+    static func entry(forRepoId repoId: String) -> DownloadableASRModel? {
+        supported.first { $0.repoId == repoId }
+    }
 
     /// The model Settings marks "Recommended for this Mac". Qwen3-ASR 1.7B bf16 comes from the benchmarks:
     /// it has the lowest short-clip WER (1.97% LibriSpeech vs 3.23% for R2T2 8-bit) and shows first text in
@@ -23,15 +29,6 @@ struct DownloadableASRModel: Sendable {
 }
 
 enum ModelLocator {
-    static let requiredFiles = ["config.json", "model.safetensors", "vocab.json", "merges.txt"]
-    static let optionalFiles = [
-        "chat_template.json",
-        "generation_config.json",
-        "preprocessor_config.json",
-        "tokenizer_config.json",
-        "README.md",
-    ]
-
     static func resolve(_ spec: String) -> URL? {
         let trimmed = spec.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -116,8 +113,19 @@ enum ModelLocator {
         return nil
     }
 
+    /// config.json, single-file or sharded weights, and either tokenizer layout:
+    /// `tokenizer.json` (Cohere) or a BPE `vocab.json` + `merges.txt` (Qwen3-ASR, R2T2).
     static func missingFiles(in directory: URL) -> [String] {
-        requiredFiles.filter { !FileManager.default.fileExists(atPath: directory.appendingPathComponent($0).path) }
+        let exists = { FileManager.default.fileExists(atPath: directory.appendingPathComponent($0).path) }
+        var missing: [String] = []
+        if !exists("config.json") { missing.append("config.json") }
+        if !exists("model.safetensors"), !exists("model.safetensors.index.json") {
+            missing.append("model.safetensors")
+        }
+        if !exists("tokenizer.json"), !(exists("vocab.json") && exists("merges.txt")) {
+            missing.append("tokenizer.json or vocab.json and merges.txt")
+        }
+        return missing
     }
 
     static func isValidModelDirectory(_ directory: URL) -> Bool {
@@ -200,8 +208,10 @@ actor ModelDownloadManager {
         }
 
         let info = try await fetchModelInfo(repoId: repoId)
-        let files = selectFiles(from: info.siblings ?? [])
-        let missingRequired = Set(ModelLocator.requiredFiles).subtracting(files)
+        // The aligner is not in the catalog; it has the Qwen3 layout.
+        let wanted = DownloadableASRModel.entry(forRepoId: repoId)?.files ?? .qwenLayout
+        let files = wanted.selected(from: (info.siblings ?? []).map(\.rfilename))
+        let missingRequired = Set(wanted.required).subtracting(files)
         guard missingRequired.isEmpty else {
             throw ModelDownloadError.missingRequiredFiles(Array(missingRequired).sorted())
         }
@@ -275,13 +285,6 @@ actor ModelDownloadManager {
         } catch {
             throw ModelDownloadError.apiFailed("Failed to decode Hugging Face model metadata: \(error.localizedDescription)")
         }
-    }
-
-    private func selectFiles(from siblings: [HubSibling]) -> [String] {
-        let wanted = Set(ModelLocator.requiredFiles + ModelLocator.optionalFiles)
-        let available = Set(siblings.map(\.rfilename))
-        let selected = available.intersection(wanted)
-        return selected.sorted()
     }
 
     private func makeResolveURL(repoId: String, revision: String, relativePath: String) throws -> URL {
