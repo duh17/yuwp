@@ -420,15 +420,16 @@ final class StreamingSessionManager: @unchecked Sendable {
         if let stopModel {
             details += " stop_pass_model=\(stopModel.id)"
         }
-        // A stop-pass model without prompt context drops the hints (or the realtime
-        // prompt) from the final text: say so rather than report them applied.
+        // A live or stop-pass model without prompt context drops the hints (or the
+        // realtime prompt) from its text: name it rather than report them applied.
         let stopPassModel = batchRole == nil ? nil : stopModel?.descriptor ?? batchModel.descriptor
-        let contextDropped = stopPassModel.map { !$0.capabilities.contextHints } ?? false
-        if contextDropped, let stopPassModel, !contextualStrings.isEmpty || systemContext != nil {
-            details += " context_dropped_by=\(InstalledASRModel(descriptor: stopPassModel).id)"
+        let contextDroppedBy = [transcriber.descriptor, stopPassModel].compactMap { $0 }
+            .first { !$0.capabilities.contextHints }
+        if let contextDroppedBy, !contextualStrings.isEmpty || systemContext != nil {
+            details += " context_dropped_by=\(InstalledASRModel(descriptor: contextDroppedBy).id)"
         }
         log("Session created: \(sid)\(details)")
-        return SessionCreateResult(sessionID: sid, contextApplied: !contextualStrings.isEmpty && !contextDropped)
+        return SessionCreateResult(sessionID: sid, contextApplied: !contextualStrings.isEmpty && contextDroppedBy == nil)
     }
 
     func feed(_ sid: String, pcmData: Data) -> [String: Any]? {

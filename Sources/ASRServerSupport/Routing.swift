@@ -9,7 +9,7 @@ let internalDiagnosticsEnabled = false
 #endif
 
 /// A new stream session, and whether its hints reach every model that reads the
-/// session: false when they are empty or the stop-pass model takes no context.
+/// session: false when they are empty or the live or stop-pass model takes no context.
 public struct SessionCreateResult: Sendable, Equatable {
     public let sessionID: String
     public let contextApplied: Bool
@@ -191,12 +191,6 @@ private func handleStreamRoute(_ req: HTTPRequest, path: String, context: ASRRou
         let requestedLanguage = effectiveLanguageHint(query["language"])
         switch parseStreamCreateBody(req.body) {
         case .success(let createBody):
-            if !createBody.contextualStrings.isEmpty, !context.roles.live.capabilities.contextHints {
-                return missingCapabilityResponse(
-                    param: "stream_config.contextual_strings", capability: "context hints",
-                    role: "live", model: InstalledASRModel(descriptor: context.roles.live)
-                )
-            }
             let hints = createBody.defaultHints
                 ? context.defaultHints?.merged(with: createBody.contextualStrings) ?? createBody.contextualStrings
                 : createBody.contextualStrings

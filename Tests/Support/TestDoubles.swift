@@ -184,10 +184,10 @@ final class MockLiveASRModel: LiveASRModel, @unchecked Sendable {
     private(set) var sessionBatches: [String?] = []
     private(set) var sessionLanguages: [String?] = []
 
-    init(name: String) {
+    init(name: String, family: ASRModelFamily = .qwen3ASR) {
         self.name = name
         descriptor = ASRModelDescriptor(
-            family: .qwen3ASR, directory: URL(fileURLWithPath: "/models/\(name)"), weightBytes: 0
+            family: family, directory: URL(fileURLWithPath: "/models/\(name)"), weightBytes: 0
         )
     }
 

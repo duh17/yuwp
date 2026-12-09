@@ -97,6 +97,7 @@ curl -sf http://127.0.0.1:7936/v1/info | jq .
 `POST /v1/audio/transcriptions/stream` 创建会话，允许请求体为空。兼容的客户端可以发送 `{model, stream_config:{contextual_strings:[...]}}`。没有提示词时，必须省略 `stream_config`。
 
 - 响应为 `{session_id, context_applied}`。只有使用了非空提示词，`context_applied` 才为 true。
+- 实时模型不接受提示词（`context_hints: false`，如实验性的 Cohere 实时模式）时会忽略提示词：会话照常创建，返回 `context_applied: false`。
 - 限制：最多 100 个短语，每个短语最多 256 个 UTF-8 字节，总计最多 8192 字节。
 - 不接受空字符串、仅含空白的字符串或含控制字符的字符串。
 - 客户端不能设置 `system_prompt`；Yuwp 自行生成简短的词汇提示头。

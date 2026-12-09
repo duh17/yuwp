@@ -427,6 +427,38 @@ struct ModelChoiceTests {
         #expect(try create(TestServer(discovered: [nano()], batchRetranscribe: false), model: "cohere-transcribe-2-nano") == true)
     }
 
+    /// A live model without prompt context (Cohere) cannot read a dictation's hints,
+    /// but the dictation still runs: create reports them unapplied, whatever the
+    /// stop pass. Malformed hints are still refused.
+    @Test(arguments: [true, false])
+    func hintsTheLiveModelCannotReadAreIgnoredNotRefused(batchRetranscribe: Bool) throws {
+        let server = TestServer(
+            discovered: [], batchRetranscribe: batchRetranscribe,
+            live: MockLiveASRModel(name: "live", family: .cohereTranscribe2)
+        )
+        func create(_ hints: [String]) throws -> HTTPResponse {
+            routeRequest(HTTPRequest(
+                method: "POST", path: "/v1/audio/transcriptions/stream",
+                headers: ["content-type": "application/json"],
+                body: try JSONSerialization.data(withJSONObject: ["stream_config": ["contextual_strings": hints]])
+            ), context: server.context)
+        }
+        let created = try create(["Yuwp", "Oppi"])
+        #expect(created.status == 200)
+        #expect(try body(created)["context_applied"] as? Bool == false)
+        let sid = try #require(try body(created)["session_id"] as? String)
+        let stopped = routeRequest(HTTPRequest(
+            method: "DELETE", path: "/v1/audio/transcriptions/stream/\(sid)", headers: [:], body: Data()
+        ), context: server.context)
+        #expect(stopped.status == 200)
+        #expect((try body(stopped)["text"] as? String)?.isEmpty == false)
+
+        let malformed = try create([" "])
+        let error = try #require(try body(malformed)["error"] as? [String: Any])
+        #expect(malformed.status == 400)
+        #expect(error["param"] as? String == "stream_config.contextual_strings")
+    }
+
 #if YUWP_INTERNAL_DIAGNOSTICS
     /// R2T2's real stop path: `batch_model` names a model only when its text is the
     /// final text, and a stop model the session chose replaces the live text even
