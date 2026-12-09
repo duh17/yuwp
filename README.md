@@ -433,36 +433,43 @@ Given identical log-mels and MLX's own `mlx.metallib`, the Swift port matches ml
 
 ### Cohere Transcribe 2 and Nano vs R2T2 (batch)
 
-M3U, macOS 27.3, release build; 1-minute load average 2.9–3.8 during every run. One process per clip through `yuwp-asr transcribe --format json --timestamp-source none`, so only the batch model loads. Speed is audio ÷ the CLI's own `processingTime`, the model pass alone (higher is faster). Cold wall/audio is the whole process over the audio length, with start, load and decode (lower is faster). Peak memory is `/usr/bin/time`'s peak footprint, which counts MLX's GPU buffers, and maximum RSS. Load is the second of two runs on 0.5 s of silence with the weights in page cache. Reproduce with `scripts/cohere_asr_bench.py --corpus librispeech` and `--corpus samples`.
+M3U, macOS 27.3, release build; 1-minute load average at most 3.8 during every run. One process per clip through `yuwp-asr transcribe --format json --timestamp-source none`, so only the batch model loads. Speed is audio ÷ the CLI's own `processingTime`, the model pass alone (higher is faster). Cold wall/audio is the whole process over the audio length, with start, load and decode (lower is faster). Peak memory is `/usr/bin/time`'s peak footprint, which counts MLX's GPU buffers, and maximum RSS. Load is the second of two runs on 0.5 s of silence with the weights in page cache. Reproduce with `scripts/cohere_asr_bench.py --corpus librispeech` and `--corpus samples`.
 
 | Model | English WER, 50 clips | 14 languages, mean | Speed | Cold wall/audio | Peak footprint / RSS | Load |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Cohere Transcribe 2 (2B) bf16 | 1.54% | 12.7% | 34.4× | 0.078 | 4.9 / 4.1 GiB | 0.31 s |
-| Cohere Transcribe 2 Nano bf16 | 1.74% | 15.3% | 60.9× | 0.039 | 1.6 / 0.9 GiB | 0.14 s |
+| Cohere Transcribe 2 (2B), 8-bit decoder | 1.64% | 12.0% | 96.4× | 0.064 | 5.0 / 2.4 GiB | 0.31 s |
+| Cohere Transcribe 2 Nano, 8-bit decoder | 1.93% | 13.2% | 182.1× | 0.030 | 1.9 / 0.6 GiB | 0.14 s |
 | R2T2 8-bit | 2.03% | 17.9% | 34.1× | 0.089 | 5.3 / 2.4 GiB | 0.35 s |
 
-English is 50 LibriSpeech test-clean clips (38 speakers, 2–26 s, CC BY 4.0), upper-cased with punctuation dropped for every model. The 14 languages are the 28 FLEURS clips (CC BY 4.0) that Cohere ships in its snapshot's `tests/`: two per language, so a direction rather than a measurement, and picked by Cohere. Each model gets the language prompt its tokenizer reads: Cohere the two-letter code, R2T2 the English name Yuwp's language setting sends (`Chinese`, …). Chinese and Japanese are character error rates, the rest word error rates; the mean is over the 14 per-language rates. On these clips peak footprint reaches 5.1 GiB for the 2B, 1.7 GiB for Nano and 8.7 GiB for R2T2 (a 25 s Greek clip).
+English is 50 LibriSpeech test-clean clips (38 speakers, 2–26 s, CC BY 4.0), upper-cased with punctuation dropped for every model. The 14 languages are the 28 FLEURS clips (CC BY 4.0) that Cohere ships in its snapshot's `tests/`: two per language, so a direction rather than a measurement, and picked by Cohere. Each model gets the language prompt its tokenizer reads: Cohere the two-letter code, R2T2 the English name Yuwp's language setting sends (`Chinese`, …). Chinese and Japanese are character error rates, the rest word error rates; the mean is over the 14 per-language rates. On these clips peak footprint reaches 5.0 GiB for the 2B, 1.9 GiB for Nano and 8.7 GiB for R2T2 (a 25 s Greek clip).
+
+Batch mode, listed apart because it is not the per-process method above: all 2,620 LibriSpeech test-clean clips (5.4 hours) in one warm process through Cohere's batch path, `cohere-bench eval --mode pipeline`, scored with Whisper's English text normalizer. Speed is total audio ÷ total transcription time; median and p95 are per clip; peak is `/usr/bin/time`'s peak footprint.
+
+| Model | WER | Speed | Median / p95 per clip | Peak footprint |
+| --- | ---: | ---: | ---: | ---: |
+| Cohere Transcribe 2 (2B), 8-bit decoder | 1.51% | 130× | 51 / 100 ms | 5.2 GiB |
+| Cohere Transcribe 2 Nano, 8-bit decoder | 1.77% | 332× | 20 / 40 ms | 2.3 GiB |
 
 | Language (2 clips each) | 2B | Nano | R2T2 |
 | --- | ---: | ---: | ---: |
 | Arabic | 7.4% | 7.4% | 11.1% |
-| Chinese | 21.4% | 29.1% | 26.2% |
-| Dutch | 2.3% | 2.3% | 11.5% |
+| Chinese | 24.3% | 13.6% | 26.2% |
+| Dutch | 2.3% | 3.4% | 11.5% |
 | English | 7.9% | 7.9% | 7.9% |
-| French | 6.2% | 7.4% | 14.8% |
-| German | 8.5% | 8.5% | 8.5% |
+| French | 6.2% | 9.9% | 14.8% |
+| German | 10.6% | 4.3% | 8.5% |
 | Greek | 10.3% | 10.3% | 28.2% |
 | Italian | 0.0% | 3.2% | 4.8% |
-| Japanese | 4.0% | 6.3% | 7.9% |
-| Korean | 35.9% | 48.7% | 33.3% |
-| Polish | 9.5% | 15.9% | 20.6% |
+| Japanese | 2.4% | 6.3% | 7.9% |
+| Korean | 35.9% | 41.0% | 33.3% |
+| Polish | 3.2% | 12.7% | 20.6% |
 | Portuguese | 52.4% | 52.4% | 57.1% |
 | Spanish | 2.8% | 2.8% | 4.2% |
-| Vietnamese | 9.0% | 11.9% | 14.9% |
+| Vietnamese | 3.0% | 9.0% | 14.9% |
 
 ### Word timing accuracy
 
-Word starts and ends against the reference sets in [`benchmarks/fixtures/word-timing`](benchmarks/fixtures/word-timing/README.md), which has the method, coverage and limits: LibriSpeech test-clean (200 clips, English) and FM44 (100 clips, Japanese), both CC BY 4.0. A reference boundary exists only where an HMM aligner (MFA) and a wav2vec2 CTC aligner agree within 20 ms, so an error here is the distance from two agreeing aligners, not from human labels, and the kept boundaries are the easier ones. *Reference text*: the system aligns the set's transcript (`timing qwen3`, and `timing native --mode reference`, which sends it as `text`). *Own transcript*: Cohere transcribes and times in one pass, and only correctly recognised words are scored (`--mode transcribe`). Coverage is the share of reference boundaries scored. Pause-adjacent boundaries (a pause of 100 ms or more, punctuation or a clip edge) are also shown alone. Same build as above.
+Word starts and ends against the reference sets in [`benchmarks/fixtures/word-timing`](benchmarks/fixtures/word-timing/README.md), which has the method, coverage and limits: LibriSpeech test-clean (200 clips, English) and FM44 (100 clips, Japanese), both CC BY 4.0. A reference boundary exists only where an HMM aligner (MFA) and a wav2vec2 CTC aligner agree within 20 ms, so an error here is the distance from two agreeing aligners, not from human labels, and the kept boundaries are the easier ones. *Reference text*: the system aligns the set's transcript (`timing qwen3`, and `timing native --mode reference`, which sends it as `text`). *Own transcript*: Cohere transcribes and times in one pass, and only correctly recognised words are scored (`--mode transcribe`). Coverage is the share of reference boundaries scored. Pause-adjacent boundaries (a pause of 100 ms or more, punctuation or a clip edge) are also shown alone.
 
 English, LibriSpeech, 3,780 word boundaries (281 pause-adjacent):
 
@@ -486,35 +493,35 @@ Japanese, FM44, per UniDic token (804 boundaries, 78 pause-adjacent) and per cha
 
 In English, Cohere's heads put about 90% of boundaries within 20 ms of the reference against 45% for the Qwen3 aligner, whose errors fall on whole tens of milliseconds. Japanese is the other way round: the aligner is closer (97% of token edges within 50 ms against 71%). Cohere times Japanese per decoder token, so a character edge inside a multi-character token has no time of its own and is not scored, which is why its coverage stays at 95% even with the reference text. On English, the corpus's lowercase, unpunctuated transcript misleads the 2B in a few clips ("added it is what" squeezed into 0.4 s, about a second early) that its own punctuated transcript times correctly, which is why the reference-text mean is twice the own-transcript mean.
 
-Against Cohere's own `align_word_timestamps` (the parity gate in `Tests/CohereTranscribeTests.swift`, the 28 snapshot clips with the published transcripts), Yuwp's native word times land within 10 ms on 1,873 of 1,884 boundaries for the 2B and 1,899 of 1,906 for Nano; Japanese is the weakest language (94.7% and 97.1%).
+Against Cohere's own `align_word_timestamps` (the parity gate in `Tests/CohereTranscribeTests.swift`, the 28 snapshot clips with the published transcripts), Yuwp's native word times land within 10 ms on 1,871 of 1,884 boundaries for the 2B and 1,905 of 1,906 for Nano; Japanese is the 2B's weakest language (94.7%), and Nano's one miss is Vietnamese.
 
 ### Cohere Transcribe 2 (experimental live)
 
 Cohere (2B or Nano) is batch-only unless `YUWP_EXPERIMENTAL_LIVE_COHERE=1` is set for `yuwp-asr`; that switch is the only way to load it as `--model`, and `/v1/info` then reports `decode_mode: windowRedecode`; the family's own capabilities stay `streaming: none`. The live path is affordable because one pass over a short window is cheap — the decoder is paid per generated token, not per audio frame — while a pass over a whole utterance is not. Each 160 ms step re-encodes the last two seconds of audio — the FastConformer has no cache, so no encoder frame survives the next step — decodes that window's transcript from the prompt, and commits only the text two consecutive decodes agree on, holding one word (one character for Chinese and Japanese) back. A commit re-bases the window at the committed boundary plus 0.8 s of context, so a step costs a window, not the utterance. The boundary is where the checkpoint's own word timing heads (the ones subtitles use) place the end of the committed text in that window; inside a Chinese or Japanese token the commit split, it is the committed characters' share of the token. At the cap the window commits everything except the held-back unit, which stays on screen and the next decode confirms. Timing keeps that forced commit to new text: when the decode no longer anchors on committed words, the units it places before the middle of the last committed word are skipped, and a held unit whose audio the re-based window would cut (a pause after it) is committed instead of lost. Committed words carry their times on the session clock, per word or, for Chinese and Japanese, per decoder token as the official splitter does: stream feed responses and stdio responses add `words: [{word, start, end}]` with the words committed since the previous response (other families never send the field, and the final response, whose text is the stop pass, has none). Chinese and Japanese agree on characters, each character carrying its own punctuation, and an unhinted session picks its script from the first window that holds half a second of speech instead of from a short window's guess; a language hint, as a code (`ja-JP`) or a name (`Japanese`), reaches the prompt token on every live step. Nothing commits before the window holds 0.5 s of speech, because a window that short transcribes room tone into "Yeah." and a second decode repeats it; until then the text is a preview. A pause commits nothing, and once its window holds no speech it decodes nothing: the steps that still contain the clip's tail cost one pass each, the rest are free.
 
-M3U, same build, 1-minute load average 2.5–3.6, on [`jfk.wav`](Tests/fixtures/jfk.wav) (11 s). First text and stop → final are `benchmarks/cli.py asr headline` (100 ms stdio packets, from the energy onset at 0.30 s; median of 5 with the range). The other columns are `asr-stream-test`: compute of each speech-active 160 ms step, the first committed word (the end of the step that commits it, from Silero's speech onset at 0.32 s), and the error of the live transcript as it stands before the stop pass against the model's own batch pass. Cohere's first text is a preview the next decodes may replace; R2T2's is already committed. At stop the batch role replaces the whole transcript with one full-audio pass.
+M3U, same build, 1-minute load average 2.2–3.6, on [`jfk.wav`](Tests/fixtures/jfk.wav) (11 s). First text and stop → final are `benchmarks/cli.py asr headline` (100 ms stdio packets, from the energy onset at 0.30 s; median of 5 with the range). The other columns are `asr-stream-test`: compute of each speech-active 160 ms step, the first committed word (the end of the step that commits it, from Silero's speech onset at 0.32 s), and the error of the live transcript as it stands before the stop pass against the model's own batch pass. Cohere's first text is a preview the next decodes may replace; R2T2's is already committed. At stop the batch role replaces the whole transcript with one full-audio pass.
 
 | Model | First text | First committed word | Stop → final | Step median / p99 | Before the stop pass: WER vs batch |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Cohere Transcribe 2 (2B), opt-in live | 309 ms (209–317) | 800 ms | 173 ms | 63 / 79 ms | 0 |
-| Cohere Transcribe 2 Nano, opt-in live | 190 ms (171–287) | 800 ms | 86 ms | 28 / 38 ms | 0.045 |
+| Cohere Transcribe 2 (2B), opt-in live | 188 ms (141–298) | 800 ms | 71 ms | 31 / 37 ms | 0 |
+| Cohere Transcribe 2 Nano, opt-in live | 161 ms (146–280) | 800 ms | 28 ms | 12 / 16 ms | 0.045 |
 | R2T2 8-bit | 978 ms (870–1001) | 800 ms | 181 ms | 40 / 55 ms | 0 |
 
-Cohere's first text falls on one of two step boundaries, so it alternates between about 200 and 300 ms from run to run. All three commit "And" at the same step. Nano's one error is a window that decodes "what you your country"; the stop pass removes it. Chinese and Japanese live accuracy was not re-measured on this build.
+Cohere's first text falls on one of two step boundaries, so it alternates between about 150 and 300 ms from run to run. All three commit "And" at the same step. Nano's one error is a window that decodes "what you your country"; the stop pass removes it. Chinese and Japanese live accuracy was not re-measured on this build.
 
 ### Long-form subtitles: en, zh, ja
 
-M3U, same build. The test set has twelve CC BY YouTube recordings of 15 to 38 minutes (5.2 hours), four per language: lectures, conversations, podcasts, panels. Each is scored against its human subtitle track; the dataset and scoring are described in [`benchmarks/fixtures/subtitle-multilingual`](benchmarks/fixtures/subtitle-multilingual/README.md). Every system uses default subtitle chunking (≤30 s clips) and no `language` hint. "In cue" is the share of matched words or characters whose start lies within 0.25 s of their human cue. Human cues are coarse and edited, so compare the rows with each other rather than treating the numbers as absolute accuracy. Wall/audio is over all twelve recordings; peak is the server's largest footprint, which for the Cohere rows includes the Qwen3-ASR 0.6B live model the benchmark's server also loads, and for the aligner rows the 0.6B forced aligner. Any recording that started or ended with a 1-minute load average above 4 was rerun. Reproduce with `uv run benchmarks/cli.py asr multilingual-subtitles run --run-id <id>`, then `score`.
+M3U, same build. The test set has twelve CC BY YouTube recordings of 15 to 38 minutes (5.2 hours), four per language: lectures, conversations, podcasts, panels. Each is scored against its human subtitle track; the dataset and scoring are described in [`benchmarks/fixtures/subtitle-multilingual`](benchmarks/fixtures/subtitle-multilingual/README.md). Every system uses default subtitle chunking and no `language` hint: ≤30 s VAD clips, except Cohere with native timing, which gets windows of up to 120 s (see above). "In cue" is the share of matched words or characters whose start lies within 0.25 s of their human cue. Human cues are coarse and edited, so compare the rows with each other rather than treating the numbers as absolute accuracy. Wall/audio is over all twelve recordings; peak is the server's largest footprint, which for the Cohere rows includes the Qwen3-ASR 0.6B live model the benchmark's server also loads, and for the aligner rows the 0.6B forced aligner. Any recording that started or ended with a 1-minute load average above 4 was rerun. Reproduce with `uv run benchmarks/cli.py asr multilingual-subtitles run --run-id <id>`, then `score`.
 
 | System | en WER | zh CER | ja CER | In cue en / zh / ja | Wall/audio | Peak |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | R2T2 8-bit + aligner | 5.3% | 20.5% | 34.8% | 98.5 / 97.3 / 86.6% | 0.030 | 18.4 GiB |
-| Cohere 2B + native timing | 7.6% | 20.2% | 13.6% | 98.9 / 97.2 / 87.7% | 0.026 | 8.2 GiB |
-| Cohere 2B + aligner | 7.6% | 20.2% | 13.6% | 98.7 / 97.3 / 87.3% | 0.032 | 11.1 GiB |
-| Nano + native timing | 7.8% | 21.8% | 14.3% | 98.9 / 97.2 / 87.6% | 0.014 | 4.7 GiB |
-| Nano + aligner | 7.8% | 21.8% | 14.3% | 98.8 / 97.3 / 87.1% | 0.020 | 7.6 GiB |
+| Cohere 2B + native timing | 7.2% | 19.7% | 12.6% | 98.9 / 97.1 / 87.9% | 0.006 | 8.6 GiB |
+| Cohere 2B + aligner | 7.5% | 20.2% | 13.7% | 98.7 / 97.3 / 87.2% | 0.016 | 11.2 GiB |
+| Nano + native timing | 7.5% | 20.7% | 13.1% | 98.9 / 97.1 / 87.8% | 0.003 | 5.6 GiB |
+| Nano + aligner | 7.9% | 21.8% | 14.2% | 98.8 / 97.3 / 87.1% | 0.011 | 7.5 GiB |
 
-Native timing matches the aligner's in-cue share in every language with one model pass instead of two: 18% (2B) and 28% (Nano) less wall time and about 3 GiB less memory. On Japanese it puts cue onsets closer to the human cue (median 0.32 s against 0.48 s for the 2B). Cohere and Nano keep Chinese and Japanese in their language: at most 1.2% of segments are mostly Latin script, names and loanwords inside the line. Their English trails R2T2 because they keep fillers that edited subtitles drop; their Japanese is far ahead.
+Native timing matches the aligner's in-cue share in every language with one model pass instead of two: 60% (2B) and 74% (Nano) less wall time and 2.6 GiB (2B) and 1.9 GiB (Nano) less memory. Its 120 s windows also give the model more context than the aligner path's 30 s clips, and its error rate is lower in every language. On Japanese it puts cue onsets closer to the human cue (median 0.30 s against 0.48 s for the 2B). Cohere and Nano keep Chinese and Japanese in their language: at most 0.7% of segments are mostly Latin script, names and loanwords inside the line. Their English trails R2T2 because they keep fillers that edited subtitles drop; their Japanese is far ahead.
 
 More scenarios: [`benchmarks/`](benchmarks/README.md).
 

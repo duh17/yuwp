@@ -335,36 +335,43 @@ M3U，`--batch-model` 加载 4-bit 版本。开发集共 27 段：12 段 LibriSp
 
 ### Cohere Transcribe 2 与 Nano 对比 R2T2（批量）
 
-M3U，macOS 27.3，release 构建；每次运行期间 1 分钟负载均值在 2.9–3.8 之间。每段音频单独跑一次 `yuwp-asr transcribe --format json --timestamp-source none`，只加载批量模型。速度是音频时长 ÷ CLI 自己报告的 `processingTime`，只算模型本身（越大越快）。冷墙钟/音频是整个进程的墙钟除以音频时长，含启动、加载和解码（越小越快）。峰值内存取 `/usr/bin/time` 的峰值 footprint（含 MLX 的 GPU 缓冲）和最大 RSS。加载时间是 0.5 秒静音连跑两次中的第二次，权重已在页缓存中。复现：`scripts/cohere_asr_bench.py --corpus librispeech` 和 `--corpus samples`。
+M3U，macOS 27.3，release 构建；每次运行期间 1 分钟负载均值不超过 3.8。每段音频单独跑一次 `yuwp-asr transcribe --format json --timestamp-source none`，只加载批量模型。速度是音频时长 ÷ CLI 自己报告的 `processingTime`，只算模型本身（越大越快）。冷墙钟/音频是整个进程的墙钟除以音频时长，含启动、加载和解码（越小越快）。峰值内存取 `/usr/bin/time` 的峰值 footprint（含 MLX 的 GPU 缓冲）和最大 RSS。加载时间是 0.5 秒静音连跑两次中的第二次，权重已在页缓存中。复现：`scripts/cohere_asr_bench.py --corpus librispeech` 和 `--corpus samples`。
 
 | 模型 | 50 段英文 WER | 14 种语言平均 | 速度 | 冷墙钟/音频 | 峰值 footprint / RSS | 加载 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Cohere Transcribe 2（2B）bf16 | 1.54% | 12.7% | 34.4× | 0.078 | 4.9 / 4.1 GiB | 0.31 s |
-| Cohere Transcribe 2 Nano bf16 | 1.74% | 15.3% | 60.9× | 0.039 | 1.6 / 0.9 GiB | 0.14 s |
+| Cohere Transcribe 2（2B），8-bit 解码器 | 1.64% | 12.0% | 96.4× | 0.064 | 5.0 / 2.4 GiB | 0.31 s |
+| Cohere Transcribe 2 Nano，8-bit 解码器 | 1.93% | 13.2% | 182.1× | 0.030 | 1.9 / 0.6 GiB | 0.14 s |
 | R2T2 8-bit | 2.03% | 17.9% | 34.1× | 0.089 | 5.3 / 2.4 GiB | 0.35 s |
 
-英文是 LibriSpeech test-clean 的 50 段（38 位说话人，2–26 秒，CC BY 4.0），每个模型都统一转大写、去标点后评分。14 种语言是 Cohere 快照 `tests/` 自带的 28 段 FLEURS（CC BY 4.0）：每种语言 2 段，只能看方向，算不上测量，而且是 Cohere 挑的。每个模型收到它的 tokenizer 能读的语言提示：Cohere 是两字母代码，R2T2 是 Yuwp 语言设置会发送的英文名（`Chinese` 等）。中文和日文按字计错误率，其余按词计；平均是 14 个语言错误率的平均。这些片段上峰值 footprint 2B 为 5.1 GiB，Nano 为 1.7 GiB，R2T2 为 8.7 GiB（一段 25 秒希腊语）。
+英文是 LibriSpeech test-clean 的 50 段（38 位说话人，2–26 秒，CC BY 4.0），每个模型都统一转大写、去标点后评分。14 种语言是 Cohere 快照 `tests/` 自带的 28 段 FLEURS（CC BY 4.0）：每种语言 2 段，只能看方向，算不上测量，而且是 Cohere 挑的。每个模型收到它的 tokenizer 能读的语言提示：Cohere 是两字母代码，R2T2 是 Yuwp 语言设置会发送的英文名（`Chinese` 等）。中文和日文按字计错误率，其余按词计；平均是 14 个语言错误率的平均。这些片段上峰值 footprint 2B 为 5.0 GiB，Nano 为 1.9 GiB，R2T2 为 8.7 GiB（一段 25 秒希腊语）。
+
+批量模式单独列出，因为它不是上面的逐进程方法：LibriSpeech test-clean 全部 2,620 段（5.4 小时）在一个已预热的进程里走 Cohere 的批量路径 `cohere-bench eval --mode pipeline`，用 Whisper 的英文文本规范化器评分。速度是音频总时长 ÷ 转写总耗时；中位数和 p95 按单段计；峰值取 `/usr/bin/time` 的峰值 footprint。
+
+| 模型 | WER | 速度 | 单段中位数 / p95 | 峰值 footprint |
+| --- | ---: | ---: | ---: | ---: |
+| Cohere Transcribe 2（2B），8-bit 解码器 | 1.51% | 130× | 51 / 100 ms | 5.2 GiB |
+| Cohere Transcribe 2 Nano，8-bit 解码器 | 1.77% | 332× | 20 / 40 ms | 2.3 GiB |
 
 | 语言（各 2 段） | 2B | Nano | R2T2 |
 | --- | ---: | ---: | ---: |
 | 阿拉伯语 | 7.4% | 7.4% | 11.1% |
-| 中文 | 21.4% | 29.1% | 26.2% |
-| 荷兰语 | 2.3% | 2.3% | 11.5% |
+| 中文 | 24.3% | 13.6% | 26.2% |
+| 荷兰语 | 2.3% | 3.4% | 11.5% |
 | 英语 | 7.9% | 7.9% | 7.9% |
-| 法语 | 6.2% | 7.4% | 14.8% |
-| 德语 | 8.5% | 8.5% | 8.5% |
+| 法语 | 6.2% | 9.9% | 14.8% |
+| 德语 | 10.6% | 4.3% | 8.5% |
 | 希腊语 | 10.3% | 10.3% | 28.2% |
 | 意大利语 | 0.0% | 3.2% | 4.8% |
-| 日语 | 4.0% | 6.3% | 7.9% |
-| 韩语 | 35.9% | 48.7% | 33.3% |
-| 波兰语 | 9.5% | 15.9% | 20.6% |
+| 日语 | 2.4% | 6.3% | 7.9% |
+| 韩语 | 35.9% | 41.0% | 33.3% |
+| 波兰语 | 3.2% | 12.7% | 20.6% |
 | 葡萄牙语 | 52.4% | 52.4% | 57.1% |
 | 西班牙语 | 2.8% | 2.8% | 4.2% |
-| 越南语 | 9.0% | 11.9% | 14.9% |
+| 越南语 | 3.0% | 9.0% | 14.9% |
 
 ### 词级时间准确度
 
-词的起止时间对照 [`benchmarks/fixtures/word-timing`](benchmarks/fixtures/word-timing/README.md) 中的参考集（方法、覆盖率和局限都在那里）：LibriSpeech test-clean（200 段英文）和 FM44（100 段日文），均为 CC BY 4.0。参考边界只保留 HMM 对齐器（MFA）与 wav2vec2 CTC 对齐器相差不超过 20 ms 的那些，因此这里的误差是与两个一致的对齐器之间的距离，不是与人工标注的距离，而且留下的多是容易的边界。*参考文本*：系统对齐数据集自带的文本（`timing qwen3`，以及把它作为 `text` 发送的 `timing native --mode reference`）。*自身转写*：Cohere 一次完成转写和计时，只对识别正确的词评分（`--mode transcribe`）。覆盖率是被评分的参考边界比例。停顿旁的边界（100 ms 以上的停顿、标点或片段开头结尾）另列。构建同上。
+词的起止时间对照 [`benchmarks/fixtures/word-timing`](benchmarks/fixtures/word-timing/README.md) 中的参考集（方法、覆盖率和局限都在那里）：LibriSpeech test-clean（200 段英文）和 FM44（100 段日文），均为 CC BY 4.0。参考边界只保留 HMM 对齐器（MFA）与 wav2vec2 CTC 对齐器相差不超过 20 ms 的那些，因此这里的误差是与两个一致的对齐器之间的距离，不是与人工标注的距离，而且留下的多是容易的边界。*参考文本*：系统对齐数据集自带的文本（`timing qwen3`，以及把它作为 `text` 发送的 `timing native --mode reference`）。*自身转写*：Cohere 一次完成转写和计时，只对识别正确的词评分（`--mode transcribe`）。覆盖率是被评分的参考边界比例。停顿旁的边界（100 ms 以上的停顿、标点或片段开头结尾）另列。
 
 英文，LibriSpeech，3,780 个词边界（281 个在停顿旁）：
 
@@ -388,33 +395,33 @@ M3U，macOS 27.3，release 构建；每次运行期间 1 分钟负载均值在 2
 
 英文上，Cohere 自带的计时头把约 90% 的边界放在参考的 20 ms 以内，Qwen3 对齐器为 45%，它的误差都落在整十毫秒上。日文正好相反：对齐器更准（token 边界 50 ms 以内 97%，Cohere 为 71%）。Cohere 的日文按解码器 token 计时，多字 token 内部的字边界没有自己的时间，不参与评分，所以即使给了参考文本覆盖率也停在 95%。英文上，数据集的小写无标点文本会让 2B 在少数片段里放错位置（"added it is what" 被挤进 0.4 秒，提前约一秒），而它自己带标点的转写计时正确，所以参考文本的平均误差是自身转写的两倍。
 
-对照 Cohere 官方的 `align_word_timestamps`（`Tests/CohereTranscribeTests.swift` 里的一致性门槛，快照自带的 28 段及其公布的文本），Yuwp 的原生词时间在 2B 上 1,884 个边界中有 1,873 个相差不超过 10 ms，Nano 上 1,906 个中有 1,899 个；最弱的是日语（94.7% 和 97.1%）。
+对照 Cohere 官方的 `align_word_timestamps`（`Tests/CohereTranscribeTests.swift` 里的一致性门槛，快照自带的 28 段及其公布的文本），Yuwp 的原生词时间在 2B 上 1,884 个边界中有 1,871 个相差不超过 10 ms，Nano 上 1,906 个中有 1,905 个；2B 最弱的是日语（94.7%），Nano 唯一超出的一个在越南语。
 
 ### Cohere Transcribe 2 实时（实验性，需手动开启）
 
-Cohere（2B 或 Nano）只在给 `yuwp-asr` 设置 `YUWP_EXPERIMENTAL_LIVE_COHERE=1` 时才能作为 `--model` 实时使用；机制见英文 README。M3U，同一构建，1 分钟负载均值 2.5–3.6，音频为 [`jfk.wav`](Tests/fixtures/jfk.wav)（11 秒）。首段文字和停止 → 最终来自 `benchmarks/cli.py asr headline`（100 ms stdio 分片，从 0.30 秒的能量起点算；5 次的中位数和范围）。其余各列来自 `asr-stream-test`：每个有语音的 160 ms 步的计算时间、第一个提交的词（提交它的那一步的结束时刻，从 0.32 秒的 Silero 语音起点算），以及结束校正前的实时文本对照该模型自身批量结果的错误率。Cohere 的首段文字是预览，后续解码可能替换；R2T2 的首段已是提交文本。停止时批量角色用一次整段转写替换全部文本。
+Cohere（2B 或 Nano）只在给 `yuwp-asr` 设置 `YUWP_EXPERIMENTAL_LIVE_COHERE=1` 时才能作为 `--model` 实时使用；机制见英文 README。M3U，同一构建，1 分钟负载均值 2.2–3.6，音频为 [`jfk.wav`](Tests/fixtures/jfk.wav)（11 秒）。首段文字和停止 → 最终来自 `benchmarks/cli.py asr headline`（100 ms stdio 分片，从 0.30 秒的能量起点算；5 次的中位数和范围）。其余各列来自 `asr-stream-test`：每个有语音的 160 ms 步的计算时间、第一个提交的词（提交它的那一步的结束时刻，从 0.32 秒的 Silero 语音起点算），以及结束校正前的实时文本对照该模型自身批量结果的错误率。Cohere 的首段文字是预览，后续解码可能替换；R2T2 的首段已是提交文本。停止时批量角色用一次整段转写替换全部文本。
 
 | 模型 | 首段文字 | 第一个提交的词 | 停止 → 最终 | 每步中位数 / p99 | 结束校正前：对批量 WER |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Cohere Transcribe 2（2B），实验实时 | 309 ms（209–317） | 800 ms | 173 ms | 63 / 79 ms | 0 |
-| Cohere Transcribe 2 Nano，实验实时 | 190 ms（171–287） | 800 ms | 86 ms | 28 / 38 ms | 0.045 |
+| Cohere Transcribe 2（2B），实验实时 | 188 ms（141–298） | 800 ms | 71 ms | 31 / 37 ms | 0 |
+| Cohere Transcribe 2 Nano，实验实时 | 161 ms（146–280） | 800 ms | 28 ms | 12 / 16 ms | 0.045 |
 | R2T2 8-bit | 978 ms（870–1001） | 800 ms | 181 ms | 40 / 55 ms | 0 |
 
-Cohere 的首段文字落在两个步边界之一，所以每次运行在约 200 和 300 ms 之间交替。三者都在同一步提交 "And"。Nano 唯一的错误是一个窗口解码出 "what you your country"，结束校正会把它去掉。中文和日文的实时准确率未在此构建上重新测量。
+Cohere 的首段文字落在两个步边界之一，所以每次运行在约 150 和 300 ms 之间交替。三者都在同一步提交 "And"。Nano 唯一的错误是一个窗口解码出 "what you your country"，结束校正会把它去掉。中文和日文的实时准确率未在此构建上重新测量。
 
 ### 长视频字幕：en、zh、ja
 
-M3U，同一构建。测试集是十二段 CC BY YouTube 录音，每段 15–38 分钟（共 5.2 小时），每种语言四段：讲座、对话、播客、座谈。每段都对照上传者的人工字幕评分，数据集和评分规则见 [`benchmarks/fixtures/subtitle-multilingual`](benchmarks/fixtures/subtitle-multilingual/README.md)。所有系统都用默认字幕分块（不超过 30 秒），且不带 `language` 提示。“命中”指匹配到的词或字里，起点落在人工字幕条 ±0.25 秒内的比例。人工字幕条本身粗糙且经过剪辑，请横向比较各行，不要把数字当成绝对准确率。耗时/音频是全部十二段合计；峰值是服务器最大的 footprint，Cohere 各行包含基准服务器同时加载的 Qwen3-ASR 0.6B 实时模型，对齐器各行包含 0.6B 强制对齐器。开始或结束时 1 分钟负载均值高于 4 的录音都重跑过。复现：`uv run benchmarks/cli.py asr multilingual-subtitles run --run-id <id>`，再 `score`。
+M3U，同一构建。测试集是十二段 CC BY YouTube 录音，每段 15–38 分钟（共 5.2 小时），每种语言四段：讲座、对话、播客、座谈。每段都对照上传者的人工字幕评分，数据集和评分规则见 [`benchmarks/fixtures/subtitle-multilingual`](benchmarks/fixtures/subtitle-multilingual/README.md)。所有系统都用默认字幕分块，且不带 `language` 提示：不超过 30 秒的 VAD 片段；原生计时的 Cohere 例外，它拿到最长 120 秒的窗口（见上文）。“命中”指匹配到的词或字里，起点落在人工字幕条 ±0.25 秒内的比例。人工字幕条本身粗糙且经过剪辑，请横向比较各行，不要把数字当成绝对准确率。耗时/音频是全部十二段合计；峰值是服务器最大的 footprint，Cohere 各行包含基准服务器同时加载的 Qwen3-ASR 0.6B 实时模型，对齐器各行包含 0.6B 强制对齐器。开始或结束时 1 分钟负载均值高于 4 的录音都重跑过。复现：`uv run benchmarks/cli.py asr multilingual-subtitles run --run-id <id>`，再 `score`。
 
 | 系统 | en WER | zh CER | ja CER | 命中 en / zh / ja | 耗时/音频 | 峰值 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | R2T2 8-bit + 对齐器 | 5.3% | 20.5% | 34.8% | 98.5 / 97.3 / 86.6% | 0.030 | 18.4 GiB |
-| Cohere 2B + 原生计时 | 7.6% | 20.2% | 13.6% | 98.9 / 97.2 / 87.7% | 0.026 | 8.2 GiB |
-| Cohere 2B + 对齐器 | 7.6% | 20.2% | 13.6% | 98.7 / 97.3 / 87.3% | 0.032 | 11.1 GiB |
-| Nano + 原生计时 | 7.8% | 21.8% | 14.3% | 98.9 / 97.2 / 87.6% | 0.014 | 4.7 GiB |
-| Nano + 对齐器 | 7.8% | 21.8% | 14.3% | 98.8 / 97.3 / 87.1% | 0.020 | 7.6 GiB |
+| Cohere 2B + 原生计时 | 7.2% | 19.7% | 12.6% | 98.9 / 97.1 / 87.9% | 0.006 | 8.6 GiB |
+| Cohere 2B + 对齐器 | 7.5% | 20.2% | 13.7% | 98.7 / 97.3 / 87.2% | 0.016 | 11.2 GiB |
+| Nano + 原生计时 | 7.5% | 20.7% | 13.1% | 98.9 / 97.1 / 87.8% | 0.003 | 5.6 GiB |
+| Nano + 对齐器 | 7.9% | 21.8% | 14.2% | 98.8 / 97.3 / 87.1% | 0.011 | 7.5 GiB |
 
-原生计时在每种语言的命中率都与对齐器相当，只需一次模型计算而不是两次：耗时少 18%（2B）和 28%（Nano），内存少约 3 GiB。日文上它的字幕条起点更接近人工字幕（2B 中位数 0.32 秒，对齐器 0.48 秒）。Cohere 和 Nano 的中文、日文不会跑成别的语言：以拉丁字母为主的段落最多 1.2%，都是句中的人名和外来词。它们的英文不如 R2T2，因为保留了剪辑字幕会删掉的语气词；日文则遥遥领先。
+原生计时在每种语言的命中率都与对齐器相当，只需一次模型计算而不是两次：耗时少 60%（2B）和 74%（Nano），内存少 2.6 GiB（2B）和 1.9 GiB（Nano）。它的 120 秒窗口也比对齐器路径的 30 秒片段给模型更多上下文，每种语言的错误率都更低。日文上它的字幕条起点更接近人工字幕（2B 中位数 0.30 秒，对齐器 0.48 秒）。Cohere 和 Nano 的中文、日文不会跑成别的语言：以拉丁字母为主的段落最多 0.7%，都是句中的人名和外来词。它们的英文不如 R2T2，因为保留了剪辑字幕会删掉的语气词；日文则遥遥领先。
 
 更多场景见 [`benchmarks/`](benchmarks/README.md)。
 
