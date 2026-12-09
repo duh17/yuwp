@@ -58,11 +58,7 @@ struct CohereCheckpoint: Sendable, CustomTestStringConvertible {
         name: "Nano", cacheName: "models--CohereLabs--cohere-transcribe-2.0-nano",
         modelVariable: "COHERE_NANO_MODEL", parityVariable: "COHERE_NANO_PARITY",
         wordTimestampFixture: "word_timestamps_nano.json",
-        // Published and torch bf16 have "avec conique"; the name in the zh clip
-        // has a different spelling in each of the three decodes.
-        textDivergences: [
-            "fr_fr-1735__row_000425": "à bec conique", "cmn_hans_cn-1759__row_000709": "Ballasbahlanan",
-        ],
+        textDivergences: [:],
         // zh: "被发现,他" for "被发现。他"; en_us-1852 ends "2002.", not "2002".
         fp32TokenClips: ["en_us-1671__row_000110.wav"],
         // Measured as for the 2B: max-abs 0.39 / 0.032 / 0.53, relative rms

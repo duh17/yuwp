@@ -7,7 +7,9 @@
 // reduction per output tile, float32 accumulation, and the bias and residual
 // sums applied while the tile is in registers, each rounded to the activations'
 // dtype as the reference's separate operations round it. Where MLX does not
-// split the reduction, the result is bit-identical to MLX's product.
+// split the reduction, the result is bit-identical to MLX's product. The
+// convolution module's pointwise convolutions are such products too, and what
+// lies between them (GLU, depthwise convolution, BatchNorm, SiLU) is one kernel.
 //
 // The kernel is adapted from cohere-metal's sequence GEMM
 // (https://github.com/BradleyFarquharson/cohere-metal):
@@ -63,11 +65,68 @@ public enum CohereEncoderKernels {
                 y[size_t(m) * N + n] = value;
             }
             """,
-        header: """
-            #include <metal_tensor>
-            #include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
-            using namespace mpp::tensor_ops;
-            """)
+        header: header)
+
+    private static let header = """
+        #include <metal_tensor>
+        #include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
+        using namespace mpp::tensor_ops;
+
+        // `x` rounded to the activations' dtype and back.
+        template <typename T>
+        inline float cohere_round(float x) { return static_cast<float>(static_cast<T>(x)); }
+
+        // MLX's `Sigmoid` (mlx/backend/metal/kernels/unary_ops.h), rounded.
+        template <typename T>
+        inline float cohere_sigmoid(float x) {
+          const float y = 1.0f / (1.0f + metal::precise::exp(metal::abs(x)));
+          return cohere_round<T>(x < 0 ? y : 1.0f - y);
+        }
+        """
+
+    /// The convolution module between its pointwise products: GLU over the first
+    /// product's halves (`a + aBias`, gated by `sigmoid(b + bBias)`), the
+    /// depthwise convolution (zero-padded, a float32 sum over the taps in order,
+    /// as MLX's `depthwise_conv_1d`), its bias, the inference BatchNorm in
+    /// float32 and SiLU. One thread per output value; it recomputes the GLU of
+    /// its taps instead of reading a stored one. Each step is rounded to the
+    /// activations' dtype where the reference's separate operations round it.
+    private static let gluDepthwiseKernel = MLXFast.metalKernel(
+        name: "cohere_enc_glu_depthwise", inputNames: ["p", "glu_b", "w", "b", "scale", "shift"],
+        outputNames: ["y"],
+        source: """
+            const int c = thread_position_in_grid.x, t = thread_position_in_grid.y;
+            const int L = p_shape[0];
+            if (c >= C) return;
+            const float aBias = float(glu_b[c]), bBias = float(glu_b[C + c]);
+            float acc = 0;
+            for (int k = 0; k < KS; ++k) {
+                const int s = t + k - (KS - 1) / 2;
+                if (s < 0 || s >= L) continue;
+                const float a = cohere_round<T>(float(p[size_t(s) * 2 * C + c]) + aBias);
+                const float b = cohere_round<T>(float(p[size_t(s) * 2 * C + C + c]) + bBias);
+                acc += cohere_round<T>(a * cohere_sigmoid<T>(b)) * float(w[c * KS + k]);
+            }
+            const float convolved = cohere_round<T>(cohere_round<T>(acc) + float(b[c]));
+            const float normalized = cohere_round<T>(convolved * scale[c] + shift[c]);
+            y[size_t(t) * C + c] = static_cast<T>(normalized * cohere_sigmoid<T>(normalized));
+            """,
+        header: header)
+
+    /// `p`: the first pointwise product `(..., length, 2 * channels)`; returns
+    /// `(..., length, channels)`. `weight` is `(channels, kernel)`.
+    static func gluDepthwise(
+        _ p: MLXArray, gluBias: MLXArray, weight: MLXArray, bias: MLXArray, scale: MLXArray, shift: MLXArray
+    ) -> MLXArray {
+        let (channels, taps) = (weight.dim(0), weight.dim(1))
+        let length = p.size / (2 * channels)
+        return gluDepthwiseKernel(
+            [p.reshaped(length, 2 * channels), gluBias, weight, bias, scale, shift],
+            template: [("T", p.dtype), ("C", channels), ("KS", taps)],
+            grid: (channels, length, 1), threadGroup: (min(channels, 256), 1, 1),
+            outputShapes: [[length, channels]], outputDTypes: [p.dtype]
+        )[0].reshaped(Array(p.shape.dropLast()) + [channels])
+    }
 
     /// `((x · weightᵀ) + bias) + residual`, each sum rounded to `x`'s dtype, the
     /// bias and residual when given; `x` is `(..., K)`, `weight` `(N, K)`,

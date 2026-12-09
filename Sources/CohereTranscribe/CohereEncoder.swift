@@ -288,39 +288,38 @@ struct CohereEncoderAttention {
 }
 
 /// Depthwise-convolution module: pointwise conv + GLU, depthwise conv (kernel 9),
-/// inference BatchNorm, SiLU, pointwise conv. After each convolution, its bias
-/// and what follows up to the next convolution (GLU; BatchNorm and SiLU; the
-/// residual sum) run as one compiled kernel in the reference's dtypes. The
-/// pointwise convolutions stay convolutions: as matrix products they sum in a
-/// different order and change transcripts.
+/// inference BatchNorm, SiLU, pointwise conv. The pointwise convolutions are
+/// matrix products (`CohereEncoderKernels`), the second with its bias and the
+/// residual sum in its epilogue; the first's bias, the GLU, the depthwise
+/// convolution, its bias, the BatchNorm and the SiLU are one kernel
+/// (`CohereEncoderKernels.gluDepthwise`), each step rounded as the reference's
+/// separate operations round it.
 struct CohereConvolutionModule {
-    private let pointwise1: CohereConv1d
-    /// The GLU halves' biases (zeros when the config declares none).
-    private let gluBias: (value: MLXArray, gate: MLXArray)
-    private let depthwise: CohereConv1d
+    /// The pointwise convolutions as `(out, in)` matrices.
+    private let pointwise1: MLXArray
+    private let pointwise2: MLXArray
+    /// The first pointwise convolution's bias, both GLU halves (zeros when the
+    /// config declares none).
+    private let gluBias: MLXArray
+    /// `(channels, kernel)`.
+    private let depthwise: MLXArray
     private let depthwiseBias: MLXArray
     private let batchNorm: CohereBatchNorm
-    private let pointwise2: CohereConv1d
     private let pointwise2Bias: MLXArray
 
     init(config: CohereTranscribeConfig.Encoder, prefix: String, weights: CohereWeights) throws {
         let channels = config.hiddenSize
         let padding = (config.convKernelSize - 1) / 2
         let bias: CohereWeights.Bias = config.convolutionBias ? .required : .absent
-        /// The convolution without its bias, and the bias (zeros when absent).
-        func split(_ convolution: CohereConv1d, channels: Int) -> (CohereConv1d, MLXArray) {
+        /// The convolution's `(out, kernel * in)` weight, and its bias (zeros when absent).
+        func split(_ convolution: CohereConv1d, channels: Int) -> (MLXArray, MLXArray) {
             (
-                CohereConv1d(
-                    weight: convolution.weight, bias: nil, stride: convolution.stride, padding: convolution.padding,
-                    groups: convolution.groups
-                ),
+                convolution.weight.reshaped(convolution.weight.dim(0), -1),
                 convolution.bias ?? MLXArray.zeros([channels], dtype: convolution.weight.dtype)
             )
         }
-        let (pointwise1, gluBias) = split(try weights.conv1d(
+        (pointwise1, gluBias) = split(try weights.conv1d(
             prefix + ".pointwise_conv1", bias: bias, stride: 1, padding: 0, groups: 1), channels: 2 * channels)
-        self.pointwise1 = pointwise1
-        self.gluBias = (gluBias[..<channels], gluBias[channels...])
         (depthwise, depthwiseBias) = split(try weights.conv1d(
             prefix + ".depthwise_conv", bias: bias, stride: 1, padding: padding, groups: channels), channels: channels)
         batchNorm = CohereBatchNorm(
@@ -335,40 +334,18 @@ struct CohereConvolutionModule {
 
     /// `residual` plus the module's output.
     func callAsFunction(_ x: MLXArray, residual: MLXArray) -> MLXArray {
-        let hidden = pointwise1(x)
-        let channels = hidden.dim(2) / 2
-        // GLU over the channel split: a * sigmoid(b).
-        let gated = cohereBiasGLU(
-            [hidden[0..., 0..., ..<channels], hidden[0..., 0..., channels...], gluBias.value, gluBias.gate]
-        )[0]
-        let activated = cohereBiasBatchNormSilu(
-            [depthwise(gated), depthwiseBias, batchNorm.scale, batchNorm.shift]
-        )[0]
-        return cohereBiasResidual([pointwise2(activated), pointwise2Bias, residual])[0]
+        let activated = CohereEncoderKernels.gluDepthwise(
+            CohereEncoderKernels.product(x, pointwise1), gluBias: gluBias, weight: depthwise, bias: depthwiseBias,
+            scale: batchNorm.scale, shift: batchNorm.shift)
+        return CohereEncoderKernels.product(activated, pointwise2, bias: pointwise2Bias, residual: residual)
     }
 
     var tensors: [MLXArray] {
-        pointwise1.tensors + [gluBias.value, gluBias.gate] + depthwise.tensors + [depthwiseBias]
-            + batchNorm.tensors + pointwise2.tensors + [pointwise2Bias]
+        [pointwise1, gluBias, depthwise, depthwiseBias] + batchNorm.tensors + [pointwise2, pointwise2Bias]
     }
-}
-
-/// `(a + aBias) * sigmoid(b + bBias)` in one kernel, rounded as the reference's
-/// separate operations are.
-private let cohereBiasGLU = compile(shapeless: true) { (arrays: [MLXArray]) -> [MLXArray] in
-    [(arrays[0] + arrays[2]) * sigmoid(arrays[1] + arrays[3])]
 }
 
 /// `x.asType(float32) * scale` in one kernel.
 private let cohereScaledFloat32 = compile(shapeless: true) { (arrays: [MLXArray]) -> [MLXArray] in
     [arrays[0].asType(.float32) * arrays[1]]
-}
-
-/// The depthwise convolution's bias, the inference BatchNorm (float32, as torch
-/// runs it for bf16 input) and SiLU, in one kernel with the reference's
-/// intermediate dtypes.
-private let cohereBiasBatchNormSilu = compile(shapeless: true) { (arrays: [MLXArray]) -> [MLXArray] in
-    let convolved = arrays[0] + arrays[1]
-    let normalized = (convolved.asType(.float32) * arrays[2] + arrays[3]).asType(convolved.dtype)
-    return [cohereSilu(normalized)]
 }
