@@ -277,14 +277,22 @@ struct CohereDecoderKernels {
         template <typename T, int BITS, int G, int K>
         inline float cohere_qdot32(const device uint32_t* wq, const device T* scales, const device T* biases,
                                    int row, int col, thread const float* x, float xsum) {
-          constexpr int PER = 32 / BITS;
-          constexpr uint MASK = (1u << BITS) - 1u;
           const device uint4* p = (const device uint4*)(wq + size_t(row) * (K * BITS / 32) + col * BITS / 32);
           float d = 0;
           for (int v = 0; v < BITS / 4; ++v) {
             const uint4 u = p[v];
-            for (int j = 0; j < 4; ++j)
-              for (int i = 0; i < PER; ++i) d += float((u[j] >> (BITS * i)) & MASK) * x[(v * 4 + j) * PER + i];
+            for (int j = 0; j < 4; ++j) {
+              if (BITS == 8) {
+                // Four values, one per byte.
+                thread const float* xs = x + (v * 4 + j) * 4;
+                d += dot(float4(as_type<uchar4>(u[j])), float4(xs[0], xs[1], xs[2], xs[3]));
+              } else {
+                // Eight values: byte b holds value 2b in its low nibble, 2b + 1 in its high one.
+                thread const float* xs = x + (v * 4 + j) * 8;
+                d += dot(float4(as_type<uchar4>(u[j] & 0x0F0F0F0Fu)), float4(xs[0], xs[2], xs[4], xs[6]))
+                    + dot(float4(as_type<uchar4>((u[j] >> 4) & 0x0F0F0F0Fu)), float4(xs[1], xs[3], xs[5], xs[7]));
+              }
+            }
           }
           const size_t g = size_t(row) * (K / G) + col / G;
           return float(scales[g]) * d + float(biases[g]) * xsum;
@@ -594,15 +602,43 @@ struct CohereDecoderMatrix {
         arrays = [packed.wq, packed.scales] + (packed.biases.map { [$0] } ?? [])
     }
 
-    /// What `load` evaluates: the quantized arrays (the dense weight is the
-    /// checkpoint's, listed by its owner).
-    var tensors: [MLXArray] { bits == nil ? [] : arrays }
+    /// What `load` evaluates. A quantized matrix does not hold the dense one.
+    var tensors: [MLXArray] { arrays }
+
+    /// `x · weightᵀ` in MLX ops, for the prompt.
+    func callAsFunction(_ x: MLXArray) -> MLXArray {
+        guard let bits else { return matmul(x, arrays[0].T) }
+        return quantizedMatmul(
+            x, arrays[0], scales: arrays[1], biases: arrays[2], transpose: true, groupSize: groupSize, bits: bits)
+    }
+
+    /// `residual + x · weightᵀ`; dense, the sum inside the product (`addmm`,
+    /// one rounding).
+    func callAsFunction(_ x: MLXArray, residual: MLXArray) -> MLXArray {
+        guard bits != nil else { return addMM(residual, x, arrays[0].T) }
+        return residual + self(x)
+    }
 }
 
-/// Load-time quantization of the decoder's step matrices.
+/// Load-time quantization of the decoder's matrices (MLX affine, groups of 32
+/// columns), from the checkpoint's bf16 weights; nothing quantized is stored.
 struct CohereDecoderQuantization: Equatable {
     let bits: Int
     let groupSize: Int
+
+    /// 8-bit by default: as accurate as bf16 on English and on Chinese and
+    /// Japanese long-form, and a faster decoder. `YUWP_COHERE_DECODER_BITS=4`
+    /// is faster still, but sent 2B into a repetition loop on one Japanese
+    /// recording; `16` keeps the checkpoint's bf16 weights.
+    static func choice(environment: [String: String] = ProcessInfo.processInfo.environment)
+        -> CohereDecoderQuantization?
+    {
+        switch environment["YUWP_COHERE_DECODER_BITS"] {
+        case "16": return nil
+        case "4": return CohereDecoderQuantization(bits: 4, groupSize: 32)
+        default: return CohereDecoderQuantization(bits: 8, groupSize: 32)
+        }
+    }
 }
 
 /// The first input of a layer's step: the previous layer's output, or for the

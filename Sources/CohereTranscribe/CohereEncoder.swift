@@ -186,10 +186,10 @@ struct CohereEncoderBlock {
 /// are one kernel, and the encoder's residual scale (0.5, a power of two: exact)
 /// is folded into the down projection.
 struct CohereFeedForward {
-    let gateUp: MLXArray
+    private let gateUp: MLXArray
     /// The gate and up biases, when the module has them.
     private let gateUpBias: (gate: MLXArray, up: MLXArray)?
-    let down: CohereLinear
+    private let down: CohereLinear
 
     init(
         prefix: String, bias use: CohereWeights.Bias = .optional, outputScale: Float = 1, weights: CohereWeights
@@ -228,7 +228,7 @@ struct CohereFeedForward {
 }
 
 /// `silu(gate) * up` in one fused elementwise kernel.
-private let cohereSwiGLU = compile(shapeless: true) { (arrays: [MLXArray]) -> [MLXArray] in
+let cohereSwiGLU = compile(shapeless: true) { (arrays: [MLXArray]) -> [MLXArray] in
     [cohereSilu(arrays[0]) * arrays[1]]
 }
 

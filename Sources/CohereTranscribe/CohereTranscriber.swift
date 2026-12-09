@@ -85,7 +85,8 @@ public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
         let (encoder, decoder, timer) = try {
             let weights = try CohereWeights(directory: directory, alignmentHeads: alignmentHead != nil)
             let encoder = try CohereEncoder(config: config.encoder, weights: weights)
-            let decoder = try CohereDecoder(config: config.decoder, weights: weights)
+            let decoder = try CohereDecoder(
+                config: config.decoder, weights: weights, quantization: CohereDecoderQuantization.choice())
             let timer = try alignmentHead.map { head in
                 try CohereWordTimer(
                     heads: CohereAlignmentHeads(config: head, weights: weights),
