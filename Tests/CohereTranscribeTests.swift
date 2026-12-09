@@ -380,6 +380,28 @@ struct CohereTranscribeTests {
         }
     }
 
+    /// The attention kernels keep the query and every simdgroup's partial output
+    /// in threadgroup memory: a head too wide for it is refused at load, not at
+    /// the first step.
+    @Test func aHeadTooWideForTheAttentionThreadgroupIsUnsupported() {
+        var config = CohereTranscribeConfig.Decoder()
+        #expect(CohereDecoderKernels.supports(config, vocabulary: 16384))
+        config.headDim = 256
+        #expect(!CohereDecoderKernels.supports(config, vocabulary: 16384))
+    }
+
+    /// A shape the dense kernels run but the quantized ones do not loads dense
+    /// instead of failing; an unknown bit width keeps the 8-bit default.
+    @Test func aShapeOnlyTheDenseKernelsRunLoadsDense() {
+        var config = CohereTranscribeConfig.Decoder()
+        let eight = CohereDecoderQuantization(bits: 8, groupSize: 32)
+        #expect(CohereDecoderQuantization.choice(environment: ["YUWP_COHERE_DECODER_BITS": "12"]) == eight)
+        #expect(CohereDecoderQuantization.resolved(eight, for: config) == eight)
+        config.hiddenSize = 768
+        #expect(CohereDecoderKernels.supports(config, vocabulary: 16384))
+        #expect(CohereDecoderQuantization.resolved(eight, for: config) == nil)
+    }
+
     /// Nano's shape comes from its config, not the 2B defaults: a 24-block
     /// encoder whose boundary head reads block 18, and a config naming a block
     /// the encoder lacks is refused instead of loading without word times.

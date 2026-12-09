@@ -390,6 +390,29 @@ struct ASRServerSupportTests {
         #expect(json["batch_chunking_vad_available"] as? Bool == false)
     }
 
+    /// A batch model that splits long audio itself gets no VAD or energy chunks,
+    /// whatever the requested mode and whether Silero loaded.
+    @Test(arguments: [BatchChunkingMode.automatic, .vad, .energy])
+    func routeInfoReportsModelSegmentingForASegmentingBatchModel(mode: BatchChunkingMode) throws {
+        let context = ASRRouteContext(
+            manager: FakeManager(),
+            aligner: nil,
+            vad: nil,
+            batchVAD: try SileroVAD(),
+            batchChunking: mode,
+            roles: testRoles(live: "streaming-model", batch: "cohere", batchFamily: .cohereTranscribe2),
+            batchRetranscribeEnabled: true,
+            loadAudio: { _ in [] }
+        )
+
+        let response = routeRequest(HTTPRequest(method: "GET", path: "/v1/info", headers: [:], body: Data()), context: context)
+        let json = try #require(try JSONSerialization.jsonObject(with: response.body) as? [String: Any])
+
+        #expect(json["batch_chunking_requested"] as? String == mode.rawValue)
+        #expect(json["batch_chunking_resolution"] as? String == "model-segments")
+        #expect(json["batch_chunking_vad_available"] as? Bool == true)
+    }
+
     @Test func batchRouteHonorsExplicitVADFallbackWhenBatchVADIsUnavailable() throws {
         let manager = FakeManager()
         manager.transcribeResult = TranscriptionResult(

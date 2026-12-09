@@ -201,7 +201,7 @@ struct CohereFeedForward {
     private let down: CohereLinear
 
     init(
-        prefix: String, bias use: CohereWeights.Bias = .optional, outputScale: Float = 1, weights: CohereWeights
+        prefix: String, bias use: CohereWeights.Bias, outputScale: Float, weights: CohereWeights
     ) throws {
         let gate = try weights.linear(prefix + ".gate_proj", bias: use)
         let up = try weights.linear(prefix + ".up_proj", bias: use)

@@ -15,19 +15,8 @@
 //   cohere-bench tokens --model <dir> --manifest <m.jsonl> --out <t.jsonl> [--repeats N]
 //       Greedy token ids per 35 s chunk for each clip ({"id", "wav", "language"?} per line; English by default),
 //       the token-identity check of speed work, and the median of N warm `transcribe` calls per clip.
-//   cohere-bench quant --model <dir> --out <q.json>
-//       Load-time quantization of the decoder's per-step matrices (the shapes config.json gives) at 8 and 4 bits,
-//       group 32 (the cost a load-time 4-bit decoder adds), and the matrix-vector time of one decoder step's
-//       matrices, bf16 against quantized, queued 50 steps deep so the GPU is the limit.
-//   cohere-bench matmul --model <dir> --out <m.json> [--frames N...]
-//       The encoder's per-block matrix products (the shapes config.json gives) at N frames (default 75 and 375:
-//       6 s and 30 s of audio), MLX's matmul in bf16 against fp16, every block queued so the GPU is the limit.
-//   cohere-bench chain --model <any> --out <c.txt>
-//       The encoder's products as dependent chains (latency, as the encoder runs them): MLX's matmul against
-//       the encoder's tensor-op kernel per tile, at Nano's and 2B's widths and 25 to 375 frames.
-//   cohere-bench idle --model <dir> --audio <file> --out <i.json> [--gap S] [--count N] [--heartbeat MS]
-//       One transcription after each idle gap (the GPU lowers its clocks after a few idle seconds). With
-//       --heartbeat, one second of silence is transcribed that often during the gap, as cohere-metal's idlebench.
+//   cohere-bench vad --manifest <m.jsonl> --out <v.jsonl>
+//       The pipeline's Silero VAD pre-chunking alone per clip: its time and the chunks it yields.
 
 import ASRServerSupport
 import CohereTranscribe
@@ -136,23 +125,6 @@ else {
     fail("usage: see the header of Sources/cohere-bench/main.swift")
 }
 
-/// One decoder step's matrices, `(out, in)`, from the checkpoint's config.
-func decoderStepShapes(_ modelPath: String) throws -> [(Int, Int)] {
-    let data = try Data(contentsOf: URL(fileURLWithPath: modelPath).appendingPathComponent("config.json"))
-    guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-          let d = root["decoder_config"] as? [String: Any],
-          let layers = d["num_hidden_layers"] as? Int, let hidden = d["hidden_size"] as? Int,
-          let heads = d["num_attention_heads"] as? Int, let kv = d["num_key_value_heads"] as? Int,
-          let headDim = d["head_dim"] as? Int, let ffn = d["intermediate_size"] as? Int,
-          let vocab = d["vocab_size"] as? Int
-    else { fail("config.json has no decoder_config") }
-    let layer = [
-        (heads * headDim, hidden), (kv * headDim, hidden), (kv * headDim, hidden), (hidden, heads * headDim),
-        (hidden, hidden), (hidden, hidden), (ffn, hidden), (ffn, hidden), (hidden, ffn),
-    ]
-    return Array(repeating: layer, count: layers).flatMap { $0 } + [(vocab, hidden)]
-}
-
 if args.first == "vad" {
     // The pipeline's VAD pre-chunking alone, per clip: time and the chunks it yields.
     guard let manifestPath = option("--manifest", args) else { fail("vad needs --manifest") }
@@ -180,144 +152,6 @@ if args.first == "vad" {
     try writeJSON(
         ["loadavg_1m_start": loadBefore, "loadavg_1m_end": loadAverage(), "clips": clips.count],
         to: outPath + ".meta.json")
-    exit(0)
-}
-
-if args.first == "chain" {
-    // Dependent chains (each product reads the previous one's output), the way the encoder runs them:
-    // 24 x [up (F x D), down (D x F)] and 96 x square (D x D), bf16, MLX's matmul against the encoder's
-    // tensor-op kernel per tile, at Nano's and 2B's widths. Microseconds per product.
-    let tiles = [(8, 32, 2), (8, 64, 2), (16, 32, 2), (16, 64, 2), (16, 32, 4), (16, 128, 4), (32, 32, 4), (32, 64, 4)]
-    var lines: [String] = []
-    for (d, f) in [(768, 2304), (1280, 3840)] {
-        let up = (sin(MLXArray(Int32(0) ..< Int32(f * d)).asType(.float32) * 0.3) * 0.03).asType(.bfloat16).reshaped(f, d)
-        let down = (sin(MLXArray(Int32(0) ..< Int32(f * d)).asType(.float32) * 0.7) * 0.03).asType(.bfloat16).reshaped(d, f)
-        let square = (sin(MLXArray(Int32(0) ..< Int32(d * d)).asType(.float32) * 0.5) * 0.04).asType(.bfloat16).reshaped(d, d)
-        eval(up, down, square)
-        for m in [25, 75, 150, 375] {
-            let x = sin(MLXArray(Int32(0) ..< Int32(m * d)).asType(.float32) * 1.7).asType(.bfloat16).reshaped(m, d)
-            eval(x)
-            func time(_ chain: () -> MLXArray) -> Double {
-                var best = Double.infinity
-                for _ in 0 ..< 5 {
-                    let start = DispatchTime.now().uptimeNanoseconds
-                    eval(chain())
-                    best = min(best, seconds(since: start) * 1e6)
-                }
-                return best
-            }
-            func pairs(_ product: (MLXArray, MLXArray) -> MLXArray) -> Double {
-                time { var y = x; for _ in 0 ..< 24 { y = product(product(y, up), down) }; return y } / 48
-            }
-            func squares(_ product: (MLXArray, MLXArray) -> MLXArray) -> Double {
-                time { var y = x; for _ in 0 ..< 96 { y = product(y, square) }; return y } / 96
-            }
-            var line = String(
-                format: "d=%d m=%d mlx pair %.1f sq %.1f |", d, m, pairs { matmul($0, $1.T) },
-                squares { matmul($0, $1.T) })
-            for tile in tiles {
-                let product = { CohereEncoderKernels.product($0, $1, tile: tile) }
-                line += String(format: " %d/%d/%d %.1f %.1f", tile.0, tile.1, tile.2, pairs(product), squares(product))
-            }
-            print(line)
-            lines.append(line)
-        }
-    }
-    try lines.joined(separator: "\n").write(toFile: outPath, atomically: true, encoding: .utf8)
-    exit(0)
-}
-
-if args.first == "matmul" {
-    let data = try Data(contentsOf: URL(fileURLWithPath: modelPath).appendingPathComponent("config.json"))
-    guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-          let e = root["encoder_config"] as? [String: Any],
-          let layers = e["num_hidden_layers"] as? Int, let hidden = e["hidden_size"] as? Int,
-          let ffn = e["intermediate_size"] as? Int
-    else { fail("config.json has no encoder_config") }
-    // (out, in) per block: two feed-forwards (gate+up stacked, down), q/k/v/o, the two pointwise convs.
-    let block = [
-        (2 * ffn, hidden), (hidden, ffn), (2 * ffn, hidden), (hidden, ffn),
-        (hidden, hidden), (hidden, hidden), (hidden, hidden), (hidden, hidden), (2 * hidden, hidden), (hidden, hidden),
-    ]
-    let frames = values("--frames", args).compactMap(Int.init)
-    var rows: [[String: Any]] = []
-    for count in frames.isEmpty ? [75, 375] : frames {
-        var row: [String: Any] = ["frames": count, "layers": layers]
-        let flops = Double(layers) * block.reduce(0) { $0 + 2 * Double(count * $1.0 * $1.1) }
-        for dtype in [DType.bfloat16, .float16] {
-            let weights = block.enumerated().map { index, shape in
-                ((MLXArray(Int32(0) ..< Int32(shape.0 * shape.1)) + Int32(index)) % 251 - 125).asType(dtype)
-                    .reshaped(shape.0, shape.1) * 0.01
-            }
-            let inputs = block.map {
-                sin(MLXArray(Int32(0) ..< Int32(count * $0.1)).asType(.float32) * 1.7).asType(dtype)
-                    .reshaped(1, count, $0.1)
-            }
-            eval(weights + inputs)
-            var best = Double.infinity
-            for _ in 0 ..< 7 {
-                let start = DispatchTime.now().uptimeNanoseconds
-                var outputs: [MLXArray] = []
-                for _ in 0 ..< layers { outputs += block.indices.map { matmul(inputs[$0], weights[$0].T) } }
-                eval(outputs)
-                best = min(best, seconds(since: start) * 1000)
-            }
-            let name = dtype == .bfloat16 ? "bf16" : "fp16"
-            row["\(name)_ms"] = best
-            row["\(name)_tflops"] = flops / best / 1e9
-        }
-        rows.append(row)
-        print(row)
-    }
-    try writeJSON(["model": modelPath, "rows": rows, "loadavg_1m": loadAverage()], to: outPath)
-    exit(0)
-}
-
-if args.first == "quant" {
-    let shapes = try decoderStepShapes(modelPath)
-    let weights = shapes.enumerated().map { index, shape in
-        ((MLXArray(Int32(0) ..< Int32(shape.0 * shape.1)) + Int32(index)) % 251 - 125).asType(.bfloat16)
-            .reshaped(shape.0, shape.1) * 0.01
-    }
-    eval(weights)
-    let inputs = shapes.map { MLXArray.ones([1, $0.1], dtype: .bfloat16) }
-    eval(inputs)
-    let steps = 50
-    func stepMs(_ product: (Int) -> MLXArray) -> Double {
-        var best = Double.infinity
-        for _ in 0 ..< 5 {
-            let start = DispatchTime.now().uptimeNanoseconds
-            var outputs: [MLXArray] = []
-            for _ in 0 ..< steps { outputs += shapes.indices.map(product) }
-            eval(outputs)
-            best = min(best, seconds(since: start) * 1000 / Double(steps))
-        }
-        return best
-    }
-    let denseMs = stepMs { matmul(inputs[$0], weights[$0].T) }
-    var result: [String: Any] = [
-        "model": modelPath, "matrices": shapes.count, "bf16_bytes": weights.reduce(0) { $0 + $1.nbytes },
-        "bf16_step_ms": denseMs, "steps_queued": steps,
-    ]
-    for bits in [8, 4] {
-        let warm = quantized(weights[0][..<64], groupSize: 32, bits: bits)
-        eval(warm.wq, warm.scales)
-        let start = DispatchTime.now().uptimeNanoseconds
-        let packed = weights.map { quantized($0, groupSize: 32, bits: bits) }
-        eval(packed.flatMap { [$0.wq, $0.scales] + ($0.biases.map { [$0] } ?? []) })
-        let quantizeMs = seconds(since: start) * 1000
-        let bytes = packed.reduce(0) { $0 + $1.wq.nbytes + $1.scales.nbytes + ($1.biases?.nbytes ?? 0) }
-        let ms = stepMs {
-            quantizedMatmul(
-                inputs[$0], packed[$0].wq, scales: packed[$0].scales, biases: packed[$0].biases,
-                transpose: true, groupSize: 32, bits: bits)
-        }
-        result["q\(bits)_quantize_ms"] = quantizeMs
-        result["q\(bits)_bytes"] = bytes
-        result["q\(bits)_step_ms"] = ms
-    }
-    try writeJSON(result, to: outPath)
-    print(result)
     exit(0)
 }
 
@@ -465,41 +299,6 @@ do {
         ]
         try writeJSON(["meta": meta, "clips": rows], to: outPath)
         print("profiled \(clips.count) clips x \(repeats) -> \(outPath)")
-
-    case "idle":
-        guard let path = values("--audio", args).first else { fail("idle needs --audio") }
-        let audio = try loadAudioFile(URL(fileURLWithPath: path))
-        let gap = option("--gap", args).flatMap(Double.init) ?? 5
-        let count = option("--count", args).flatMap(Int.init) ?? 6
-        let heartbeat = (option("--heartbeat", args).flatMap(Double.init) ?? 0) / 1000
-        let silence = [Float](repeating: 0, count: 16000)
-        _ = try transcriber.transcribe(audio: audio, request: request)
-        var start = DispatchTime.now().uptimeNanoseconds
-        _ = try transcriber.transcribe(audio: audio, request: request)
-        let warmMs = seconds(since: start) * 1000
-        let loadBefore = loadAverage()
-        var afterIdleMs: [Double] = []
-        for _ in 0 ..< count {
-            if heartbeat > 0 {
-                let until = Date().addingTimeInterval(gap)
-                while Date() < until {
-                    _ = try transcriber.transcribe(audio: silence, request: request)
-                    Thread.sleep(forTimeInterval: heartbeat)
-                }
-            } else {
-                Thread.sleep(forTimeInterval: gap)
-            }
-            start = DispatchTime.now().uptimeNanoseconds
-            _ = try transcriber.transcribe(audio: audio, request: request)
-            afterIdleMs.append(seconds(since: start) * 1000)
-        }
-        let result: [String: Any] = [
-            "model": modelPath, "audio": path, "gap_s": gap, "heartbeat_ms": heartbeat * 1000,
-            "warm_ms": warmMs, "after_idle_ms": afterIdleMs,
-            "loadavg_1m_start": loadBefore, "loadavg_1m_end": loadAverage(),
-        ]
-        try writeJSON(result, to: outPath)
-        print("warm \(String(format: "%.1f", warmMs)) ms; after \(gap) s idle: \(afterIdleMs.map { String(format: "%.1f", $0) })")
 
     default:
         fail("unknown command \(command)")

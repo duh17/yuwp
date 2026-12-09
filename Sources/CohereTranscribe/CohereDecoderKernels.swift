@@ -68,12 +68,25 @@ struct CohereDecoderKernels {
     /// 256 values a simdgroup reads at once, and a head size whose halves (the
     /// RoPE pairs) fall on separate lanes.
     /// The packed token holds a 16-bit id, and the LM head's threadgroups cover
-    /// whole blocks of rows.
+    /// whole blocks of rows. An attention threadgroup has a thread per output
+    /// dimension, at least the three simdgroups self-attention's setup uses, at
+    /// most one simdgroup per lane of the merge, and fits Metal's threadgroup memory.
     static func supports(_ config: CohereTranscribeConfig.Decoder, vocabulary: Int) -> Bool {
         config.hiddenSize % 256 == 0 && config.intermediateSize % 256 == 0 && config.headDim % 64 == 0
             && (config.heads * config.headDim) % 256 == 0 && config.heads % config.keyValueHeads == 0
             && vocabulary <= 65536 && vocabulary % (rowsPerSimdgroup * argmaxSimdgroups) == 0
+            && (3 ... 32).contains(attentionSimdgroups) && config.headDim <= attentionSimdgroups * 32
+            && attentionThreadgroupBytes(headDim: config.headDim) <= maxThreadgroupBytes
     }
+
+    /// Threadgroup memory of an attention kernel: the query (`D` floats) and the
+    /// simdgroups' partial outputs, maxima and sums (`NSG * (D + 2)`).
+    static func attentionThreadgroupBytes(headDim: Int) -> Int {
+        (headDim + attentionSimdgroups * (headDim + 2)) * MemoryLayout<Float>.size
+    }
+
+    /// Metal's threadgroup memory limit on Apple GPUs.
+    private static let maxThreadgroupBytes = 32 * 1024
 
     /// Quantized products read 32 columns per lane, 1,024 per simdgroup pass.
     static func supportsQuantized(_ config: CohereTranscribeConfig.Decoder) -> Bool {
@@ -629,15 +642,30 @@ struct CohereDecoderQuantization: Equatable {
     /// 8-bit by default: as accurate as bf16 on English and on Chinese and
     /// Japanese long-form, and a faster decoder. `YUWP_COHERE_DECODER_BITS=4`
     /// is faster still, but sent 2B into a repetition loop on one Japanese
-    /// recording; `16` keeps the checkpoint's bf16 weights.
+    /// recording; `16` keeps the checkpoint's bf16 weights. Any other value
+    /// warns and keeps the default.
     static func choice(environment: [String: String] = ProcessInfo.processInfo.environment)
         -> CohereDecoderQuantization?
     {
-        switch environment["YUWP_COHERE_DECODER_BITS"] {
+        let value = environment["YUWP_COHERE_DECODER_BITS"]
+        switch value {
         case "16": return nil
         case "4": return CohereDecoderQuantization(bits: 4, groupSize: 32)
-        default: return CohereDecoderQuantization(bits: 8, groupSize: 32)
+        case nil, "8": return CohereDecoderQuantization(bits: 8, groupSize: 32)
+        case let value?:
+            fputs("[Cohere] YUWP_COHERE_DECODER_BITS=\(value) is not 4, 8 or 16; using 8\n", stderr)
+            return CohereDecoderQuantization(bits: 8, groupSize: 32)
         }
+    }
+
+    /// `requested`, or dense weights when the quantized kernels cannot run
+    /// this decoder's shape (the dense ones can: `CohereDecoderKernels.supports`).
+    static func resolved(
+        _ requested: CohereDecoderQuantization?, for config: CohereTranscribeConfig.Decoder
+    ) -> CohereDecoderQuantization? {
+        guard let requested, !CohereDecoderKernels.supportsQuantized(config) else { return requested }
+        fputs("[Cohere] Decoder: no \(requested.bits)-bit kernels for this checkpoint's shape; using dense weights\n", stderr)
+        return nil
     }
 }
 

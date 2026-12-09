@@ -38,7 +38,7 @@
 
 import MLX
 
-public enum CohereEncoderKernels {
+enum CohereEncoderKernels {
     private static let kernel = MLXFast.metalKernel(
         name: "cohere_enc_gemm", inputNames: ["x", "w", "bias", "res"], outputNames: ["y"],
         source: """
@@ -134,20 +134,9 @@ public enum CohereEncoderKernels {
     static func product(
         _ x: MLXArray, _ weight: MLXArray, bias: MLXArray? = nil, residual: MLXArray? = nil
     ) -> MLXArray {
-        run(x, weight, bias: bias, residual: residual, tile: tile(rows: x.size / weight.dim(1)))
-    }
-
-    /// `x · weightᵀ` with a given tile, for tuning it (`cohere-bench chain`).
-    public static func product(_ x: MLXArray, _ weight: MLXArray, tile: (Int, Int, Int)) -> MLXArray {
-        run(x, weight, bias: nil, residual: nil, tile: tile)
-    }
-
-    private static func run(
-        _ x: MLXArray, _ weight: MLXArray, bias: MLXArray?, residual: MLXArray?, tile: (Int, Int, Int)
-    ) -> MLXArray {
         let (k, n) = (weight.dim(1), weight.dim(0))
         let rows = x.size / k
-        let (tm, tn, simdgroups) = tile
+        let (tm, tn, simdgroups) = tile(rows: rows)
         let output = kernel(
             [x.reshaped(rows, k), weight, bias ?? weight, residual ?? weight],
             template: [
@@ -163,8 +152,7 @@ public enum CohereEncoderKernels {
 
     /// Rows, columns and simdgroups of one threadgroup's output tile. The
     /// encoder's products are a dependent chain, so what counts is one product's
-    /// latency: on the M3 Ultra, in chains of both checkpoints' shapes
-    /// (`cohere-bench chain`), small tiles (more threadgroups, each with less
+    /// latency: on the M3 Ultra, in chains of both checkpoints' shapes, small tiles (more threadgroups, each with less
     /// work) matched or beat MLX's split-K products at every length, while
     /// wider tiles were up to 40% slower at 75 frames.
     private static func tile(rows: Int) -> (Int, Int, Int) {

@@ -94,7 +94,9 @@ private func normalizedPath(_ rawPath: String) -> String {
     rawPath.split(separator: "?").first.map(String.init) ?? rawPath
 }
 
-private func batchChunkingResolution(_ mode: BatchChunkingMode, hasVAD: Bool) -> String {
+private func batchChunkingResolution(_ mode: BatchChunkingMode, hasVAD: Bool, segmentsLongAudio: Bool) -> String {
+    // The batch model splits long audio itself (Cohere): no VAD at any length.
+    if segmentsLongAudio { return "model-segments" }
     switch mode {
     case .automatic:
         return hasVAD ? "duration-dependent" : "energy"
@@ -165,13 +167,15 @@ private func handleInfoRoute(_ req: HTTPRequest, context: ASRRouteContext) -> HT
     info["vad"] = context.vad != nil
     // Keep batch_chunking as the requested mode for compatibility. Report the
     // actual no-audio-specific resolution separately because automatic mode is
-    // duration-dependent and explicit VAD can fall back when unavailable.
+    // duration-dependent, explicit VAD can fall back when unavailable, and a
+    // model that segments long audio itself skips both.
     let batchVADAvailable = context.batchVAD != nil
     info["batch_chunking"] = context.batchChunking.rawValue
     info["batch_chunking_requested"] = context.batchChunking.rawValue
     info["batch_chunking_resolution"] = batchChunkingResolution(
         context.batchChunking,
-        hasVAD: batchVADAvailable
+        hasVAD: batchVADAvailable,
+        segmentsLongAudio: context.roles.batch.capabilities.segmentsLongAudio
     )
     info["batch_chunking_vad_available"] = batchVADAvailable
     info["batch_vad"] = batchVADAvailable

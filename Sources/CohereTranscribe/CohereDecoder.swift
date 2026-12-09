@@ -16,6 +16,7 @@
 // The matrices are quantized to 8 bits at load by default
 // (`CohereDecoderQuantization`): a step reads half the bytes.
 
+import Foundation
 import MLX
 
 struct CohereDecoder {
@@ -34,16 +35,19 @@ struct CohereDecoder {
 
     /// `quantization`: every decoder matrix quantized at load, for the prompt
     /// and the step alike; the cross-attention keys and values, computed once
-    /// per utterance, stay dense.
+    /// per utterance, stay dense. A shape the quantized kernels cannot run
+    /// loads dense instead.
     init(
         config: CohereTranscribeConfig.Decoder, weights: CohereWeights, quantization: CohereDecoderQuantization?
     ) throws {
         self.config = config
         let prefix = "transf_decoder._decoder"
         tokens = try weights(prefix + ".embedding.token_embedding.weight")
-        guard CohereDecoderKernels.supports(config, vocabulary: tokens.dim(0)),
-              quantization == nil || CohereDecoderKernels.supportsQuantized(config)
-        else { throw CohereTranscribeError.unsupportedDecoderShape }
+        guard CohereDecoderKernels.supports(config, vocabulary: tokens.dim(0)) else {
+            throw CohereTranscribeError.unsupportedDecoderShape
+        }
+        let quantization = CohereDecoderQuantization.resolved(quantization, for: config)
+        fputs("[Cohere] Decoder weights: \(quantization.map { "\($0.bits)-bit" } ?? "dense \(tokens.dtype)")\n", stderr)
         bridge = CohereLinear(weight: try weights(prefix + ".encoder_bridge.weight"), bias: nil)
         layers = try (0 ..< config.layers).map {
             try CohereDecoderLayer(
@@ -128,6 +132,9 @@ struct CohereDecoder {
     /// The greedy token after `token` (packed, on the device), whose position is
     /// `cache.offset`: the step's kernels, with no host round trip.
     func step(_ token: MLXArray, cache: inout CohereDecoderCache, cross: CrossState) -> MLXArray {
+        #if DEBUG
+        cache.verifyLayout()
+        #endif
         let positions = MLXArray([Int32(cache.offset), Int32(cross.frames)])
         var inputs = [token, positions]
         for layer in 0 ..< config.layers {
@@ -208,6 +215,26 @@ struct CohereDecoderCache {
     var layers: [Layer]
     /// Positions already written.
     var offset = 0
+
+    #if DEBUG
+    private var layoutVerified = false
+
+    /// The step's attention kernel writes each new key and value into these
+    /// arrays' buffers in place. That holds only while MLX neither copies nor
+    /// donates a row-contiguous custom-kernel input: an mlx-swift bump must
+    /// rerun the token-identity gate. Checked once, before the first step.
+    mutating func verifyLayout() {
+        guard !layoutVerified else { return }
+        layoutVerified = true
+        for layer in layers {
+            for array in [layer.keys, layer.values] {
+                let strides = array.asData(access: .noCopy).strides
+                let rowMajor = array.shape.indices.map { array.shape[($0 + 1)...].reduce(1, *) }
+                precondition(strides == rowMajor, "Cohere KV cache is not row-contiguous: strides \(strides)")
+            }
+        }
+    }
+    #endif
 
     struct Layer {
         var keys: MLXArray
