@@ -3,7 +3,9 @@
 // Runs the batch path of one chunk (at most 35 s) with an evaluation barrier
 // after every phase, so each phase's clock holds only its own work: graph
 // building on the CPU (`…BuildMs`) apart from the wait for the result
-// (`…EvalMs`, MLX's command encoding plus the GPU). The barriers stop phases
+// (`…EvalMs`, MLX's command encoding plus the GPU); the encoder submits its
+// first blocks while it builds the rest, so `encoderBuildMs` includes their
+// command encoding and `encoderEvalMs` only the remainder. The barriers stop phases
 // from overlapping, so the sum is a little above an unbarriered `transcribe`.
 // It then decodes the same chunk again the way the product does
 // (`greedyDecode`: the next token chosen on the GPU, steps queued ahead;

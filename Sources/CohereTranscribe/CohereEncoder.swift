@@ -43,6 +43,11 @@ struct CohereEncoder {
         subsampler.tensors + blocks.flatMap(\.tensors) + outNorm.tensors
     }
 
+    /// Blocks whose graph the host builds between two submissions to the GPU
+    /// (M3 Ultra: 2 and 4 cut a 6 s clip by 2.7 ms on Nano and 3.9 ms on 2B;
+    /// 4 was as fast as 2 and submits half as often).
+    static let blocksPerSubmission = 4
+
     /// Frames the subsampler yields for `frames` input log-mel frames.
     func subsampledLength(_ frames: Int) -> Int {
         var length = frames
@@ -68,6 +73,8 @@ struct CohereEncoder {
         var hidden = subsampler(features[..<validFrames])
         var captured: [Int: MLXArray] = [:]
         for (index, block) in blocks.enumerated() {
+            // Start the GPU on what is built so far while the host builds the rest.
+            if index % Self.blocksPerSubmission == 0 { asyncEval(hidden) }
             hidden = block(hidden)
             if capturing.contains(index) { captured[index] = hidden }
         }
