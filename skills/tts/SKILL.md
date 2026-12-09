@@ -1,6 +1,6 @@
 ---
 name: tts
-description: "Local speech with Yuwp TTS (Qwen3-TTS speak; AuK clone, instruct, edit) to WAV/PCM on Apple Silicon. Not Grok cloud TTS (grok-media) or transcription."
+description: "Local speech with yuwp-tts: Qwen3-TTS speak, AuK clone/instruct/edit, Drama 3 scenes. Not cloud TTS or transcription."
 container: false
 ---
 
@@ -16,7 +16,7 @@ Local speech from `yuwp-tts`. Qwen3-TTS is the ordinary low-latency lane. AuK is
 | Describe a voice, no clip | Qwen3-TTS VoiceDesign | HF snapshot of `Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign` |
 | Clone, emotion, or edit existing audio | AuK-Flash (faster) or AuK Base (quality) | `~/Library/Application Support/Yuwp/models/auk-flash-mlx` or `auk-base-mlx` |
 | Directed, expressive speech or multi-voice scenes (`[laughs]`, `<whisper>…</whisper>`, `<\|speaker:N\|>`) | Fish Audio Drama 3 | `~/Library/Application Support/Yuwp/models/drama3-mlx-8bit` (38 GB) |
-| Cloud Grok / xAI TTS | stop — use `grok-media` | |
+| Cloud Grok / xAI TTS | out of scope: say so | |
 
 ## Binary
 
@@ -109,9 +109,8 @@ Base can reuse Flash's thinker as `--thinker-src`. Runtime inference is Swift/ML
 
 ## Drama 3 (CLI)
 
-The CLI loads `drama3-mlx-8bit` in 2–8 s and renders about 1.6× realtime on mac-studio (14.5 s of audio in
-8.7 s, 95 s in 59.6 s); beside a running Drama 3 server it took 20 s to load and ran slower than realtime.
-Output is 44.1 kHz mono 32-bit float WAV.
+Output is 44.1 kHz mono 32-bit float WAV. The CLI renders faster than realtime on its own; beside a running
+Drama 3 server it loads and renders slower.
 
 ```bash
 D3="$HOME/Library/Application Support/Yuwp/models/drama3-mlx-8bit"
@@ -128,41 +127,28 @@ D3="$HOME/Library/Application Support/Yuwp/models/drama3-mlx-8bit"
 - `--language` is ignored; the text sets the language.
 - The summary line, including `[hit --max-tokens]`, goes to stderr. Run long renders as a background job
   with stderr in a log: a codec crash leaves no WAV and no message.
-- Reference loudness carries into the output. A narrator clip at 3.0% RMS gave a quiet, muddy 3.6-minute
-  piece that transcribed cleanly but a listener could not follow; the saved voices' previews measure 6–13% RMS.
-  Check a reference's RMS before casting it, and normalize the result to about -1 dBFS peak.
+- Reference loudness carries into the output: a quiet reference gives quiet, muddy speech. Check a
+  reference's RMS before casting it (the saved voices' previews measure 6–13%), and normalize the result to
+  about -1 dBFS peak.
 
 ### Check every take
 
-Sampling sometimes misses end-of-speech, and both failures exit 0 with no warning:
-
-| Failure | Seen | Shows as |
-| --- | --- | --- |
-| Rambles to the frame cap | 45 CJK characters → 55.7 s | duration far above what the text needs; `[hit --max-tokens]` |
-| Stops after the first speaker | two-speaker line → 3.4 s, second voice silent | duration far below; ASR misses the later lines |
-
-Temperatures 0.75, 0.9 and the default 1.0 each produced one failure or the other, so check every take:
+Sampling sometimes misses end-of-speech, and both failures exit 0 with no warning: a take that rambles to the
+frame cap (duration far above what the text needs, `[hit --max-tokens]`), or one that stops after the first
+speaker (duration far below; ASR misses the later lines). No temperature avoids both.
 
 - Cap the CLI. Without `--max-tokens` a missed end runs to 2048 frames (~95 s). `serve` caps each chunk by
   its text length; the CLI does not. Allow about 2.5× a relaxed reading at 21.5 frames per second of audio.
-- Render one speaker at a time for scenes. With a single reference pair there is no later speaker to drop;
-  check each line, then join.
+- Render one speaker at a time for scenes, check each line, then join.
 - Compare duration with the text and run `yuwp-asr transcribe` against the script. A match proves the words
-  are there, not that a listener can follow them.
-- ASR cannot judge lines under ~4 characters: 「呵呀！」 scored zero similarity at every length. With
-  `[gasps]` it came back as a 0.56 s blip, without the tag as a 1.72 s cry. Pick those by duration and
-  leave the verdict to a listener.
+  are there, not that a listener can follow them. ASR cannot judge lines under ~4 characters; pick those by
+  duration and leave the verdict to a listener.
 
 ### Long passages
 
-| Limit | Frames | Symptom |
-| --- | --- | --- |
-| `--max-tokens` default | 2048 ≈ 95 s | audio stops early, exit 0, `[hit --max-tokens]` |
-| Codec decoder positions | 4096 ≈ 190 s | precondition trap in `FishCodec.WindowTransformer`: `Trace/BPT trap: 5`, exit 133, no WAV |
-
-The CLI never splits a script. Render one paragraph per call with the same references and flags, check
-each, then join. Character count does not predict length: on one script 414 characters gave 83.6 s while
-465 rambled to 185.8 s, most of it without words. `serve` splits scripts over 900 characters by itself.
+The CLI never splits a script (`serve` splits scripts over 900 characters by itself). Past 4096 frames
+(~190 s) the codec decoder traps (`Trace/BPT trap: 5`, exit 133, no WAV). Render one paragraph per call with
+the same references and flags, check each, then join; character count does not predict length.
 
 Python's `wave` rejects the float WAVs (`unknown format: 3`). Convert each part with
 `afconvert in.wav out.wav -f WAVE -d LEI16` before joining.
@@ -198,7 +184,7 @@ Do not run ASR on the result unless the user asked to check the words.
 
 ```text
 Speak?
-├── Cloud Grok/xAI → grok-media
+├── Cloud Grok/xAI → out of scope
 ├── Ordinary read-aloud, named speaker → Qwen CustomVoice
 ├── Invented voice, no clip → Qwen VoiceDesign (or AuK instruct + --gen-seconds)
 └── Clone / emotion / edit existing audio → AuK

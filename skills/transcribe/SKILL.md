@@ -1,6 +1,6 @@
 ---
 name: transcribe
-description: Transcribe local audio, video files, or YouTube audio with Yuwp ASR. Use for plain text, JSON, SRT, VTT, or YouTube transcript fallback chains.
+description: Transcribe local audio/video or YouTube to text, JSON, SRT or VTT with yuwp-asr. Not speech output (tts).
 container: false
 ---
 
@@ -27,21 +27,7 @@ yuwp-asr transcribe recording.m4a
 
 Outputs plain text to stdout. Add `--format json`, `srt`, or `vtt` when structured output is needed.
 
-If the binary is not on `PATH`, use the full path.
-
-Fresh DMG install:
-
-```bash
-/Applications/Yuwp.app/Contents/MacOS/yuwp-asr transcribe recording.m4a
-```
-
-Repo checkout:
-
-```bash
-~/workspace/yuwp/.build/out/Products/Release/yuwp-asr transcribe recording.m4a
-```
-
-Build it first if the repo-local binary is missing:
+If the binary is not on `PATH`, use `/Applications/Yuwp.app/Contents/MacOS/yuwp-asr` or the repo's `.build/out/Products/Release/yuwp-asr`. Build the repo one if missing:
 
 ```bash
 cd ~/workspace/yuwp
@@ -97,26 +83,6 @@ Fallback order:
 3. Audio download with `yt-dlp`, then local `yuwp-asr` transcription.
 
 Set `YUWP_ASR_BIN` to override the ASR binary. Set `MLX_SERVER` only for the legacy SRT fallback endpoint.
-
-## Quick clip from a long downloaded file
-
-```bash
-ffmpeg -y -ss 00:05:00 -t 00:00:30 \
-  -i /tmp/yuwp-video-transcripts/<id>_audio.m4a \
-  -vn -c:a copy /tmp/<id>_clip.m4a
-
-yuwp-asr transcribe /tmp/<id>_clip.m4a --language en --format json
-```
-
-## Decision tree
-
-```text
-Audio source?
-├── Local file (.m4a, .wav, .mp3, video with audio)
-│   └── yuwp-asr transcribe <file> [--format json|srt|vtt]
-└── YouTube URL
-    └── scripts/youtube/transcript.sh <url> [--hq|--srt]
-```
 
 ## Notes
 

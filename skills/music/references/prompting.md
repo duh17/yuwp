@@ -1,6 +1,6 @@
 # Prompting YuE2
 
-Distilled from the 2026-10-15 research run (English + Chinese community, Reddit, the YuE2 paper, official examples) plus local takes on mac-studio. Full evidence: `~/workspace/deep-research/reports/2026-10-15-yue-community/report.md`.
+Distilled from the 2026-10-15 research run (English + Chinese community, Reddit, the YuE2 paper, official examples) plus local takes on an M3 Ultra Mac.
 
 ## YuE v1 advice is a trap
 
@@ -43,7 +43,7 @@ Instrumental, epic orchestral hybrid, video game battle theme, heroic brass fanf
 ## Chinese songs
 
 - Mandarin is the only Chinese variety the YuE2 authors evaluated (94 of 192 benchmark prompts). Local take: 8 Mandarin lines with a TVB-wuxia style came back from ASR with most lines exact and a few characters substituted (`灯影斜` → `灯影前`).
-- Cantonese is untested upstream, and our two local takes point to Mandarin pronunciation: with either `Cantonese, …` or `粤语, …` in the style, Yuwp ASR (which reports Cantonese as `yue`) detected both as `zh`. ASR language ID on singing is a weak signal, so have Chen listen, but do not promise Cantonese diction. YuE v1's `Cantonese` tag and checkpoints do not carry over.
+- Cantonese is untested upstream, and our two local takes point to Mandarin pronunciation: with either `Cantonese, …` or `粤语, …` in the style, Yuwp ASR (which reports Cantonese as `yue`) detected both as `zh`. ASR language ID on singing is a weak signal, so have the user listen, but do not promise Cantonese diction. YuE v1's `Cantonese` tag and checkpoints do not carry over.
 - 古风, 戏腔, 武侠, 粤语流行: no YuE2 practitioner reports. Describe audible traits (era, ensemble, vocal) rather than relying on genre labels, and say the recipe is untested.
 - No Chinese user reported a cfg or sampler fix for 吐字不清, 漏词, or 重复. Shorter lines, naming the language, and rerolling the seed are the documented moves.
 
@@ -81,7 +81,7 @@ Do not raise CFG, steps, or (in other runtimes) temperature/repetition penalty a
 
 ## Local findings
 
-Takes on mac-studio with `yuwp-music` (8-bit tokens, 32 steps, seed 7 unless noted):
+Takes on an M3 Ultra Mac with `yuwp-music` (8-bit tokens, 32 steps, seed 7 unless noted):
 
 | Take | Result |
 |---|---|

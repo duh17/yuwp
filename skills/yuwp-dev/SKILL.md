@@ -1,200 +1,50 @@
 ---
 name: yuwp-dev
-description: Triage Yuwp.app and its bundled ASR server on Chen's Macs. This skill should be used when checking app or server state, localhost health, crash reports, TCC/signing problems, packaging, or bundle contents.
+description: "Triage Yuwp.app and its bundled ASR server: app and server state, health, logs, crashes, TCC and signing, packaging."
 ---
 
 # Yuwp Dev
 
-Operate from `~/workspace/yuwp`.
-
-## Default workflow
-
-Run the command hub first:
+Operate from `~/workspace/yuwp`. Start with the command hub; a bare run prints a catch-up overview:
 
 ```bash
-{baseDir}/scripts/yuwp-workflow.py
-# structured
+{baseDir}/scripts/yuwp-workflow.py            # overview
 {baseDir}/scripts/yuwp-workflow.py --json status
-# CLI help
 {baseDir}/scripts/yuwp-workflow.py --help
 ```
 
-Command hub behavior:
-- bare command prints a catch-up overview
-- human-readable output is the default
-- `--json` and `--compact` provide structured output
-- stdout is data; actionable failures go to stderr
+`--json` and `--compact` give structured output; stdout is data, actionable failures go to stderr.
 
-Subcommands:
-- `status` — app, server, signing, health, TCC, latest crash
-- `paths` — important paths with existence checks
-- `logs` — `/tmp/yuwp.log`
-- `unified` — recent macOS unified log lines for `Yuwp` and `asr-server`
-- `crash` — latest crash report path(s)
-- `tcc` — Accessibility and Microphone permission rows
-- `defaults` — persisted `UserDefaults` for `com.yuwp.app`
-- `health` — `GET /v1/info`
+| Subcommand | Shows | Use for |
+|---|---|---|
+| `status` | app, server, signing, health, TCC, latest crash | "what's running?", a baseline |
+| `paths` | important paths with existence checks | |
+| `logs [N]` | `/tmp/yuwp.log` (app stdout/stderr from `scripts/run.sh`) | explicit `yuwpLog(...)` lines |
+| `unified [30m] [N]` | macOS unified log for `Yuwp` and `asr-server` | AVFAudio, AppKit, dyld, CoreAudio, CFNetwork failures |
+| `crash` | latest crash report path(s) | read that exact `.ips`; avoid broad searches under `~/Library` |
+| `tcc` | Accessibility and Microphone rows | prompt loops, "I already granted this" |
+| `defaults` | persisted `UserDefaults` for `com.yuwp.app` | |
+| `health` | `GET /v1/info` | model missing or wrong, server not listening, crash recovery |
 
-## Validation loop
-
-Copy and track progress:
-- [ ] Run `status` or `health` for a baseline
-- [ ] Pick the narrowest lane below
-- [ ] Validate with logs, crash data, or `/v1/info`
-- [ ] Return the collaboration output contract
-
-## Workflow lanes
-
-### Lane 1 — Launch the signed app bundle
-
-Run:
+Other commands:
 
 ```bash
-cd ~/workspace/yuwp
-bash scripts/run.sh
+bash scripts/run.sh                    # signed .app bundle: permissions, Sparkle, bundle layout
+scripts/release.sh <version>           # release DMG, notarization prep
+codesign -dv --verbose=4 /Applications/Yuwp.app 2>&1 | sed -n '1,40p'   # ad-hoc vs Developer ID
 ```
-
-Use for:
-- Accessibility or Microphone behavior
-- Sparkle embedding or bundle layout
-- any issue that depends on a real `.app` bundle
-
-### Lane 2 — Catch up on current state
-
-Run:
-
-```bash
-{baseDir}/scripts/yuwp-workflow.py
-{baseDir}/scripts/yuwp-workflow.py --json status
-```
-
-Use first for questions like:
-- “what’s running?”
-- “is the server healthy?”
-- “why is Yuwp being weird?”
-
-### Lane 3 — Check logs
-
-Run:
-
-```bash
-# app stdout/stderr captured by scripts/run.sh
-{baseDir}/scripts/yuwp-workflow.py logs
-{baseDir}/scripts/yuwp-workflow.py logs 200
-
-# system-side failures
-{baseDir}/scripts/yuwp-workflow.py unified
-{baseDir}/scripts/yuwp-workflow.py unified 30m 200
-```
-
-Interpretation:
-- use `logs` for explicit `yuwpLog(...)` lines
-- use `unified` for AVFAudio, AppKit, dyld, CoreAudio, and CFNetwork failures
-
-### Lane 4 — Triage crashes
-
-Run:
-
-```bash
-{baseDir}/scripts/yuwp-workflow.py crash
-{baseDir}/scripts/yuwp-workflow.py --json crash
-```
-
-After locating the newest `.ips`, read that exact file path. Avoid broad searches under `~/Library`.
-
-### Lane 5 — Debug permissions and signing
-
-Run:
-
-```bash
-{baseDir}/scripts/yuwp-workflow.py tcc
-{baseDir}/scripts/yuwp-workflow.py defaults
-{baseDir}/scripts/yuwp-workflow.py status
-codesign -dv --verbose=4 /Applications/Yuwp.app 2>&1 | sed -n '1,40p'
-```
-
-Use for:
-- Accessibility prompt loops
-- Microphone permission confusion
-- “I already granted this” reports
-- ad-hoc vs Developer ID signing issues
-
-Critical rule: Accessibility grants are tied to code identity, not just bundle ID. Prefer `scripts/run.sh` over raw `swift run Yuwp` when testing permissions.
-
-### Lane 6 — Debug server and models
-
-Run:
-
-```bash
-{baseDir}/scripts/yuwp-workflow.py health
-curl -sf http://127.0.0.1:9748/v1/info
-```
-
-Use for:
-- model missing or wrong model loaded
-- server not listening on `127.0.0.1:9748`
-- subprocess adoption or crash recovery questions
-- batch retranscribe state
-
-Read for deeper context:
-- `references/debug-paths.md`
-- `references/crash-signatures.md`
-
-### Lane 7 — Check packaging and release artifacts
-
-Run:
-
-```bash
-cd ~/workspace/yuwp
-bash scripts/run.sh
-scripts/release.sh <version>
-```
-
-Use for:
-- verifying `Yuwp`, `asr-server`, `mlx.metallib`, and `Sparkle.framework`
-- checking signing identities and runtime paths
-- release DMG assembly and notarization prep
 
 `scripts/run.sh` exits 3 when a loaded `com.yuwp.tts` LaunchAgent does not answer on
 `:7937` as its own process. Repair it with `bash scripts/install_launch_agent.sh --force`;
 for packaging-only runs where TTS does not matter, set `YUWP_SKIP_TTS_CHECK=1`.
 
-## Fast ops checks
-
-```bash
-# App + server processes
-pgrep -fl '/Applications/Yuwp.app/Contents/MacOS/Yuwp|/Applications/Yuwp.app/Contents/MacOS/asr-server'
-
-# Port listener
-lsof -iTCP:9748 -sTCP:LISTEN
-
-# Health
-curl -sf http://127.0.0.1:9748/v1/info
-
-# App log
-tail -n 120 /tmp/yuwp.log
-```
+Deeper context: `references/debug-paths.md`, `references/crash-signatures.md`.
 
 ## Key gotchas
 
-- `scripts/run.sh` is the real dev launch path. Raw `swift run Yuwp` is fine for quick local hacking but bad for TCC stability.
+- Accessibility grants are tied to code identity, not just bundle ID. `scripts/run.sh` is the real dev launch path; raw `swift run Yuwp` is fine for quick hacking but re-prompts for permissions.
 - `scripts/run.sh` auto-detects a local `Developer ID Application` identity. If none is found, it falls back to ad-hoc signing and permissions may re-prompt.
-- Yuwp does not auto-download models. Missing-model state on a fresh Mac is expected until the user explicitly downloads one from the menu.
+- Yuwp does not auto-download models. Missing-model state on a fresh Mac is expected until the user downloads one from the menu.
 - `log show` can reveal failures that never hit `/tmp/yuwp.log`, especially AVFAudio exceptions and dyld loader errors.
-- `asr-server` is a child subprocess of `Yuwp.app`. If the app is gone but the server remains, inspect PPID and orphaning before assuming the server is healthy.
+- The ASR server is a child subprocess of `Yuwp.app`. If the app is gone but the server remains, inspect PPID and orphaning before assuming the server is healthy.
 - Avoid `find ~/...` under TCC-protected folders. Use targeted `ls` or the workflow script.
-
-## Collaboration output contract
-
-After each lane run, return:
-
-1. Lane used
-2. Commands run exactly
-3. Artifacts inspected or created with absolute paths
-4. Result: `PASS` or `FAIL` with reason
-5. Next action: one concrete step
-
-## References
-
-- `references/debug-paths.md`
-- `references/crash-signatures.md`

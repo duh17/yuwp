@@ -1,6 +1,6 @@
 ---
 name: music
-description: "Generate songs or instrumentals locally with YuE2 (yuwp-music, Swift/MLX): style + lyrics to 48 kHz stereo, ABC score edits, covers. Not speech (tts) or transcription."
+description: "Generate songs or instrumentals locally with YuE2 (yuwp-music): lyrics to audio, score edits, covers. Not speech (tts)."
 container: false
 ---
 
@@ -81,13 +81,13 @@ After every take:
 
    Plain text goes to stdout; an empty result means nothing lexical was sung. For instrumentals, also check the score has zero Vocal notes (below); hums can still slip through ASR.
 
-You cannot hear the result. Report what was checked (flags, duration, ASR) and leave the listening verdict to Chen. Embed the audio:
+You cannot hear the result. Report what was checked (flags, duration, ASR) and leave the listening verdict to the user. Embed the audio:
 
 ```text
 ![[.pi/music/<slug>/take1/audio.wav]]
 ```
 
-Do not play audio locally unless Chen is at the desk and asked.
+Do not play audio locally unless the user is at the desk and asked.
 
 ## Instrumentals
 
@@ -98,26 +98,22 @@ printf '[Intro]\n\n[Verse]\n\n[Chorus]\n\n[Outro]\n' > "$OUT/sections.txt"
 STYLE="Instrumental, warm solo piano, lyrical and gentle, soft strings, no vocals, 80 BPM"
 "$YUWP_MUSIC" generate --model "$YUE2" --style "$STYLE" --lyrics-file "$OUT/sections.txt" \
   --seed 3 --plan-only --out "$OUT/plan"
-bun ~/.pi/agent/skills/music/scripts/instrumentalize.ts "$OUT/plan/score.abc" "$OUT/inst.abc"
+bun <skill-dir>/scripts/instrumentalize.ts "$OUT/plan/score.abc" "$OUT/inst.abc"
 "$YUWP_MUSIC" generate --model "$YUE2" --style "$STYLE" --lyrics-file "$OUT/sections.txt" \
   --abc-file "$OUT/inst.abc" --seed 3 --out "$OUT/take1"
 ```
 
-Keep the section list to about four. With sections-only lyrics there are no words to plan
-around. Six empty sections made the planner loop one 4-bar cell 23 times (69 music lines, 12
-distinct) until it hit the 4096-token ABC cap (`abc_truncated: true`, no bridge or outro). Four
-sections at seeds 7, 12 and 99 stayed under the cap, but only seed 99 had a usable form: seed 7
-was 39 s with no verse, seed 12 one 115 s section. Read the plan before rendering it.
-
-A plan that repeats one cell renders as one riff on repeat. Sweep seeds with plan-only runs and
-score each before rendering:
+Keep the section list to about four: with no words to plan around, more empty sections make the
+planner loop one cell until it hits the ABC cap (`abc_truncated: true`). A plan that repeats one
+cell renders as one riff on repeat, so sweep seeds with plan-only runs and score each before
+rendering (`<skill-dir>` is this skill's directory):
 
 ```bash
 for S in 7 12 99; do
   "$YUWP_MUSIC" generate --model "$YUE2" --style "$STYLE" --lyrics-file "$OUT/sections.txt" \
     --seed "$S" --plan-only --out "$OUT/plan-s$S"
 done
-bun ~/.pi/agent/skills/music/scripts/planstats.ts "$OUT"/plan-s*/score.abc
+bun <skill-dir>/scripts/planstats.ts "$OUT"/plan-s*/score.abc
 ```
 
 It prints one JSON object per score with `nominal_seconds`, `repetition_ratio`, and `sections`.
@@ -131,7 +127,7 @@ two counts.
 After instrumentalizing, check the score before rendering:
 
 ```bash
-bun ~/.pi/agent/skills/music/scripts/planstats.ts "$OUT/inst.abc" | jq '.vocal_notes'   # 0
+bun <skill-dir>/scripts/planstats.ts "$OUT/inst.abc" | jq '.vocal_notes'   # 0
 ```
 
 The take must also come back empty from `"$YUWP_ASR" transcribe "$OUT/take1/audio.wav"`. If
@@ -157,12 +153,8 @@ YuE2 has no reference-audio input. A cover is a transcribed score sung by a new 
   --style "<target style>" --lyrics-file "$OUT/lyrics.txt" --out "$OUT/cover"
 ```
 
-The first `transcribe` downloads SheetSage2 and MERT2 weights (not cached on mac-studio yet). Keep chords and use `--mode full` to preserve the original harmony. Supply the real lyrics; transcription does not recover words.
+The first `transcribe` downloads SheetSage2 and MERT2 weights. Keep chords and use `--mode full` to preserve the original harmony. Supply the real lyrics; transcription does not recover words.
 
 ## License
 
-YuE2 weights are CC BY-NC 4.0 with an added permission for individual creators to monetize generated songs. Companies need a separate weight license. Do not tell Chen outputs are unusable, and do not call them cleared for business use.
-
-## Background
-
-Research behind this skill (English and Chinese community, Reddit, papers, local takes): `~/workspace/deep-research/reports/2026-10-15-yue-community/report.md`.
+YuE2 weights are CC BY-NC 4.0 with an added permission for individual creators to monetize generated songs. Companies need a separate weight license. Do not tell the user outputs are unusable, and do not call them cleared for business use.
