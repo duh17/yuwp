@@ -469,29 +469,29 @@ Batch mode, listed apart because it is not the per-process method above: all 2,6
 
 ### Word timing accuracy
 
-Word starts and ends against the reference sets in [`benchmarks/fixtures/word-timing`](benchmarks/fixtures/word-timing/README.md), which has the method, coverage and limits: LibriSpeech test-clean (200 clips, English) and FM44 (100 clips, Japanese), both CC BY 4.0. A reference boundary exists only where an HMM aligner (MFA) and a wav2vec2 CTC aligner agree within 20 ms, so an error here is the distance from two agreeing aligners, not from human labels, and the kept boundaries are the easier ones. *Reference text*: the system aligns the set's transcript (`timing qwen3`, and `timing native --mode reference`, which sends it as `text`). *Own transcript*: Cohere transcribes and times in one pass, and only correctly recognised words are scored (`--mode transcribe`). Coverage is the share of reference boundaries scored. Pause-adjacent boundaries (a pause of 100 ms or more, punctuation or a clip edge) are also shown alone.
+Word starts and ends against the reference sets in [`benchmarks/fixtures/word-timing`](benchmarks/fixtures/word-timing/README.md), which has the method, coverage and limits: LibriSpeech test-clean (200 clips, English) and FM44 (100 clips, Japanese), both CC BY 4.0. A reference boundary exists only where an HMM aligner (MFA) and a wav2vec2 CTC aligner agree within 20 ms, so an error here is the distance from two agreeing aligners, not from human labels, and the kept boundaries are the easier ones. *Reference text*: the system aligns the set's transcript (`timing qwen3`, and `timing native --mode reference`, which sends it as `text`). *Own transcript*: Cohere transcribes and times in one pass, and only correctly recognised words are scored (`--mode transcribe`). Coverage is the share of reference boundaries scored. Pause-adjacent boundaries (a pause of 100 ms or more, punctuation or a clip edge) are also shown alone. The Cohere rows are this build's; the Qwen3 aligner rows come from an earlier build, and this build leaves the aligner unchanged.
 
 English, LibriSpeech, 3,780 word boundaries (281 pause-adjacent):
 
 | System | Text | Median | Mean | ≤ 20 ms | ≤ 50 ms | Coverage | Pause-adjacent: median / ≤ 20 ms |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Qwen3 forced aligner 0.6B 8-bit | reference | 20 ms | 24 ms | 45% | 93% | 100% | 20 ms / 43% |
-| Cohere 2B native | reference | 10 ms | 16 ms | 89% | 98% | 100% | 10 ms / 91% |
-| Nano native | reference | 10 ms | 16 ms | 90% | 98% | 100% | 10 ms / 91% |
-| Cohere 2B native | own | 10 ms | 8 ms | 90% | 99% | 98% | 10 ms / 96% |
-| Nano native | own | 8 ms | 7 ms | 91% | 99% | 98% | 10 ms / 95% |
+| Cohere 2B native | reference | 10 ms | 8 ms | 90% | 99% | 100% | 10 ms / 95% |
+| Nano native | reference | 10 ms | 7 ms | 91% | 99% | 100% | 10 ms / 96% |
+| Cohere 2B native | own | 10 ms | 8 ms | 91% | 99% | 98% | 10 ms / 96% |
+| Nano native | own | 10 ms | 7 ms | 92% | 99% | 98% | 10 ms / 96% |
 
 Japanese, FM44, per UniDic token (804 boundaries, 78 pause-adjacent) and per character (1,130):
 
 | System | Text | Token median / mean | Token ≤ 20 / ≤ 50 ms | Character median / mean | Character ≤ 20 / ≤ 50 ms | Coverage token / character | Pause-adjacent token: median / ≤ 20 ms |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Qwen3 forced aligner 0.6B 8-bit | reference | 20 / 22 ms | 40% / 97% | 20 / 25 ms | 39% / 95% | 100% / 100% | 25 ms / 33% |
-| Cohere 2B native | reference | 30 / 54 ms | 25% / 71% | 40 / 68 ms | 21% / 61% | 95% / 95% | 30 ms / 31% |
-| Nano native | reference | 34 / 60 ms | 24% / 67% | 40 / 77 ms | 19% / 55% | 95% / 95% | 30 ms / 27% |
-| Cohere 2B native | own | 30 / 41 ms | 26% / 73% | 40 / 52 ms | 22% / 63% | 92% / 91% | 30 ms / 33% |
-| Nano native | own | 30 / 47 ms | 25% / 69% | 40 / 63 ms | 20% / 57% | 91% / 90% | 30 ms / 31% |
+| Cohere 2B native | reference | 30 / 40 ms | 27% / 73% | 40 / 52 ms | 22% / 62% | 95% / 95% | 30 ms / 31% |
+| Nano native | reference | 30 / 51 ms | 25% / 68% | 40 / 63 ms | 21% / 57% | 95% / 95% | 30 ms / 27% |
+| Cohere 2B native | own | 30 / 39 ms | 28% / 74% | 40 / 52 ms | 23% / 63% | 92% / 91% | 30 ms / 31% |
+| Nano native | own | 30 / 50 ms | 25% / 68% | 40 / 63 ms | 21% / 57% | 91% / 90% | 30 ms / 27% |
 
-In English, Cohere's heads put about 90% of boundaries within 20 ms of the reference against 45% for the Qwen3 aligner, whose errors fall on whole tens of milliseconds. Japanese is the other way round: the aligner is closer (97% of token edges within 50 ms against 71%). Cohere times Japanese per decoder token, so a character edge inside a multi-character token has no time of its own and is not scored, which is why its coverage stays at 95% even with the reference text. On English, the corpus's lowercase, unpunctuated transcript misleads the 2B in a few clips ("added it is what" squeezed into 0.4 s, about a second early) that its own punctuated transcript times correctly, which is why the reference-text mean is twice the own-transcript mean.
+In English, Cohere's heads put about 90% of boundaries within 20 ms of the reference against 45% for the Qwen3 aligner, whose errors fall on whole tens of milliseconds. Japanese is the other way round: the aligner is closer (97% of token edges within 50 ms against 73%). Cohere times Japanese per decoder token, so a character edge inside a multi-character token has no time of its own and is not scored, which is why its coverage stays at 95% even with the reference text. A supplied transcript now times as well as Cohere's own: the reference-text and own-transcript rows are within a point of each other in both languages.
 
 Against Cohere's own `align_word_timestamps` (the parity gate in `Tests/CohereTranscribeTests.swift`, the 28 snapshot clips with the published transcripts), Yuwp's native word times land within 10 ms on 1,871 of 1,884 boundaries for the 2B and 1,905 of 1,906 for Nano; Japanese is the 2B's weakest language (94.7%), and Nano's one miss is Vietnamese.
 
