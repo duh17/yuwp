@@ -38,8 +38,7 @@ struct CohereCheckpoint: Sendable, CustomTestStringConvertible {
     static let twoB = CohereCheckpoint(
         name: "2B", cacheName: "models--CohereLabs--cohere-transcribe-2.0", modelVariable: "COHERE_MODEL",
         parityVariable: "COHERE_PARITY", wordTimestampFixture: "word_timestamps.json",
-        // Torch bf16 has "ロスビー数".
-        textDivergences: ["ja_jp-1744__row_000641": "ロスB数"],
+        textDivergences: [:],
         fp32TokenClips: [
             "en_us-1671__row_000110.wav", "cmn_hans_cn-1759__row_000709.wav", "en_us-1852__row_000300.wav",
         ],
@@ -59,8 +58,11 @@ struct CohereCheckpoint: Sendable, CustomTestStringConvertible {
         name: "Nano", cacheName: "models--CohereLabs--cohere-transcribe-2.0-nano",
         modelVariable: "COHERE_NANO_MODEL", parityVariable: "COHERE_NANO_PARITY",
         wordTimestampFixture: "word_timestamps_nano.json",
-        // Published and torch bf16 have "avec conique".
-        textDivergences: ["fr_fr-1735__row_000425": "à bec conique"],
+        // Published and torch bf16 have "avec conique"; the name in the zh clip
+        // has a different spelling in each of the three decodes.
+        textDivergences: [
+            "fr_fr-1735__row_000425": "à bec conique", "cmn_hans_cn-1759__row_000709": "Ballasbahlanan",
+        ],
         // zh: "被发现,他" for "被发现。他"; en_us-1852 ends "2002.", not "2002".
         fp32TokenClips: ["en_us-1671__row_000110.wav"],
         // Measured as for the 2B: max-abs 0.39 / 0.032 / 0.53, relative rms

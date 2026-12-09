@@ -11,9 +11,10 @@
 // frames after every convolution and masks them out of the attention, so to the
 // real frames they are the same zeros a convolution pads with and keys with no
 // weight: dropping them gives the same outputs without a mask anywhere. The
-// biases, activations and residual sums after each matrix product are compiled
-// into one kernel each, with every intermediate rounded as the reference's
-// separate operations round it, so the encoder's numbers do not move.
+// linear layers run on Metal tensor-op kernels (`CohereEncoderKernels`) with
+// their bias and residual sums applied to the output tile; the activations and
+// the convolutions' epilogues are compiled into one kernel each. Every
+// intermediate is rounded as the reference's separate operations round it.
 
 import MLX
 
@@ -125,7 +126,7 @@ struct CohereSubsampler {
         // (1, frames, mel bins, channels) -> (1, frames, channels * mel bins),
         // the flattening order the reference's reshape produces.
         hidden = hidden.transposed(0, 1, 3, 2).reshaped(1, hidden.dim(1), -1)
-        return out(hidden)
+        return CohereEncoderKernels.product(hidden, out.weight, bias: out.bias)
     }
 
     var tensors: [MLXArray] {
@@ -183,8 +184,9 @@ struct CohereEncoderBlock {
 /// SwiGLU feed-forward: `outputScale * down(silu(gate(x)) * up(x))`, all three
 /// with a bias in the encoder. The gate and up projections are stacked at load
 /// into one matrix, so one product serves both, their biases and the activation
-/// are one kernel, and the encoder's residual scale (0.5, a power of two: exact)
-/// is folded into the down projection.
+/// are one kernel, the encoder's residual scale (0.5, a power of two: exact)
+/// is folded into the down projection, and its bias and the residual sum ride
+/// in the down product.
 struct CohereFeedForward {
     private let gateUp: MLXArray
     /// The gate and up biases, when the module has them.
@@ -204,17 +206,13 @@ struct CohereFeedForward {
         )
     }
 
-    func callAsFunction(_ x: MLXArray) -> MLXArray {
-        down(activated(x))
-    }
-
     /// `residual + self(x)`.
     func callAsFunction(_ x: MLXArray, residual: MLXArray) -> MLXArray {
-        down(activated(x), residual: residual)
+        CohereEncoderKernels.product(activated(x), down.weight, bias: down.bias, residual: residual)
     }
 
     private func activated(_ x: MLXArray) -> MLXArray {
-        let projected = matmul(x, gateUp.T)
+        let projected = CohereEncoderKernels.product(x, gateUp)
         let width = projected.dim(-1) / 2
         let gate = projected[.ellipsis, ..<width]
         let up = projected[.ellipsis, width...]
@@ -242,9 +240,8 @@ private let cohereBiasSwiGLU = compile(shapeless: true) { (arrays: [MLXArray]) -
 struct CohereEncoderAttention {
     private let heads: Int
     private let headDim: Int
-    private let qProj: CohereLinear
-    private let kProj: CohereLinear
-    private let vProj: CohereLinear
+    /// The query, key and value projections stacked at load: one product.
+    private let qkv: MLXArray
     private let oProj: CohereLinear
     private let qNorm: CohereRMSNorm
     private let kNorm: CohereRMSNorm
@@ -254,9 +251,8 @@ struct CohereEncoderAttention {
         heads = config.heads
         headDim = config.headDim
         let bias: CohereWeights.Bias = config.attentionOutputBias ? .required : .absent
-        qProj = try weights.linear(prefix + ".linear_q", bias: .absent)
-        kProj = try weights.linear(prefix + ".linear_k", bias: .absent)
-        vProj = try weights.linear(prefix + ".linear_v", bias: .absent)
+        qkv = concatenated(
+            try ["q", "k", "v"].map { try weights.linear(prefix + ".linear_\($0)", bias: .absent).weight }, axis: 0)
         oProj = try weights.linear(prefix + ".linear_out", bias: bias)
         qNorm = try weights.rmsNorm(prefix + ".q_norm", eps: config.rmsNormEps)
         kNorm = try weights.rmsNorm(prefix + ".k_norm", eps: config.rmsNormEps)
@@ -267,9 +263,11 @@ struct CohereEncoderAttention {
     func callAsFunction(_ x: MLXArray, residual: MLXArray) -> MLXArray {
         let (batch, length) = (x.dim(0), x.dim(1))
         let shape = [batch, length, heads, headDim]
-        var query = qNorm(qProj(x).reshaped(shape)).transposed(0, 2, 1, 3)
-        var key = kNorm(kProj(x).reshaped(shape)).transposed(0, 2, 1, 3)
-        let value = vProj(x).reshaped(shape).transposed(0, 2, 1, 3)
+        let projected = CohereEncoderKernels.product(x, qkv)
+        let width = heads * headDim
+        var query = qNorm(projected[.ellipsis, ..<width].reshaped(shape)).transposed(0, 2, 1, 3)
+        var key = kNorm(projected[.ellipsis, width ..< 2 * width].reshaped(shape)).transposed(0, 2, 1, 3)
+        let value = projected[.ellipsis, (2 * width)...].reshaped(shape).transposed(0, 2, 1, 3)
         query = MLX.RoPE(query, dimensions: headDim, traditional: false, base: ropeBase, scale: 1, offset: 0)
         key = MLX.RoPE(key, dimensions: headDim, traditional: false, base: ropeBase, scale: 1, offset: 0)
 
@@ -279,11 +277,13 @@ struct CohereEncoderAttention {
         let scores = cohereScaledFloat32([query, MLXArray(1 / Float(headDim).squareRoot())])[0]
             .matmul(key.asType(.float32).transposed(0, 1, 3, 2))
         let attended = softmax(scores, axis: -1).asType(query.dtype).matmul(value)
-        return oProj(attended.transposed(0, 2, 1, 3).reshaped(batch, length, heads * headDim), residual: residual)
+        return CohereEncoderKernels.product(
+            attended.transposed(0, 2, 1, 3).reshaped(batch, length, heads * headDim), oProj.weight, bias: oProj.bias,
+            residual: residual)
     }
 
     var tensors: [MLXArray] {
-        qProj.tensors + kProj.tensors + vProj.tensors + oProj.tensors + qNorm.tensors + kNorm.tensors
+        [qkv] + oProj.tensors + qNorm.tensors + kNorm.tensors
     }
 }
 

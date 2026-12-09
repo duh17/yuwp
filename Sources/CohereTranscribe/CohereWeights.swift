@@ -124,15 +124,6 @@ struct CohereLinear {
         if let bias { return y + bias }
         return y
     }
-
-    /// `residual + self(x)`. Without a bias (the decoder) the residual sum rides in
-    /// the product (addmm: one rounding instead of two). With one (the encoder),
-    /// the bias and residual sums are one kernel that rounds after each sum, as
-    /// the reference's two additions do.
-    func callAsFunction(_ x: MLXArray, residual: MLXArray) -> MLXArray {
-        guard let bias else { return addMM(residual, x, weight.T) }
-        return cohereBiasResidual([matmul(x, weight.T), bias, residual])[0]
-    }
 }
 
 /// `(y + bias) + residual` in one kernel, each sum rounded to the inputs' dtype.
