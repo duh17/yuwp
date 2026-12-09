@@ -256,6 +256,38 @@ struct StablePrefixCommitterTests {
         )
     }
 
+    /// A separate final model never runs on a silent or too-short take, and does run
+    /// on a take whose speech came before a silent tail. Qwen3 says so through its
+    /// committed segments; R2T2 never commits one, so its evidence spans the take.
+    @Test func aSeparateFinalModelSkipsSilentAndTooShortTakes() {
+        let speech = SpeechEvidence(vadSpeechDurationSec: SpeechEvidence.minimumVADSpeechDurationSec)
+        let silentTail = SpeechEvidence(hasSpeechActivityHints: true)
+        let underOneSecond = ASRAudio.sampleRate - 1
+        let long = ASRAudio.sampleRate * 20
+        func rollback(_ session: Int, _ evidence: SpeechEvidence, committedText: Bool) -> StopBatchStrategy {
+            StreamingSession.stopBatchStrategy(
+                config: StreamConfig(batchRetranscribe: true),
+                sessionAudioSampleCount: session,
+                activeAudioSampleCount: min(session, ASRAudio.sampleRate * 2),
+                activeSpeechEvidence: evidence,
+                separateStopModel: true,
+                hasCommittedText: committedText
+            )
+        }
+        func stablePrefix(_ session: Int, _ evidence: SpeechEvidence) -> StopBatchStrategy {
+            StreamingSession.stablePrefixStopBatchStrategy(
+                sessionAudioSampleCount: session, activeSpeechEvidence: evidence, separateStopModel: true
+            )
+        }
+
+        #expect(rollback(long, SpeechEvidence(), committedText: false) == .none)
+        #expect(stablePrefix(long, SpeechEvidence()) == .none)
+        #expect(rollback(underOneSecond, speech, committedText: true) == .none)
+        #expect(stablePrefix(underOneSecond, speech) == .none)
+        #expect(rollback(long, silentTail, committedText: true) == .fullSession)
+        #expect(stablePrefix(long, speech) == .fullSession)
+    }
+
     @Test func qwenStopBatchStrategyStaysRollbackBatch() {
         let speech = SpeechEvidence(vadSpeechDurationSec: SpeechEvidence.minimumVADSpeechDurationSec)
         let qwen = StreamConfig(batchRetranscribe: true)

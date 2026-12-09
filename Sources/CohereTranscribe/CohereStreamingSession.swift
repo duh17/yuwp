@@ -464,16 +464,19 @@ public final class CohereStreamingSession: LiveTranscriptionSession, @unchecked 
         // (`--disable-batch-retranscribe`) the live transcript stands.
         var batchText: String?
         var attempted = false
-        if let batchTranscriber, !audio.isEmpty {
+        let separateStopModel = (batchTranscriber as? StopPassBatchRole)?.runsSeparateStopModel == true
+        // A separate final model runs only on a take with speech, and its text wins
+        // only when something is left once its meta is stripped; otherwise the live
+        // transcript stands.
+        if let batchTranscriber, !audio.isEmpty, hasSpeech || !separateStopModel {
             attempted = true
             batchText = try? batchTranscriber.transcribe(
                 audio: audio, request: BatchASRRequest(language: language)
             ).text
-            // A separate final model's text wins only when something is left; an
-            // empty one leaves the live transcript.
-            if (batchTranscriber as? StopPassBatchRole)?.runsSeparateStopModel == true,
-               batchText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true {
-                batchText = nil
+            if separateStopModel {
+                batchText = batchText
+                    .map { StablePrefixCommitter.stripMeta($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .flatMap { $0.isEmpty ? nil : $0 }
             }
         } else if undecoded, hasSpeech {
             // No batch role: decode the audio no step has seen yet, or the tail

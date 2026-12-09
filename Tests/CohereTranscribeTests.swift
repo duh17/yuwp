@@ -912,14 +912,36 @@ struct CohereTranscribeTests {
             batchTranscriber: MockBatchTranscriber(name: "final", text: " ")
         )
         let sid = manager.create(language: "en").sessionID
-        let pcm = try loadAudioFile(Self.jfk).reduce(into: Data()) { data, sample in
-            withUnsafeBytes(of: Int16(max(-1, min(1, sample)) * 32_767).littleEndian) { data.append(contentsOf: $0) }
-        }
-        let live = try #require(manager.feed(sid, pcmData: pcm)?["text"] as? String)
+        let live = try #require(manager.feed(sid, pcmData: try Self.jfkPCM())?["text"] as? String)
         #expect(!live.isEmpty)
         let stopped = try #require(manager.stop(sid))
         #expect(stopped["text"] as? String == live)
         #expect(stopped["batch_model"] == nil)
+    }
+
+    /// A separate final pass model runs only on a take with speech, and its text
+    /// loses R2T2's language header before it replaces the live transcript.
+    @Test(.enabled(if: !CohereCheckpoint.available.isEmpty), arguments: CohereCheckpoint.available)
+    func aSeparateFinalPassNeedsSpeechAndDropsItsMeta(_ checkpoint: CohereCheckpoint) throws {
+        let final = MockBatchTranscriber(name: "final", text: "language English<asr_text>And so, my fellow Americans.")
+        let manager = StreamingSessionManager(transcriber: try checkpoint.loadTranscriber(), batchTranscriber: final)
+
+        let silent = manager.create(language: "en").sessionID
+        _ = manager.feed(silent, pcmData: Data(count: 3 * ASRAudio.sampleRate * 2))
+        #expect(try #require(manager.stop(silent))["text"] as? String == "")
+        #expect(final.passes.isEmpty)
+
+        let spoken = manager.create(language: "en").sessionID
+        _ = manager.feed(spoken, pcmData: try Self.jfkPCM())
+        #expect(try #require(manager.stop(spoken))["text"] as? String == "And so, my fellow Americans.")
+        #expect(final.passes.count == 1)
+    }
+
+    /// `jfk.wav` as the s16le PCM a dictation feeds.
+    static func jfkPCM() throws -> Data {
+        try loadAudioFile(jfk).reduce(into: Data()) { data, sample in
+            withUnsafeBytes(of: Int16(max(-1, min(1, sample)) * 32_767).littleEndian) { data.append(contentsOf: $0) }
+        }
     }
 
     /// Unhinted Japanese is the case that says the session has to agree on

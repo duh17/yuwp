@@ -137,6 +137,47 @@ struct ModelChoiceTests {
         #expect(after["broken"]?["loaded"] as? Bool == false)
     }
 
+    /// A `--batch-model` that is missing, fails to load or needs more than the model
+    /// memory budget leaves the live model as the batch role, logged, and the server
+    /// still serves. One that loads takes the role; the live model's own path reuses it.
+    @Test func aBatchModelThatCannotServeLeavesTheLiveModelAsTheBatchRole() throws {
+        let live = MockLiveASRModel(name: "live")
+        var logged: [String] = []
+        var loaded: [String] = []
+        func role(_ path: String, budgetGigabytes: Double = 100) -> any BatchASRTranscriber {
+            loadBatchRole(
+                path: path, live: live, liveDirectory: live.descriptor.directory, budgetBytes: gigabytes(budgetGigabytes),
+                describe: { url in
+                    guard url.lastPathComponent != "missing" else { throw ASRModelDescriptorError.missingConfig(url) }
+                    return descriptor(url.lastPathComponent, family: .cohereTranscribe2, gigabytes: 4)
+                },
+                load: { model in
+                    loaded.append(model.name)
+                    guard model.name != "broken" else { throw ASRModelRoleError.notBatchCapable(model) }
+                    return StubModel(descriptor: model)
+                },
+                log: { logged.append($0) }
+            )
+        }
+
+        #expect(role("/models/missing").descriptor == live.descriptor)
+        #expect(role("/models/broken").descriptor == live.descriptor)
+        #expect(role("/models/cohere", budgetGigabytes: 2).descriptor == live.descriptor)
+        #expect(loaded == ["broken"])
+        #expect(logged.count == 3)
+        #expect(role("/models/live").descriptor == live.descriptor)
+        #expect(role("/models/cohere").descriptor.name == "cohere")
+        #expect(loaded == ["broken", "cohere"])
+        #expect(logged.count == 3)
+
+        // The real reader on a path with no checkpoint.
+        let unreadable = loadBatchRole(
+            path: "/nonexistent/yuwp-batch-model", live: live, liveDirectory: live.descriptor.directory,
+            budgetBytes: gigabytes(100), log: { logged.append($0) }
+        )
+        #expect(unreadable.descriptor == live.descriptor)
+    }
+
     /// A path that reaches a checkpoint through a symlink is the same model.
     @Test func aSymlinkedCheckpointIsTheSameModel() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

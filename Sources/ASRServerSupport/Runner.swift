@@ -33,6 +33,31 @@ func resolveKeptModels(
     return kept
 }
 
+/// The batch role `--batch-model` names: the live model when it is the same
+/// checkpoint, else that model loaded on its own. One that cannot be read or
+/// loaded, or needs more than the model memory budget, is logged and the live
+/// model takes the role, so a bad final pass model never stops dictation.
+func loadBatchRole(
+    path: String,
+    live: any LiveASRModel,
+    liveDirectory: URL,
+    budgetBytes: Int64,
+    describe: (URL) throws -> ASRModelDescriptor = { try ASRModelDescriptor.resolve(at: $0) },
+    load: (ASRModelDescriptor) throws -> any BatchASRTranscriber = { try loadBatchTranscriber(at: $0.directory) },
+    log: (String) -> Void
+) -> any BatchASRTranscriber {
+    let url = URL(fileURLWithPath: path).standardizedFileURL
+    guard InstalledASRModel.key(for: url) != InstalledASRModel.key(for: liveDirectory) else { return live }
+    do {
+        let model = InstalledASRModel(descriptor: try describe(url))
+        if let refusal = ASRModelPool.refusal(for: model, budgetBytes: budgetBytes) { throw refusal }
+        return try load(model.descriptor)
+    } catch {
+        log("Batch model \(path) cannot be used: \(error.localizedDescription); the live model takes the batch role")
+        return live
+    }
+}
+
 public func runASRServer(arguments: [String]) -> Int32 {
     do {
         let config = try parseASRServerCLI(arguments: arguments)
@@ -44,22 +69,19 @@ public func runASRServer(arguments: [String]) -> Int32 {
 
         let transcriber = try loadLiveTranscriber(at: modelURL)
 
+        let budgetBytes = config.modelMemoryBudgetBytes ?? ASRModelPool.defaultBudgetBytes()
         let batchTranscriber: (any BatchASRTranscriber)?
         if config.batchRetranscribeEnabled, let batchModelPath = config.batchModelPath {
-            let batchURL = URL(fileURLWithPath: batchModelPath).standardizedFileURL
-            guard FileManager.default.fileExists(atPath: batchURL.path) else {
-                fputs("Batch model not found: \(batchModelPath)\n", stderr)
-                return 1
-            }
-            batchTranscriber = InstalledASRModel.key(for: batchURL) == InstalledASRModel.key(for: modelURL)
-                ? transcriber
-                : try loadBatchTranscriber(at: batchURL)
+            batchTranscriber = loadBatchRole(
+                path: batchModelPath, live: transcriber, liveDirectory: modelURL, budgetBytes: budgetBytes,
+                log: { log($0) }
+            )
         } else {
             batchTranscriber = nil
         }
         let roles = ASRModelRoles(live: transcriber.descriptor, batch: batchTranscriber?.descriptor)
         let models = ASRModelPool(
-            budgetBytes: config.modelMemoryBudgetBytes ?? ASRModelPool.defaultBudgetBytes(),
+            budgetBytes: budgetBytes,
             keptLoaded: [transcriber] + (batchTranscriber.map { [$0] } ?? []),
             keepLoaded: resolveKeptModels(
                 config.keepLoaded, roles: [roles.live, roles.batch], log: { log($0) }

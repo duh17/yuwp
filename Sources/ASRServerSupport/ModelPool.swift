@@ -182,7 +182,12 @@ public final class ASRModelPool: @unchecked Sendable {
 
     /// Why a client may not select this model: weights larger than the whole budget.
     public func refusal(for model: InstalledASRModel) -> ASRModelPoolError? {
-        guard !isKeptLoaded(model), model.descriptor.weightBytes > budgetBytes else { return nil }
+        isKeptLoaded(model) ? nil : Self.refusal(for: model, budgetBytes: budgetBytes)
+    }
+
+    /// Weights larger than the whole budget.
+    static func refusal(for model: InstalledASRModel, budgetBytes: Int64) -> ASRModelPoolError? {
+        guard model.descriptor.weightBytes > budgetBytes else { return nil }
         return .exceedsBudget(id: model.id, weightBytes: model.descriptor.weightBytes, budgetBytes: budgetBytes)
     }
 

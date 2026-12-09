@@ -117,7 +117,7 @@ public struct StablePrefixCommitter: Sendable {
         return name
     }
 
-    static func stripMeta(_ text: String, hidePartialLanguageHeader: Bool = false) -> String {
+    public static func stripMeta(_ text: String, hidePartialLanguageHeader: Bool = false) -> String {
         var cleaned = text
         if let range = cleaned.range(of: "<asr_text>") {
             let before = String(cleaned[..<range.lowerBound])

@@ -353,10 +353,6 @@ private actor NativeASRServerLifecycle {
             "--host", bindHost,
             "--parent-pid", "\(ProcessInfo.processInfo.processIdentifier)",
         ]
-        if configuration.batchCommitEnabled, let finalPassModel = configuration.finalPassModel,
-           NativeASRProvider.resolveModelPath(finalPassModel) == nil {
-            yuwpLog("Final pass model not found: \(finalPassModel); the dictation model runs the final pass")
-        }
         arguments += NativeASRProvider.batchRoleArguments(
             batchCommitEnabled: configuration.batchCommitEnabled,
             finalPassModel: configuration.finalPassModel,
@@ -772,15 +768,22 @@ final class NativeASRProvider: SttProvider {
     }
 
     /// The batch role: off with the final accuracy pass, else `--batch-model` with the final pass
-    /// model when it is on this Mac and the dictation model otherwise. The server keeps it loaded.
+    /// model when it is on this Mac and the dictation model otherwise (logged). The server keeps it
+    /// loaded, and reuses the dictation model when both are the same checkpoint.
     nonisolated static func batchRoleArguments(
         batchCommitEnabled: Bool,
         finalPassModel: String?,
         transcriptionModelPath: String,
-        resolve: (String) -> String? = resolveModelPath
+        resolve: (String) -> String? = resolveModelPath,
+        log: (String) -> Void = { yuwpLog($0) }
     ) -> [String] {
         guard batchCommitEnabled else { return ["--disable-batch-retranscribe"] }
-        return ["--batch-model", finalPassModel.flatMap(resolve) ?? transcriptionModelPath]
+        guard let finalPassModel else { return ["--batch-model", transcriptionModelPath] }
+        guard let path = resolve(finalPassModel) else {
+            log("Final pass model not found: \(finalPassModel); the dictation model runs the final pass")
+            return ["--batch-model", transcriptionModelPath]
+        }
+        return ["--batch-model", path]
     }
 
     nonisolated static func argumentsByAddingAligner(

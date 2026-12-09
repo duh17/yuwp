@@ -236,7 +236,7 @@ struct TranscriptionSettingsPane: View {
                 }
 
                 Picker(selection: Binding(
-                    get: { store.snapshot.finalPassModel ?? "" },
+                    get: { store.finalPassModel ?? "" },
                     set: { store.setFinalPassModel($0.isEmpty ? nil : $0) }
                 )) {
                     Text("Same as live model").tag("")

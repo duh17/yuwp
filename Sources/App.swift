@@ -1400,9 +1400,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 syncAppStateFromConfig()
                 restartProviderForSettingsChange()
             } else {
-                // The server finds a new model on its next request; nothing to restart.
+                // The server finds a new model on its next request; only the final pass
+                // model needs a restart, to load it as the batch role.
                 refreshInstalledModels()
                 syncSettingsWindow()
+                if Config.shared.batchCommitEnabled, repoId == Config.shared.finalPassModel {
+                    restartProviderForSettingsChange()
+                }
             }
             yuwpLog("Downloaded model: \(repoId)")
         } catch {

@@ -1673,17 +1673,16 @@ public final class StreamingSession: @unchecked Sendable {
     /// R2T2 stop-only accuracy pass. Live decode stays append-only because
     /// `batchRetranscribe` is false; this gate is independent of Qwen pause-batch.
     /// On the live model it runs only on takes up to the live-batch cap; a
-    /// separate final model runs on every take with speech.
+    /// separate final model runs on every take of a second or more with speech.
     static func stablePrefixStopBatchStrategy(
         sessionAudioSampleCount: Int,
         activeSpeechEvidence: SpeechEvidence,
         separateStopModel: Bool = false
     ) -> StopBatchStrategy {
-        guard sessionAudioSampleCount > 0,
-              separateStopModel || sessionAudioSampleCount <= maxLiveBatchSegmentSamples,
-              activeSpeechEvidence.hasEnoughSpeech else {
-            return .none
-        }
+        let lengthAllowed = separateStopModel
+            ? sessionAudioSampleCount >= ASRAudio.sampleRate
+            : sessionAudioSampleCount > 0 && sessionAudioSampleCount <= maxLiveBatchSegmentSamples
+        guard lengthAllowed, activeSpeechEvidence.hasEnoughSpeech else { return .none }
         return .fullSession
     }
 

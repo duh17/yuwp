@@ -107,7 +107,7 @@ curl -sf http://127.0.0.1:7936/v1/info | jq .
 
 ### 批量模型与 Nemotron 3.5 Transcribe
 
-服务器有两个模型角色。`--model` 是实时模型，负责听写和 realtime 会话，必须支持流式（Qwen3-ASR 或 R2T2）。`--batch-model`（默认与实时模型相同）负责 `/v1/audio/transcriptions`、字幕，以及听写结束时的最终校正。它与实时模型不同时，每次听写无论多长都做这次校正，并用它的文字替换实时文字；校正失败或没有返回文字时保留实时文字，说话过程中的校正仍用实时模型。它就是实时模型时，R2T2 只对 12 秒以内的听写做校正，且不会让实时文字变短。它可以是任何支持批量转写的模型族，包括 NVIDIA 的离线模型 [Nemotron 3.5 Transcribe](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B)（30B-A4B 语音大模型：语音和 Sortformer 说话人两个专家编码器，Nemotron-H Mamba/注意力/MoE 解码器），由 Swift/MLX 原生运行。Yuwp 加载的是 MLX 4-bit 版本 [`nativ-community/Nemotron-3.5-Transcribe-30B-A4B-EA-4bit`](https://huggingface.co/nativ-community/Nemotron-3.5-Transcribe-30B-A4B-EA-4bit)（磁盘约 19 GB，峰值内存 20–23 GB）：
+服务器有两个模型角色。`--model` 是实时模型，负责听写和 realtime 会话，必须支持流式（Qwen3-ASR 或 R2T2）。`--batch-model`（默认与实时模型相同）负责 `/v1/audio/transcriptions`、字幕，以及听写结束时的最终校正。它与实时模型不同时，每次一秒以上且有语音的听写无论多长都做这次校正，并用它的文字替换实时文字；校正失败或没有返回文字时保留实时文字，说话过程中的校正仍用实时模型。`--batch-model` 无法加载或超出模型内存预算时会记入日志，由实时模型代替。它就是实时模型时，R2T2 只对 12 秒以内的听写做校正，且不会让实时文字变短。它可以是任何支持批量转写的模型族，包括 NVIDIA 的离线模型 [Nemotron 3.5 Transcribe](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B)（30B-A4B 语音大模型：语音和 Sortformer 说话人两个专家编码器，Nemotron-H Mamba/注意力/MoE 解码器），由 Swift/MLX 原生运行。Yuwp 加载的是 MLX 4-bit 版本 [`nativ-community/Nemotron-3.5-Transcribe-30B-A4B-EA-4bit`](https://huggingface.co/nativ-community/Nemotron-3.5-Transcribe-30B-A4B-EA-4bit)（磁盘约 19 GB，峰值内存 20–23 GB）：
 
 ```bash
 hf download nativ-community/Nemotron-3.5-Transcribe-30B-A4B-EA-4bit

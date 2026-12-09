@@ -217,6 +217,21 @@ struct SettingsStoreTests {
         #expect(store.finalPassModelChoices.first?.title.hasSuffix("(missing)") == true)
     }
 
+    /// A final pass model that later became the dictation model reads as "Same as live
+    /// model": the server reuses the live model then, so Settings neither lists it as
+    /// missing nor promises a pass that replaces the live text.
+    @Test @MainActor func aFinalPassModelThatIsTheDictationModelReadsAsSameAsLive() {
+        let (r2t2, twoB) = ("mlx-community/Confucius4-R2T2-8bit", "CohereLabs/cohere-transcribe-2.0")
+        var snapshot = makeSnapshot(transcriptionModel: r2t2)
+        snapshot.installedModelRepoIds = [r2t2, twoB]
+        snapshot.finalPassModel = r2t2
+        let store = SettingsStore(snapshot: snapshot)
+
+        #expect(store.finalPassModel == nil)
+        #expect(store.finalPassModelChoices.map(\.spec) == [twoB])
+        #expect(store.finalPassModelDescriptionText == "The dictation model checks its own text.")
+    }
+
     /// A dictation model chosen as a local folder of a catalog model is listed once.
     @Test @MainActor func aDictationFolderOfACatalogModelIsListedOnce() {
         let folder = "/Users/me/Library/Application Support/Yuwp/models/mlx-community--Confucius4-R2T2-8bit"

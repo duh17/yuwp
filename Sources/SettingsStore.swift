@@ -337,16 +337,29 @@ final class SettingsStore: ObservableObject {
         return false
     }
 
+    /// The catalog entry of the dictation model, also when it is a local folder of one.
+    private var dictationEntry: ASRModelCatalogEntry? {
+        let dictation = snapshot.transcriptionModel
+        return ASRModelCatalog.entries.first { $0.repoId == dictation }
+            ?? ASRModelCatalog.entry(forDirectoryPath: dictation)
+    }
+
+    /// The final pass model as the server runs it: nil ("Same as live model") also when the
+    /// chosen model has since become the dictation model.
+    var finalPassModel: String? {
+        guard let model = snapshot.finalPassModel, model != snapshot.transcriptionModel else { return nil }
+        if let dictationEntry, ASRModelCatalog.entry(named: model)?.repoId == dictationEntry.repoId { return nil }
+        return model
+    }
+
     /// The catalog models on this Mac that can run the final pass, besides the dictation model;
     /// a configured model that is gone stays listed as missing.
     var finalPassModelChoices: [TranscriptionModelChoice] {
-        let dictation = snapshot.transcriptionModel
-        let dictationEntry = ASRModelCatalog.entries.first { $0.repoId == dictation }
-            ?? ASRModelCatalog.entry(forDirectoryPath: dictation)
+        let dictationRepoId = dictationEntry?.repoId
         var choices = ASRModelCatalog.entries
-            .filter { $0.canBatch && $0.repoId != dictationEntry?.repoId && snapshot.installedModelRepoIds.contains($0.repoId) }
+            .filter { $0.repoId != dictationRepoId && snapshot.installedModelRepoIds.contains($0.repoId) }
             .map { TranscriptionModelChoice(spec: $0.repoId, title: $0.label) }
-        if let current = snapshot.finalPassModel, !choices.contains(where: { $0.spec == current }) {
+        if let current = finalPassModel, !choices.contains(where: { $0.spec == current }) {
             let name = ASRModelCatalog.entry(named: current)?.label ?? ModelLocator.displayName(for: current)
             choices.append(TranscriptionModelChoice(spec: current, title: "\(name) (missing)"))
         }
@@ -355,7 +368,7 @@ final class SettingsStore: ObservableObject {
 
     var finalPassModelDescriptionText: String {
         guard snapshot.batchCommitEnabled else { return "Turn on the final accuracy pass to choose its model." }
-        guard let model = snapshot.finalPassModel else {
+        guard let model = finalPassModel else {
             return "The dictation model checks its own text."
         }
         guard snapshot.installedModelRepoIds.contains(model) else {
@@ -369,12 +382,11 @@ final class SettingsStore: ObservableObject {
     var modelListRows: [ModelListRow] {
         let dictation = snapshot.transcriptionModel
         // A local folder of a catalog model is that model, not a second row.
-        let dictationEntry = ASRModelCatalog.entries.first { $0.repoId == dictation }
-            ?? ASRModelCatalog.entry(forDirectoryPath: dictation)
+        let dictationEntry = self.dictationEntry
         let dictationTitle = dictationEntry?.label ?? ModelLocator.displayName(for: dictation)
         var rows = [ModelListRow(repoId: dictation, title: dictationTitle, state: .dictation)]
         var downloadable: [ModelListRow] = []
-        let finalPassModel = snapshot.batchCommitEnabled ? snapshot.finalPassModel : nil
+        let finalPassModel = snapshot.batchCommitEnabled ? self.finalPassModel : nil
         for entry in ASRModelCatalog.entries where entry.repoId != dictationEntry?.repoId {
             if entry.repoId == finalPassModel, snapshot.installedModelRepoIds.contains(entry.repoId) {
                 rows.append(ModelListRow(repoId: entry.repoId, title: entry.label, state: .finalPass))

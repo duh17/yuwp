@@ -57,20 +57,14 @@ public struct ASRModelCatalogEntry: Sendable, Equatable {
     public let label: String
     /// Whether it can be the dictation (live) model.
     public let canLive: Bool
-    /// Whether it can transcribe files and run the stop-time final pass.
-    public let canBatch: Bool
     /// What Settings downloads; nil when Settings does not offer it.
     public let download: ASRModelDownloadFiles?
 
-    public init(
-        id: String, repoId: String, label: String, canLive: Bool, canBatch: Bool = true,
-        download: ASRModelDownloadFiles?
-    ) {
+    public init(id: String, repoId: String, label: String, canLive: Bool, download: ASRModelDownloadFiles?) {
         self.id = id
         self.repoId = repoId
         self.label = label
         self.canLive = canLive
-        self.canBatch = canBatch
         self.download = download
     }
 }
