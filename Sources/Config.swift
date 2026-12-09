@@ -754,6 +754,19 @@ final class Config {
         set { defaults.set(newValue, forKey: "batchCommitEnabled") }
     }
 
+    /// The model that runs the stop-time final pass (repo id or path); nil runs it on
+    /// the dictation model. Used only while `batchCommitEnabled` is on.
+    var finalPassModel: String? {
+        get { defaults.string(forKey: "finalPassModel") }
+        set {
+            if let newValue {
+                defaults.set(newValue, forKey: "finalPassModel")
+            } else {
+                defaults.removeObject(forKey: "finalPassModel")
+            }
+        }
+    }
+
     /// Models the server keeps in memory beside the dictation model (repo ids or paths),
     /// so requests naming them skip the load. Empty by default.
     var keepLoadedModels: [String] {

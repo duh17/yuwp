@@ -183,6 +183,7 @@ final class MockLiveASRModel: LiveASRModel, @unchecked Sendable {
     let descriptor: ASRModelDescriptor
     private(set) var sessionBatches: [String?] = []
     private(set) var sessionLanguages: [String?] = []
+    private(set) var sessionHints: [[String]] = []
 
     init(name: String, family: ASRModelFamily = .qwen3ASR) {
         self.name = name
@@ -200,6 +201,7 @@ final class MockLiveASRModel: LiveASRModel, @unchecked Sendable {
     ) -> any LiveTranscriptionSession {
         sessionBatches.append(batchTranscriber?.descriptor.directory.lastPathComponent)
         sessionLanguages.append(language)
+        sessionHints.append(vocabularyHints)
         return MockLiveSession(live: self, batch: batchTranscriber)
     }
 

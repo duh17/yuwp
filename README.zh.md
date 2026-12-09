@@ -41,7 +41,7 @@ scripts/run.sh
 Settings 分三个面板：
 
 - **General**：快捷键、按住说话、麦克风、开始与结束提示音、麦克风面板动画、实验性的直接输入。
-- **Transcription**：模型（所选模型不在本机时显示 Download 按钮；并标出一个 **Recommended for this Mac**：[基准测试](#基准测试)选出的 Qwen3-ASR 1.7B bf16，内存不到 16 GB 时为 Qwen3-ASR 0.6B 4-bit，给其他应用留出内存）、最终准确度校正、语言、词汇提示、词级时间戳。
+- **Transcription**：模型（所选模型不在本机时显示 Download 按钮；并标出一个 **Recommended for this Mac**：[基准测试](#基准测试)选出的 Qwen3-ASR 1.7B bf16，内存不到 16 GB 时为 Qwen3-ASR 0.6B 4-bit，给其他应用留出内存）、最终准确度校正及其 **Final pass model**（“Same as live model”，或本机另一个模型，例如 Cohere Transcribe 2：它会在每次停止听写后重新转写整段，并常驻内存）、语言、词汇提示、词级时间戳。
 - **Advanced**：转写服务器（关闭、仅本机、局域网）及其连接方式与端口、保存录音、诊断日志与 **Show Logs**、本地服务器的只读状态（听写、:7937 语音、:7938 Drama 3），以及 Yuwp 会用到网络的场合。
 
 :7936 的 HTTP API（Live Voice、realtime、其他应用、词级时间戳）需要在 Advanced 中选择 **Connection: Network (HTTP)**；**Private pipe (Standard I/O)** 不开放端口。词级时间戳只在 HTTP 下使用。
@@ -107,7 +107,7 @@ curl -sf http://127.0.0.1:7936/v1/info | jq .
 
 ### 批量模型与 Nemotron 3.5 Transcribe
 
-服务器有两个模型角色。`--model` 是实时模型，负责听写和 realtime 会话，必须支持流式（Qwen3-ASR 或 R2T2）。`--batch-model`（默认与实时模型相同）负责 `/v1/audio/transcriptions`、字幕，以及听写结束时的最终校正。它可以是任何支持批量转写的模型族，包括 NVIDIA 的离线模型 [Nemotron 3.5 Transcribe](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B)（30B-A4B 语音大模型：语音和 Sortformer 说话人两个专家编码器，Nemotron-H Mamba/注意力/MoE 解码器），由 Swift/MLX 原生运行。Yuwp 加载的是 MLX 4-bit 版本 [`nativ-community/Nemotron-3.5-Transcribe-30B-A4B-EA-4bit`](https://huggingface.co/nativ-community/Nemotron-3.5-Transcribe-30B-A4B-EA-4bit)（磁盘约 19 GB，峰值内存 20–23 GB）：
+服务器有两个模型角色。`--model` 是实时模型，负责听写和 realtime 会话，必须支持流式（Qwen3-ASR 或 R2T2）。`--batch-model`（默认与实时模型相同）负责 `/v1/audio/transcriptions`、字幕，以及听写结束时的最终校正。它与实时模型不同时，每次听写无论多长都做这次校正，并用它的文字替换实时文字；校正失败或没有返回文字时保留实时文字，说话过程中的校正仍用实时模型。它就是实时模型时，R2T2 只对 12 秒以内的听写做校正，且不会让实时文字变短。它可以是任何支持批量转写的模型族，包括 NVIDIA 的离线模型 [Nemotron 3.5 Transcribe](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B)（30B-A4B 语音大模型：语音和 Sortformer 说话人两个专家编码器，Nemotron-H Mamba/注意力/MoE 解码器），由 Swift/MLX 原生运行。Yuwp 加载的是 MLX 4-bit 版本 [`nativ-community/Nemotron-3.5-Transcribe-30B-A4B-EA-4bit`](https://huggingface.co/nativ-community/Nemotron-3.5-Transcribe-30B-A4B-EA-4bit)（磁盘约 19 GB，峰值内存 20–23 GB）：
 
 ```bash
 hf download nativ-community/Nemotron-3.5-Transcribe-30B-A4B-EA-4bit
@@ -149,7 +149,7 @@ curl -sf http://127.0.0.1:7940/v1/audio/transcriptions -F file=@clip.wav -F mode
 
 - `POST /v1/audio/transcriptions` 接受 `model`：下表中的 Yuwp 模型 id、对应的 Hugging Face 仓库 id，或已安装目录名。不带 `model` 时由批量角色处理。能力检查（`speaker_labels`、`translate_to`、`timestamp_source`）针对实际运行的模型。未安装的名字返回 404，`code: model_not_found`；不能转写文件、或仅权重就超出内存预算的模型返回 400，`code: model_not_supported`；加载失败的模型返回 500，`type: server_error`，`code: model_load_failed`。`/v1/info` 中 `model_id` 报告的 id 仍表示批量角色，即使某个已安装模型也叫这个名字。JSON 响应带 `model`，所有格式都带 `X-Yuwp-Model` 响应头，写明实际运行的模型。
 - `GET /v1/models` 列出已配置的角色和所有已安装模型：`id`、`object`、`created`、`owned_by`、`family`、`roles`（它在本服务器担任的角色）、`capabilities`（`streaming`、`batch`、`context_hints`、`speaker_labels`、`translation`、`native_timestamps`、`approx_memory_gb`，以及 ISO 代码形式的 `languages`）、`loaded`、`keep_loaded`，以及 `default`（不带 `model` 的请求所用模型）。
-- 会话可以指定结束时最终校正所用的模型：流式会话创建请求体的 `model`、realtime 会话的 `transcription.model`，或 stdio `create` 的 `model`。若是已安装且能转写文件的 Yuwp 模型 id，就由它做最终校正；实时文字和停顿时的校正仍用已配置的模型。其他值（例如仓库 id）保留已配置的模型，并只记录一次日志。会话所选模型给出的文字会替换实时文字，即使更短。HTTP 和 stdio 的结束响应用 `batch_model` 写明产出最终文字的模型；若保留的是实时文字（校正失败、没有返回文字，或已配置的 R2T2 校正结果比实时文字短），则不带该字段。realtime 的 `completed` 事件不带 `batch_model`。若该模型不接受提示词上下文（Cohere），会话的提示词和 realtime `prompt` 只作用于实时文字，创建时返回 `context_applied: false`。
+- 会话可以指定结束时最终校正所用的模型：流式会话创建请求体的 `model`、realtime 会话的 `transcription.model`，或 stdio `create` 的 `model`。若是已安装且能转写文件的 Yuwp 模型 id，就由它做最终校正；实时文字和停顿时的校正仍用实时模型。其他值（例如仓库 id）保留已配置的模型，并只记录一次日志。与实时模型不同的最终校正模型（会话所选或已配置）给出的文字会替换实时文字，即使更短。HTTP 和 stdio 的结束响应用 `batch_model` 写明产出最终文字的模型；若保留的是实时文字（校正失败、没有返回文字，或 R2T2 自身的校正结果比实时文字短），则不带该字段。realtime 的 `completed` 事件不带 `batch_model`。若最终校正模型不接受提示词上下文（Cohere），会话的提示词和 realtime `prompt` 仍作用于实时模型，但不作用于最终文字，创建时返回 `context_applied: false`。
 - `language` 为 `auto` 或空白时视为没有提示，与不传相同。
 
 | Id | 仓库 | 听写 |

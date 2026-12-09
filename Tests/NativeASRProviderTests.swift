@@ -137,6 +137,28 @@ struct NativeASRProviderServerLaunchTests {
         #expect(arguments == ["--keep-loaded", "/models/cohere"])
     }
 
+    /// "Same as live model" passes the dictation model as `--batch-model`, as before the
+    /// setting existed; a final pass model on this Mac is passed instead. A missing one
+    /// falls back to the dictation model, and with the final pass off neither is passed.
+    @Test(arguments: [
+        (true, nil, ["--batch-model", "/models/live"]),
+        (true, "CohereLabs/cohere-transcribe-2.0", ["--batch-model", "/models/cohere"]),
+        (true, "CohereLabs/cohere-transcribe-2.0-nano", ["--batch-model", "/models/live"]),
+        (false, "CohereLabs/cohere-transcribe-2.0", ["--disable-batch-retranscribe"]),
+        (false, nil, ["--disable-batch-retranscribe"]),
+    ] as [(Bool, String?, [String])])
+    func finalPassModelSettingPicksTheServersBatchModel(
+        batchCommitEnabled: Bool, finalPassModel: String?, expected: [String]
+    ) {
+        let installed = ["CohereLabs/cohere-transcribe-2.0": "/models/cohere"]
+        #expect(NativeASRProvider.batchRoleArguments(
+            batchCommitEnabled: batchCommitEnabled,
+            finalPassModel: finalPassModel,
+            transcriptionModelPath: "/models/live",
+            resolve: { installed[$0] }
+        ) == expected)
+    }
+
     /// A Cohere download installs a batch model; it never replaces the dictation model.
     @Test func onlyDictationCapableDownloadsBecomeTheDictationModel() {
         #expect(AppDelegate.downloadBecomesDictationModel("mlx-community/Confucius4-R2T2-8bit"))

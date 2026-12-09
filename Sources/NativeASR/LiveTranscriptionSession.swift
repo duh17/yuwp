@@ -42,10 +42,12 @@ public struct LiveWord: Sendable, Equatable {
     }
 }
 
-/// A server's batch role that can run one session's stop pass on a model the
-/// session chose. While it does, usable stop-pass text replaces the live text.
+/// A server's batch role for one session. While `runsSeparateStopModel` is true,
+/// the stop pass runs on a model other than the live model (a separate
+/// `--batch-model`, or one the session chose): it runs on every take whatever its
+/// length, and its usable text replaces the live text.
 public protocol StopPassBatchRole: BatchASRTranscriber {
-    var runsChosenStopModel: Bool { get }
+    var runsSeparateStopModel: Bool { get }
 }
 
 /// A model that can fill the live role, and its factory for one session.

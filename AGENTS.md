@@ -17,7 +17,9 @@ Dictation flows from hotkey → AudioCapture → NativeASRProvider → `yuwp-asr
 `yuwp-asr` has two model roles. The live role (`--model`) runs dictation and realtime items and must be a
 streaming family (Qwen3-ASR or R2T2). The batch role (`--batch-model`, default: the live model) serves file
 transcription, subtitles and the stop-time final pass, and accepts any batch-capable family, including the
-offline Nemotron 3.5 Transcribe. `ASRModelDescriptor` resolves a checkpoint's family from `config.json`
+offline Nemotron 3.5 Transcribe. A stop pass on a model other than the live one (`--batch-model` or a
+session's `model`) runs on every take and its usable text replaces the live text (`StopPassBatchRole`);
+mid-session corrections stay on the live model. `ASRModelDescriptor` resolves a checkpoint's family from `config.json`
 (R2T2 from its model card's `base_model`, since its config matches Qwen3-ASR) and each family declares its
 capabilities; never sniff model paths.
 

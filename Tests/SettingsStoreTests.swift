@@ -192,6 +192,31 @@ struct SettingsStoreTests {
         #expect(changes == [["CohereLabs/cohere-transcribe-2.0"], []])
     }
 
+    /// The final pass picker offers the installed models that can run it, Cohere's
+    /// batch-only ones included, never the dictation model itself; a chosen model that
+    /// is gone stays listed as missing. The chosen one is always in memory.
+    @Test @MainActor func finalPassModelPickerOffersInstalledBatchModels() {
+        let (twoB, nano) = ("CohereLabs/cohere-transcribe-2.0", "CohereLabs/cohere-transcribe-2.0-nano")
+        var snapshot = makeSnapshot(transcriptionModel: "mlx-community/Confucius4-R2T2-8bit")
+        snapshot.installedModelRepoIds = ["mlx-community/Confucius4-R2T2-8bit", twoB, nano]
+        var store = SettingsStore(snapshot: snapshot)
+        var changes: [String?] = []
+        store.onFinalPassModelChange = { changes.append($0) }
+
+        #expect(store.finalPassModelChoices.map(\.spec) == [twoB, nano])
+        store.setFinalPassModel(twoB)
+        #expect(store.modelListRows.first { $0.repoId == twoB }?.state == .finalPass)
+        #expect(store.modelListRows.first { $0.repoId == nano }?.state == .installed(keptLoaded: false))
+        store.setFinalPassModel(nil)
+        #expect(changes == [twoB, nil])
+
+        snapshot.installedModelRepoIds = ["mlx-community/Confucius4-R2T2-8bit"]
+        snapshot.finalPassModel = twoB
+        store = SettingsStore(snapshot: snapshot)
+        #expect(store.finalPassModelChoices.map(\.spec) == [twoB])
+        #expect(store.finalPassModelChoices.first?.title.hasSuffix("(missing)") == true)
+    }
+
     /// A dictation model chosen as a local folder of a catalog model is listed once.
     @Test @MainActor func aDictationFolderOfACatalogModelIsListedOnce() {
         let folder = "/Users/me/Library/Application Support/Yuwp/models/mlx-community--Confucius4-R2T2-8bit"

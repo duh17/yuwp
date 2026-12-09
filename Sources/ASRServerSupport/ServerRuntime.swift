@@ -187,26 +187,35 @@ private final class ManagedStreamingSession: @unchecked Sendable {
     }
 }
 
-/// A session's batch role. Pause corrections run on the configured batch model;
-/// the stop pass runs on the session's own model when it named one. Records the
-/// model whose stop pass returned. Touched only under the inference lock.
+/// A session's batch role. Mid-session corrections run on the live model; the
+/// stop pass runs on the session's own model when it named one, else on the
+/// configured batch model. Records the model whose stop pass returned. Touched
+/// only under the inference lock.
 final class SessionBatchRole: StopPassBatchRole, @unchecked Sendable {
+    private let live: any BatchASRTranscriber
     private let configured: any BatchASRTranscriber
     private var stopPass: (any BatchASRTranscriber)?
     private var inStopPass = false
     private(set) var stopPassModel: ASRModelDescriptor?
 
-    init(configured: any BatchASRTranscriber) {
+    init(live: any BatchASRTranscriber, configured: any BatchASRTranscriber) {
+        self.live = live
         self.configured = configured
     }
 
     var descriptor: ASRModelDescriptor { configured.descriptor }
 
+    private var stopModel: any BatchASRTranscriber { stopPass ?? configured }
+
     private var current: any BatchASRTranscriber {
-        inStopPass ? stopPass ?? configured : configured
+        inStopPass ? stopModel : live
     }
 
-    var runsChosenStopModel: Bool { inStopPass && stopPass != nil }
+    var runsSeparateStopModel: Bool {
+        inStopPass
+            && InstalledASRModel.key(for: stopModel.descriptor.directory)
+                != InstalledASRModel.key(for: live.descriptor.directory)
+    }
 
     func beginStopPass(on model: (any BatchASRTranscriber)?) {
         stopPass = model
@@ -385,9 +394,12 @@ final class StreamingSessionManager: @unchecked Sendable {
         // The stop-time final pass runs on the batch role when that pass is on,
         // and on nothing when `--disable-batch-retranscribe` turned it off. The
         // batch role is the live model unless `--batch-model` names another, and
-        // a session's own `model` replaces it for the stop pass alone.
+        // a session's own `model` replaces it for the stop pass alone. On a model
+        // other than the live one, that pass runs on every take and its text wins.
         let stopModel = resolveStopModel(named: model)
-        let batchRole = batchRetranscribeEnabled ? SessionBatchRole(configured: batchModel) : nil
+        let batchRole = batchRetranscribeEnabled
+            ? SessionBatchRole(live: transcriber, configured: batchModel)
+            : nil
         let session = transcriber.makeLiveSession(
             config: streamConfig,
             language: language,

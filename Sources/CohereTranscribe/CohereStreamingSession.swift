@@ -469,6 +469,12 @@ public final class CohereStreamingSession: LiveTranscriptionSession, @unchecked 
             batchText = try? batchTranscriber.transcribe(
                 audio: audio, request: BatchASRRequest(language: language)
             ).text
+            // A separate final model's text wins only when something is left; an
+            // empty one leaves the live transcript.
+            if (batchTranscriber as? StopPassBatchRole)?.runsSeparateStopModel == true,
+               batchText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true {
+                batchText = nil
+            }
         } else if undecoded, hasSpeech {
             // No batch role: decode the audio no step has seen yet, or the tail
             // after the last step is silently dropped.

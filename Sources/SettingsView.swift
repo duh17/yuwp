@@ -235,6 +235,22 @@ struct TranscriptionSettingsPane: View {
                     Text("Transcribes each finished segment again for better accuracy. Adds a little delay before text commits.")
                 }
 
+                Picker(selection: Binding(
+                    get: { store.snapshot.finalPassModel ?? "" },
+                    set: { store.setFinalPassModel($0.isEmpty ? nil : $0) }
+                )) {
+                    Text("Same as live model").tag("")
+                    if !store.finalPassModelChoices.isEmpty {
+                        Divider()
+                        ForEach(store.finalPassModelChoices) { choice in
+                            Text(choice.title).tag(choice.spec)
+                        }
+                    }
+                } label: {
+                    titled("Final pass model", store.finalPassModelDescriptionText)
+                }
+                .disabled(!store.snapshot.batchCommitEnabled)
+
                 ServerActivityRow(store: store)
             }
 
@@ -310,6 +326,12 @@ struct TranscriptionSettingsPane: View {
                 Text("Always in memory").foregroundStyle(.secondary)
             } label: {
                 titled(row.title, "Dictation model")
+            }
+        case .finalPass:
+            LabeledContent {
+                Text("Always in memory").foregroundStyle(.secondary)
+            } label: {
+                titled(row.title, "Final pass model")
             }
         case .installed(let keptLoaded):
             LabeledContent(row.title) {

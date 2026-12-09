@@ -30,6 +30,8 @@ struct SettingsSnapshot: Sendable, Equatable {
     /// A batch-only model downloading from the Models list.
     var modelListDownload: ModelDownloadActivity?
     var batchCommitEnabled: Bool
+    /// The model that runs the final pass; nil runs it on the dictation model.
+    var finalPassModel: String? = nil
     var transcriptionDownloadStatus: String?
     var alignerDownloadStatus: String?
     var isModelDownloadInProgress: Bool
@@ -71,6 +73,8 @@ struct ModelListRow: Equatable, Identifiable {
     enum State: Equatable {
         /// The dictation model, always in memory.
         case dictation
+        /// The final pass model, always in memory while the final pass is on.
+        case finalPass
         case installed(keptLoaded: Bool)
         case downloadable
         case downloading(status: String)
@@ -142,6 +146,7 @@ final class SettingsStore: ObservableObject {
     var onRevealRecordingsDirectory: (() -> Void)?
     var onChooseModelDirectory: (() -> Void)?
     var onBatchCommitChange: ((Bool) -> Void)?
+    var onFinalPassModelChange: ((String?) -> Void)?
     var onKeepLoadedModelsChange: (([String]) -> Void)?
     var onApplyModelSpec: ((String) -> Void)?
     var onDownloadModel: ((String) -> Void)?
@@ -332,6 +337,33 @@ final class SettingsStore: ObservableObject {
         return false
     }
 
+    /// The catalog models on this Mac that can run the final pass, besides the dictation model;
+    /// a configured model that is gone stays listed as missing.
+    var finalPassModelChoices: [TranscriptionModelChoice] {
+        let dictation = snapshot.transcriptionModel
+        let dictationEntry = ASRModelCatalog.entries.first { $0.repoId == dictation }
+            ?? ASRModelCatalog.entry(forDirectoryPath: dictation)
+        var choices = ASRModelCatalog.entries
+            .filter { $0.canBatch && $0.repoId != dictationEntry?.repoId && snapshot.installedModelRepoIds.contains($0.repoId) }
+            .map { TranscriptionModelChoice(spec: $0.repoId, title: $0.label) }
+        if let current = snapshot.finalPassModel, !choices.contains(where: { $0.spec == current }) {
+            let name = ASRModelCatalog.entry(named: current)?.label ?? ModelLocator.displayName(for: current)
+            choices.append(TranscriptionModelChoice(spec: current, title: "\(name) (missing)"))
+        }
+        return choices
+    }
+
+    var finalPassModelDescriptionText: String {
+        guard snapshot.batchCommitEnabled else { return "Turn on the final accuracy pass to choose its model." }
+        guard let model = snapshot.finalPassModel else {
+            return "The dictation model checks its own text."
+        }
+        guard snapshot.installedModelRepoIds.contains(model) else {
+            return "Not on this Mac, so the dictation model checks its own text. Download it from Models."
+        }
+        return "Transcribes every dictation again when you stop; its text replaces the live text. Stays in memory."
+    }
+
     /// The dictation model, then the other models on this Mac, then the batch-only models
     /// Settings can download (Cohere Transcribe 2 and Nano).
     var modelListRows: [ModelListRow] {
@@ -342,8 +374,11 @@ final class SettingsStore: ObservableObject {
         let dictationTitle = dictationEntry?.label ?? ModelLocator.displayName(for: dictation)
         var rows = [ModelListRow(repoId: dictation, title: dictationTitle, state: .dictation)]
         var downloadable: [ModelListRow] = []
+        let finalPassModel = snapshot.batchCommitEnabled ? snapshot.finalPassModel : nil
         for entry in ASRModelCatalog.entries where entry.repoId != dictationEntry?.repoId {
-            if snapshot.installedModelRepoIds.contains(entry.repoId) {
+            if entry.repoId == finalPassModel, snapshot.installedModelRepoIds.contains(entry.repoId) {
+                rows.append(ModelListRow(repoId: entry.repoId, title: entry.label, state: .finalPass))
+            } else if snapshot.installedModelRepoIds.contains(entry.repoId) {
                 rows.append(ModelListRow(
                     repoId: entry.repoId, title: entry.label,
                     state: .installed(keptLoaded: snapshot.keepLoadedModels.contains(entry.repoId))
@@ -640,6 +675,13 @@ final class SettingsStore: ObservableObject {
     func setBatchCommitEnabled(_ enabled: Bool) {
         snapshot.batchCommitEnabled = enabled
         onBatchCommitChange?(enabled)
+    }
+
+    /// nil runs the final pass on the dictation model.
+    func setFinalPassModel(_ spec: String?) {
+        guard spec != snapshot.finalPassModel else { return }
+        snapshot.finalPassModel = spec
+        onFinalPassModelChange?(spec)
     }
 
     func applyTranscriptionModelDraft() {

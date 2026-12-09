@@ -427,6 +427,33 @@ struct ModelChoiceTests {
         #expect(try create(TestServer(discovered: [nano()], batchRetranscribe: false), model: "cohere-transcribe-2-nano") == true)
     }
 
+    /// A final pass model without prompt context (Cohere) still leaves a dictation's
+    /// hints to the live model. Create reports them unapplied: the final text is the
+    /// final model's.
+    @Test func hintsReachTheLiveModelWhenTheFinalPassModelTakesNone() throws {
+        let live = MockLiveASRModel(name: "live")
+        let server = TestServer(discovered: [], batch: descriptor("final", family: .cohereTranscribe2), live: live)
+        let response = routeRequest(HTTPRequest(
+            method: "POST", path: "/v1/audio/transcriptions/stream",
+            headers: ["content-type": "application/json"],
+            body: try JSONSerialization.data(withJSONObject: ["stream_config": ["contextual_strings": ["Yuwp", "Oppi"]]])
+        ), context: server.context)
+        #expect(response.status == 200)
+        #expect(try body(response)["context_applied"] as? Bool == false)
+        #expect(live.sessionHints == [["Yuwp", "Oppi"]])
+    }
+
+    /// Corrections while the user speaks stay on the live model; only the stop pass
+    /// runs on the separate final model.
+    @Test func midSessionCorrectionsStayOnTheLiveModel() throws {
+        let server = TestServer(discovered: [], live: CorrectingLiveModel())
+        let sid = server.manager.create().sessionID
+        let fed = try #require(server.manager.feed(sid, pcmData: Data(count: 2 * ASRAudio.sampleRate * 2)))
+        #expect(fed["text"] as? String == "corrected by live")
+        let stopped = try #require(server.manager.stop(sid))
+        #expect(stopped["text"] as? String == "from batch")
+    }
+
     /// A live model without prompt context (Cohere) cannot read a dictation's hints,
     /// but the dictation still runs: create reports them unapplied, whatever the
     /// stop pass. Malformed hints are still refused.
@@ -461,13 +488,13 @@ struct ModelChoiceTests {
 
 #if YUWP_INTERNAL_DIAGNOSTICS
     /// R2T2's real stop path: `batch_model` names a model only when its text is the
-    /// final text, and a stop model the session chose replaces the live text even
-    /// when it is shorter.
+    /// final text, and a stop model other than the live one, chosen by the session
+    /// or configured, replaces the live text even when it is shorter.
     @Test(arguments: [
         // The chosen model's shorter text wins.
         ("cohere-transcribe-2-nano", nil, "from cohere-transcribe-2-nano", "cohere-transcribe-2-nano" as String?),
-        // The configured R2T2 batch pass never shortens the live text, and is then not named.
-        (nil, nil, seededLiveText, nil),
+        // So does the configured final model's.
+        (nil, nil, "from batch", "batch"),
         // A stop model that throws or returns nothing usable leaves the live text.
         ("cohere-transcribe-2-nano", "throws", seededLiveText, nil),
         ("cohere-transcribe-2-nano", " ", seededLiveText, nil),
@@ -480,38 +507,131 @@ struct ModelChoiceTests {
         case "throws": LoadLog(failingTranscripts: ["cohere-transcribe-2-nano"])
         case let reply?: LoadLog(transcripts: ["cohere-transcribe-2-nano": reply])
         }
-        let server = TestServer(discovered: [nano()], loads: loads, live: try SeededR2T2Model())
+        let server = TestServer(discovered: [nano()], loads: loads, live: try SeededLiveModel())
         let sid = server.manager.create(model: model).sessionID
         let stopped = try #require(server.manager.stop(sid))
         #expect(stopped["text"] as? String == text)
         #expect(stopped["batch_model"] as? String == batchModel)
     }
+
+    /// A separate final model runs on every take, past the 12 s live-batch cap too,
+    /// for both live decode loops (R2T2 stable prefix, Qwen3 rollback), and its text
+    /// replaces the live text even when it is shorter.
+    @Test(arguments: [ASRModelFamily.confucius4R2T2, .qwen3ASR], [2, 20])
+    func aSeparateFinalModelReplacesTheLiveTextOnEveryTake(family: ASRModelFamily, seconds: Int) throws {
+        let server = TestServer(
+            discovered: [], batchReply: "short final", live: try SeededLiveModel(family: family, seconds: seconds)
+        )
+        let stopped = try #require(server.manager.stop(server.manager.create().sessionID))
+        #expect(stopped["text"] as? String == "short final")
+        #expect(stopped["batch_model"] as? String == "batch")
+    }
+
+    /// A final model that returns nothing usable (blank, or only R2T2's language
+    /// header) leaves the live text, on a take long enough that the pass now runs.
+    @Test(arguments: [ASRModelFamily.confucius4R2T2, .qwen3ASR], [" ", "language English<asr_text>"])
+    func aSeparateFinalModelWithNothingUsableLeavesTheLiveText(family: ASRModelFamily, reply: String) throws {
+        let server = TestServer(
+            discovered: [], batchReply: reply, live: try SeededLiveModel(family: family, seconds: 20)
+        )
+        let stopped = try #require(server.manager.stop(server.manager.create().sessionID))
+        #expect(stopped["text"] as? String == seededLiveText)
+        #expect(stopped["batch_model"] == nil)
+    }
+
+    /// With the live model as the final pass, R2T2 keeps its rules: the pass runs only
+    /// on takes up to 12 s, and its text never shortens the live text.
+    @Test(arguments: [
+        (2, seededLiveText + " and then some", seededLiveText + " and then some"),
+        (2, "short", seededLiveText),
+        (20, seededLiveText + " and then some", seededLiveText),
+    ])
+    func theLiveModelAsFinalPassKeepsR2T2sStopRules(seconds: Int, reply: String, text: String) throws {
+        let server = TestServer(
+            discovered: [], batchIsLive: true, live: try SeededLiveModel(seconds: seconds, reply: reply)
+        )
+        let stopped = try #require(server.manager.stop(server.manager.create().sessionID))
+        #expect(stopped["text"] as? String == text)
+    }
 #endif
+}
+
+/// A live model whose session corrects its text mid-dictation through the batch
+/// role it was given, as Qwen3's pause commits and stall refreshes do.
+private final class CorrectingLiveModel: LiveASRModel, @unchecked Sendable {
+    let descriptor = ASRModelDescriptor(
+        family: .qwen3ASR, directory: URL(fileURLWithPath: "/models/live"), weightBytes: 0
+    )
+
+    func makeLiveSession(
+        config: StreamConfig, language: String?, vocabularyHints: [String], systemContext: String?,
+        batchTranscriber: (any BatchASRTranscriber)?
+    ) -> any LiveTranscriptionSession {
+        MockCorrectingSession(batch: batchTranscriber ?? self)
+    }
+
+    func transcribe(audio: [Float], request: BatchASRRequest) throws -> TranscriptionResult {
+        TranscriptionResult(text: "corrected by live", language: nil, audioDuration: 0, processingTime: 0)
+    }
+
+    func warmup() throws {}
+}
+
+private final class MockCorrectingSession: LiveTranscriptionSession, @unchecked Sendable {
+    private let batch: any BatchASRTranscriber
+    private var text = ""
+
+    init(batch: any BatchASRTranscriber) { self.batch = batch }
+
+    func processChunk(_ audioChunk: [Float], speechHint: SpeechActivityHint?) -> ChunkResult {
+        text = (try? batch.transcribe(audio: audioChunk, request: BatchASRRequest()))?.text ?? text
+        return ChunkResult(text: text, isPartial: true)
+    }
+
+    func committedSegmentText() -> String { text }
+    func activeSegmentText() -> String { "" }
+    func finalText() -> String { text }
+
+    func finishOnStop(pendingAudio: [Float], speechHint: SpeechActivityHint?) -> StopFinishResult {
+        let batchText = (try? batch.transcribe(audio: pendingAudio, request: BatchASRRequest()))?.text
+        text = batchText ?? text
+        return StopFinishResult(
+            text: text, skippedProvisionalDecode: false, usedFallbackDecode: false,
+            pendingSampleCount: pendingAudio.count, sessionSampleCount: 0, stopPassAdopted: batchText != nil
+        )
+    }
+
+    func finalize() -> String { finishOnStop(pendingAudio: [], speechHint: nil).text }
+    var processedChunkCount: Int { 0 }
 }
 
 #if YUWP_INTERNAL_DIAGNOSTICS
 private let seededLiveText = "a much longer live transcript that R2T2 streamed while the user spoke"
 
-/// R2T2's stable-prefix session on a tiny Qwen3 model, seeded with two seconds
-/// of speech and its live text, so a stop runs the real finalize path.
-private final class SeededR2T2Model: LiveASRModel, @unchecked Sendable {
-    let descriptor = ASRModelDescriptor(
-        family: .confucius4R2T2, directory: URL(fileURLWithPath: "/models/live"), weightBytes: 0
-    )
+/// A real `StreamingSession` on a tiny Qwen3 model, seeded with `seconds` of speech
+/// and its live text, so a stop runs the real finalize path: R2T2's stable prefix,
+/// or Qwen3's rollback loop with its pause and stop batch passes.
+private final class SeededLiveModel: LiveASRModel, @unchecked Sendable {
+    let descriptor: ASRModelDescriptor
     private let tiny: Qwen3ASRTranscriber
+    private let seconds: Int
+    private let reply: String
 
-    init() throws {
+    init(family: ASRModelFamily = .confucius4R2T2, seconds: Int = 2, reply: String = "from live") throws {
+        descriptor = ASRModelDescriptor(family: family, directory: URL(fileURLWithPath: "/models/live"), weightBytes: 0)
         tiny = try makeTinyQwen3Transcriber()
+        self.seconds = seconds
+        self.reply = reply
     }
 
     func makeLiveSession(
         config: StreamConfig, language: String?, vocabularyHints: [String], systemContext: String?,
         batchTranscriber: (any BatchASRTranscriber)?
     ) -> any LiveTranscriptionSession {
-        #expect(config.isStablePrefix)
+        #expect(config.isStablePrefix == (descriptor.family == .confucius4R2T2))
         let session = StreamingSession(transcriber: tiny, batchTranscriber: batchTranscriber, config: config)
         session.seedStopTailTestState(
-            sessionAndActiveSampleCount: 2 * ASRAudio.sampleRate,
+            sessionAndActiveSampleCount: seconds * ASRAudio.sampleRate,
             evidence: SpeechEvidence(
                 hasSpeechActivityHints: true,
                 vadSpeechDurationSec: SpeechEvidence.minimumVADSpeechDurationSec,
@@ -524,7 +644,7 @@ private final class SeededR2T2Model: LiveASRModel, @unchecked Sendable {
     }
 
     func transcribe(audio: [Float], request: BatchASRRequest) throws -> TranscriptionResult {
-        TranscriptionResult(text: "from live", language: nil, audioDuration: 0, processingTime: 0)
+        TranscriptionResult(text: reply, language: nil, audioDuration: 0, processingTime: 0)
     }
 
     func warmup() throws {}
@@ -667,24 +787,27 @@ private struct TestServer {
     init(
         discovered: [InstalledASRModel], budgetGigabytes: Double = 100, batchRetranscribe: Bool = true,
         aligner: ForcedAligner? = nil, audio: [Float] = Array(repeating: 0, count: 16_000),
-        batch: ASRModelDescriptor = descriptor("batch"), keepLoaded: [InstalledASRModel] = [],
+        batch: ASRModelDescriptor = descriptor("batch"), batchReply: String? = nil, batchIsLive: Bool = false,
+        keepLoaded: [InstalledASRModel] = [],
         loads: LoadLog = LoadLog(), live: (any LiveASRModel)? = nil, activeModelID: String? = nil
     ) {
         self.loads = loads
         let live = live ?? MockLiveASRModel(name: "live")
         self.live = live
-        batchModel = StubModel(descriptor: batch)
+        batchModel = StubModel(descriptor: batch, text: batchReply)
+        // `--batch-model` naming the live model: the server reuses the live weights.
+        let batchRole: any BatchASRTranscriber = batchIsLive ? live : batchModel
         let models = ASRModelPool(
-            budgetBytes: gigabytes(budgetGigabytes), keptLoaded: [live, batchModel], keepLoaded: keepLoaded,
+            budgetBytes: gigabytes(budgetGigabytes), keptLoaded: [live, batchRole], keepLoaded: keepLoaded,
             discover: { discovered }, load: loads.load
         )
         manager = StreamingSessionManager(
-            transcriber: live, batchTranscriber: batchModel, models: models, batchRetranscribeEnabled: batchRetranscribe
+            transcriber: live, batchTranscriber: batchRole, models: models, batchRetranscribeEnabled: batchRetranscribe
         )
         let audioReads = audioReads
         context = ASRRouteContext(
             manager: manager, aligner: aligner, vad: nil,
-            roles: ASRModelRoles(live: live.descriptor, batch: batchModel.descriptor),
+            roles: ASRModelRoles(live: live.descriptor, batch: batchRole.descriptor),
             activeModelID: activeModelID,
             batchRetranscribeEnabled: batchRetranscribe,
             loadAudio: { _ in

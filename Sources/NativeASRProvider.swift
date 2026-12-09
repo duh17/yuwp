@@ -256,6 +256,8 @@ private struct ASRServerConfiguration: Sendable, Equatable {
     /// Models kept in memory beside the dictation model (`--keep-loaded`).
     var keepLoadedModels: [String] = []
     var batchCommitEnabled: Bool = true
+    /// The final pass model's spec; nil runs the final pass on the dictation model.
+    var finalPassModel: String?
     var diagnosticLoggingEnabled: Bool = false
     var saveRecordings: Bool = false
     var recordingsDir: URL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -351,11 +353,15 @@ private actor NativeASRServerLifecycle {
             "--host", bindHost,
             "--parent-pid", "\(ProcessInfo.processInfo.processIdentifier)",
         ]
-        if configuration.batchCommitEnabled {
-            arguments += ["--batch-model", transcriptionModelPath]
-        } else {
-            arguments += ["--disable-batch-retranscribe"]
+        if configuration.batchCommitEnabled, let finalPassModel = configuration.finalPassModel,
+           NativeASRProvider.resolveModelPath(finalPassModel) == nil {
+            yuwpLog("Final pass model not found: \(finalPassModel); the dictation model runs the final pass")
         }
+        arguments += NativeASRProvider.batchRoleArguments(
+            batchCommitEnabled: configuration.batchCommitEnabled,
+            finalPassModel: configuration.finalPassModel,
+            transcriptionModelPath: transcriptionModelPath
+        )
         arguments += NativeASRProvider.keepLoadedArguments(
             configuration.keepLoadedModels, transcriptionModelPath: transcriptionModelPath
         )
@@ -611,6 +617,12 @@ final class NativeASRProvider: SttProvider {
         set { configuration.batchCommitEnabled = newValue }
     }
 
+    /// The final pass model's spec; nil runs the final pass on the dictation model.
+    var finalPassModel: String? {
+        get { configuration.finalPassModel }
+        set { configuration.finalPassModel = newValue }
+    }
+
     /// Whether app/server diagnostic stderr logging is enabled.
     var diagnosticLoggingEnabled: Bool {
         get { configuration.diagnosticLoggingEnabled }
@@ -757,6 +769,18 @@ final class NativeASRProvider: SttProvider {
             paths.append(path)
         }
         return paths.flatMap { ["--keep-loaded", $0] }
+    }
+
+    /// The batch role: off with the final accuracy pass, else `--batch-model` with the final pass
+    /// model when it is on this Mac and the dictation model otherwise. The server keeps it loaded.
+    nonisolated static func batchRoleArguments(
+        batchCommitEnabled: Bool,
+        finalPassModel: String?,
+        transcriptionModelPath: String,
+        resolve: (String) -> String? = resolveModelPath
+    ) -> [String] {
+        guard batchCommitEnabled else { return ["--disable-batch-retranscribe"] }
+        return ["--batch-model", finalPassModel.flatMap(resolve) ?? transcriptionModelPath]
     }
 
     nonisolated static func argumentsByAddingAligner(

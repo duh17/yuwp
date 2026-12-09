@@ -1,4 +1,4 @@
-import ASRServerSupport
+@testable import ASRServerSupport
 import Foundation
 import MLX
 import NativeASR
@@ -901,6 +901,25 @@ struct CohereTranscribeTests {
         // No live step ran, so only a batch pass could produce text: it is skipped.
         #expect(session(nil).finishOnStop(pendingAudio: audio, speechHint: nil).text.isEmpty)
         #expect(batch.passes.count == 1)
+    }
+
+    /// A separate final pass model that returns nothing leaves the live transcript,
+    /// through the server's stop as a dictation runs it.
+    @Test(.enabled(if: !CohereCheckpoint.available.isEmpty), arguments: CohereCheckpoint.available)
+    func emptySeparateFinalPassLeavesTheLiveTranscript(_ checkpoint: CohereCheckpoint) throws {
+        let manager = StreamingSessionManager(
+            transcriber: try checkpoint.loadTranscriber(),
+            batchTranscriber: MockBatchTranscriber(name: "final", text: " ")
+        )
+        let sid = manager.create(language: "en").sessionID
+        let pcm = try loadAudioFile(Self.jfk).reduce(into: Data()) { data, sample in
+            withUnsafeBytes(of: Int16(max(-1, min(1, sample)) * 32_767).littleEndian) { data.append(contentsOf: $0) }
+        }
+        let live = try #require(manager.feed(sid, pcmData: pcm)?["text"] as? String)
+        #expect(!live.isEmpty)
+        let stopped = try #require(manager.stop(sid))
+        #expect(stopped["text"] as? String == live)
+        #expect(stopped["batch_model"] == nil)
     }
 
     /// Unhinted Japanese is the case that says the session has to agree on

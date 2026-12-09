@@ -108,7 +108,10 @@ struct ConfigMigrationTests {
         let config = Config(defaults: defaults)
         #expect(config.transcriptionModel == "saved-streaming")
         #expect(!config.batchCommitEnabled)
+        // The legacy batch key is a migration source for the dictation model, never the final pass model.
+        #expect(config.finalPassModel == nil)
     }
+
 
     @Test @MainActor func keyBindingDescriptionsAreReadable() {
         #expect(KeyBinding.ctrlBacktick.description == "Ctrl+`")

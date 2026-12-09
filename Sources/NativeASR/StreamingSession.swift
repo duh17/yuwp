@@ -964,9 +964,23 @@ public final class StreamingSession: @unchecked Sendable {
         )
     }
 
-    /// True while the stop pass runs on a model the session chose.
-    private var runsChosenStopModel: Bool {
-        (batchTranscriber as? StopPassBatchRole)?.runsChosenStopModel == true
+    /// True while the stop pass runs on a model other than the live model.
+    private var runsSeparateStopModel: Bool {
+        (batchTranscriber as? StopPassBatchRole)?.runsSeparateStopModel == true
+    }
+
+    /// A segment was committed, so the take held speech before its active segment.
+    private var hasCommittedText: Bool {
+        !committedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// The stop pass's text when it may become the final text. A separate stop
+    /// model's text counts once its meta is stripped and something is left; the
+    /// live model's own pass keeps its text as it came.
+    private func stopPassText(_ text: String) -> String? {
+        guard runsSeparateStopModel else { return text }
+        let stripped = StablePrefixCommitter.stripMeta(text).trimmingCharacters(in: .whitespacesAndNewlines)
+        return stripped.isEmpty ? nil : stripped
     }
 
     private func stopTailPlan(
@@ -983,7 +997,9 @@ public final class StreamingSession: @unchecked Sendable {
             hasSpeech: hasSpeech,
             sessionAudioSampleCount: sessionAudioBuffer.count,
             activeAudioSampleCount: audioBuffer.count,
-            config: config
+            config: config,
+            separateStopModel: runsSeparateStopModel,
+            hasCommittedText: hasCommittedText
         )
     }
 
@@ -998,7 +1014,9 @@ public final class StreamingSession: @unchecked Sendable {
         hasSpeech: Bool,
         sessionAudioSampleCount: Int,
         activeAudioSampleCount: Int,
-        config: StreamConfig
+        config: StreamConfig,
+        separateStopModel: Bool = false,
+        hasCommittedText: Bool = false
     ) -> StopTailPlan {
         guard !pendingAudio.isEmpty else { return .finalizeOnly }
         let stats = Self.computeAudioStats(pendingAudio)
@@ -1022,7 +1040,9 @@ public final class StreamingSession: @unchecked Sendable {
             config: config,
             sessionAudioSampleCount: sessionAfter,
             activeAudioSampleCount: activeAfter,
-            activeSpeechEvidence: evidence
+            activeSpeechEvidence: evidence,
+            separateStopModel: separateStopModel,
+            hasCommittedText: hasCommittedText
         )
         return StopTailExecutor.plan(
             StopTailPlanInputs(
@@ -1071,10 +1091,12 @@ public final class StreamingSession: @unchecked Sendable {
             config: config,
             sessionAudioSampleCount: sessionAudioBuffer.count,
             activeAudioSampleCount: audioBuffer.count,
-            activeSpeechEvidence: activeSpeechEvidence
+            activeSpeechEvidence: activeSpeechEvidence,
+            separateStopModel: runsSeparateStopModel,
+            hasCommittedText: hasCommittedText
         ) {
         case .fullSession:
-            guard let fullText = batchRetranscribeFullSession(),
+            guard let fullText = batchRetranscribeFullSession().flatMap(stopPassText),
                   StopTailExecutor.isUsableBatchText(fullText) else { return nil }
             committedText = fullText
             rawTokens = []
@@ -1119,10 +1141,12 @@ public final class StreamingSession: @unchecked Sendable {
             config: config,
             sessionAudioSampleCount: sessionAudioBuffer.count,
             activeAudioSampleCount: audioBuffer.count,
-            activeSpeechEvidence: activeSpeechEvidence
+            activeSpeechEvidence: activeSpeechEvidence,
+            separateStopModel: runsSeparateStopModel,
+            hasCommittedText: hasCommittedText
         ) {
         case .fullSession:
-            if let fullText = batchRetranscribeFullSession() {
+            if let fullText = batchRetranscribeFullSession().flatMap(stopPassText) {
                 committedText = fullText
                 rawTokens = []
                 lastText = committedText
@@ -1145,11 +1169,35 @@ public final class StreamingSession: @unchecked Sendable {
         return appendActiveTextFallback()
     }
 
+    /// On the live model the stop pass covers the trailing segment (the whole take
+    /// when opted in), gated on its speech. A separate final model transcribes the
+    /// whole take, however long, once the take held speech: what the live model's
+    /// pass needs, or an earlier committed segment.
     static func stopBatchStrategy(
         config: StreamConfig,
         sessionAudioSampleCount: Int,
         activeAudioSampleCount: Int,
-        activeSpeechEvidence: SpeechEvidence = SpeechEvidence()
+        activeSpeechEvidence: SpeechEvidence = SpeechEvidence(),
+        separateStopModel: Bool = false,
+        hasCommittedText: Bool = false
+    ) -> StopBatchStrategy {
+        let liveModelStrategy = liveModelStopBatchStrategy(
+            config: config,
+            sessionAudioSampleCount: sessionAudioSampleCount,
+            activeAudioSampleCount: activeAudioSampleCount,
+            activeSpeechEvidence: activeSpeechEvidence
+        )
+        guard separateStopModel else { return liveModelStrategy }
+        let heldSpeech = liveModelStrategy != .none
+            || (config.batchRetranscribe && hasCommittedText && sessionAudioSampleCount >= ASRAudio.sampleRate)
+        return heldSpeech ? .fullSession : .none
+    }
+
+    private static func liveModelStopBatchStrategy(
+        config: StreamConfig,
+        sessionAudioSampleCount: Int,
+        activeAudioSampleCount: Int,
+        activeSpeechEvidence: SpeechEvidence
     ) -> StopBatchStrategy {
         guard config.batchRetranscribe else { return .none }
 
@@ -1595,18 +1643,20 @@ public final class StreamingSession: @unchecked Sendable {
         }
         displayText = flushed
         // Default stop result is flushed live text. Full-session batch is a
-        // stop-only overlay for short sessions with speech evidence; live
-        // pause-batch stays off because `batchRetranscribe` is false.
+        // stop-only overlay for sessions with speech evidence (short ones on the
+        // live model); live pause-batch stays off because `batchRetranscribe` is false.
+        let separateStopModel = runsSeparateStopModel
         if Self.stablePrefixStopBatchStrategy(
             sessionAudioSampleCount: sessionAudioBuffer.count,
-            activeSpeechEvidence: activeSpeechEvidence
+            activeSpeechEvidence: activeSpeechEvidence,
+            separateStopModel: separateStopModel
         ) == .fullSession,
            let batchText = batchRetranscribeFullSession(),
            StopTailExecutor.isUsableBatchText(batchText) {
             let batch = StablePrefixCommitter.stripMeta(batchText).trimmingCharacters(in: .whitespacesAndNewlines)
-            // A stop model the session chose replaces the live text. R2T2 re-decoding
+            // A separate final model's text replaces the live text. R2T2 re-decoding
             // its own audio never shortens it.
-            let chosen = runsChosenStopModel && !batch.isEmpty
+            let chosen = separateStopModel && !batch.isEmpty
                 ? batch
                 : Self.preferStopBatch(streamed: committedText, batch: batchText)
             stopPassAdopted = !batch.isEmpty && chosen == batch
@@ -1622,12 +1672,15 @@ public final class StreamingSession: @unchecked Sendable {
 
     /// R2T2 stop-only accuracy pass. Live decode stays append-only because
     /// `batchRetranscribe` is false; this gate is independent of Qwen pause-batch.
+    /// On the live model it runs only on takes up to the live-batch cap; a
+    /// separate final model runs on every take with speech.
     static func stablePrefixStopBatchStrategy(
         sessionAudioSampleCount: Int,
-        activeSpeechEvidence: SpeechEvidence
+        activeSpeechEvidence: SpeechEvidence,
+        separateStopModel: Bool = false
     ) -> StopBatchStrategy {
         guard sessionAudioSampleCount > 0,
-              sessionAudioSampleCount <= maxLiveBatchSegmentSamples,
+              separateStopModel || sessionAudioSampleCount <= maxLiveBatchSegmentSamples,
               activeSpeechEvidence.hasEnoughSpeech else {
             return .none
         }

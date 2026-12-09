@@ -69,6 +69,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         p.transcriptionModel = Config.shared.transcriptionModel
         p.keepLoadedModels = Config.shared.keepLoadedModels
         p.batchCommitEnabled = Config.shared.batchCommitEnabled
+        p.finalPassModel = Config.shared.finalPassModel
         p.diagnosticLoggingEnabled = Config.shared.diagnosticLoggingEnabled
         return p
     }()
@@ -304,6 +305,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         asrProvider.transcriptionModel = shared.transcriptionModel
         asrProvider.keepLoadedModels = shared.keepLoadedModels
         asrProvider.batchCommitEnabled = shared.batchCommitEnabled
+        asrProvider.finalPassModel = shared.finalPassModel
         asrProvider.asrTransport = shared.asrTransport
         asrProvider.serverMode = shared.serverMode
         asrProvider.port = shared.serverPort
@@ -739,6 +741,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             store.onBatchCommitChange = { [weak self] enabled in
                 self?.setBatchCommitEnabled(enabled)
             }
+            store.onFinalPassModelChange = { [weak self] spec in
+                self?.applyFinalPassModel(spec)
+            }
             store.onApplyModelSpec = { [weak self] spec in
                 self?.applyModelSpec(spec)
             }
@@ -1129,6 +1134,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             keepLoadedModels: Config.shared.keepLoadedModels,
             modelListDownload: modelListDownload,
             batchCommitEnabled: Config.shared.batchCommitEnabled,
+            finalPassModel: Config.shared.finalPassModel,
             transcriptionDownloadStatus: transcriptionDownloadStatus,
             alignerDownloadStatus: alignerDownloadStatus,
             isModelDownloadInProgress: activeDownload != nil,
@@ -1319,6 +1325,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshInstalledModels()
         syncAppStateFromConfig()
         restartProviderForSettingsChange()
+    }
+
+    /// Runs the final pass on this model (nil: the dictation model) and restarts the server to load it.
+    private func applyFinalPassModel(_ spec: String?) {
+        guard spec != Config.shared.finalPassModel else {
+            syncSettingsWindow()
+            return
+        }
+        Config.shared.finalPassModel = spec
+        asrProvider.finalPassModel = spec
+        syncSettingsWindow()
+        restartProviderForSettingsChange()
+        yuwpLog("Final pass model: \(spec ?? "same as live model")")
     }
 
     /// Keeps these models in memory beside the dictation model and restarts the server to load them.
