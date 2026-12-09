@@ -186,10 +186,10 @@ struct CohereEncoderBlock {
 /// are one kernel, and the encoder's residual scale (0.5, a power of two: exact)
 /// is folded into the down projection.
 struct CohereFeedForward {
-    private let gateUp: MLXArray
+    let gateUp: MLXArray
     /// The gate and up biases, when the module has them.
     private let gateUpBias: (gate: MLXArray, up: MLXArray)?
-    private let down: CohereLinear
+    let down: CohereLinear
 
     init(
         prefix: String, bias use: CohereWeights.Bias = .optional, outputScale: Float = 1, weights: CohereWeights

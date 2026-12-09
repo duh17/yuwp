@@ -176,6 +176,7 @@ enum CohereTranscribeError: LocalizedError, Equatable {
     case unusableTokenizer(String)
     case alignmentLayerOutOfRange(layer: Int, encoderLayers: Int)
     case unsupportedAlignmentActivation(String)
+    case unsupportedDecoderShape
 
     var errorDescription: String? {
         switch self {
@@ -202,6 +203,8 @@ enum CohereTranscribeError: LocalizedError, Equatable {
                 + "\(encoderLayers)"
         case .unsupportedAlignmentActivation(let activation):
             return "Cohere Transcribe 2 alignment_head_config.hidden_act is \(activation); this port runs gelu"
+        case .unsupportedDecoderShape:
+            return "Cohere Transcribe 2 decoder_config has a shape this port's decoder kernels do not run"
         }
     }
 }

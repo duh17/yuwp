@@ -403,8 +403,7 @@ public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
     /// the GPU and feeds the next step's embedding without a host round trip;
     /// steps are queued with `asyncEval`, and the host reads each token
     /// `lookahead` steps behind the newest, so only the end-of-text check waits.
-    /// The ids are those of a host `argMax` per step; the steps queued past the
-    /// end are wasted work.
+    /// The steps queued past the end are wasted work.
     func greedyDecode(
         cross: CohereDecoder.CrossState, prompt: [Int], limit: Int, lookahead: Int, stopOnRepetition: Bool
     ) -> GreedyDecode {
@@ -412,7 +411,7 @@ public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
         guard limit > 0 else { return result }
         var cache = decoder.makeCache()
         let prefillStart = Date()
-        var next = argMax(decoder(inputIDs: prompt.map(Int32.init), cache: &cache, cross: cross), axis: -1)
+        var next = decoder.prefill(prompt.map(Int32.init), cache: &cache, cross: cross)
         eval(next)
         result.prefillMs = Date().timeIntervalSince(prefillStart) * 1000
 
@@ -422,13 +421,13 @@ public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
         var produced = 1
         while !pending.isEmpty {
             while pending.count <= lookahead, produced < limit {
-                next = argMax(decoder(inputIDs: next.reshaped(1), cache: &cache, cross: cross), axis: -1)
+                next = decoder.step(next, cache: &cache, cross: cross)
                 asyncEval(next)
                 pending.append(next)
                 produced += 1
                 result.steps += 1
             }
-            let token = pending.removeFirst().item(Int.self)
+            let token = CohereDecoder.tokenID(pending.removeFirst().item(UInt32.self))
             if token == config.decoder.eosTokenID { break }
             result.tokens.append(token)
             if stopOnRepetition, Self.isRepeating(result.tokens) { break }

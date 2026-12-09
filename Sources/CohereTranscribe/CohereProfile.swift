@@ -113,26 +113,26 @@ extension CohereTranscriber {
         profile.promptTokens = prompt.count
         let limit = decoder.maxSequenceLength - prompt.count
         var cache = decoder.makeCache()
-        var logits = decoder(inputIDs: prompt.map(Int32.init), cache: &cache, cross: cross)
+        var next = decoder.prefill(prompt.map(Int32.init), cache: &cache, cross: cross)
         profile.prefillBuildMs = lap()
-        eval(logits)
+        eval(next)
         profile.prefillEvalMs = lap()
         profile.syncs += 1
 
         var generated: [Int] = []
         while generated.count < limit {
-            let next = argMax(logits, axis: -1).item(Int.self)
+            let token = CohereDecoder.tokenID(next.item(UInt32.self))
             profile.decodeSyncMs += lap()
             profile.decodeSyncThreadCPUMs += lapCPUMs
             profile.syncs += 1
-            if next == config.decoder.eosTokenID { break }
-            generated.append(next)
+            if token == config.decoder.eosTokenID { break }
+            generated.append(token)
             guard generated.count < limit else { break }
-            logits = decoder(inputIDs: [Int32(next)], cache: &cache, cross: cross)
+            next = decoder.step(next, cache: &cache, cross: cross)
             profile.decodeBuildMs += lap()
             profile.decodeBuildThreadCPUMs += lapCPUMs
             if generated.count == 1 {
-                profile.decoderStepPrimitives = Self.primitives([logits])
+                profile.decoderStepPrimitives = Self.primitives([next])
                 _ = lap()
             }
         }
