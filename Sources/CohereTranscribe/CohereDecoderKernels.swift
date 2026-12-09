@@ -50,11 +50,9 @@ import MLX
 /// compiled in.
 struct CohereDecoderKernels {
     private let config: CohereTranscribeConfig.Decoder
-    private let normStore: MLXFast.MLXFastKernel
-    private let embedNormStore: MLXFast.MLXFastKernel
-    private let residual: MLXFast.MLXFastKernel
-    private let normSwiGLU: MLXFast.MLXFastKernel
-    private let normArgmax: MLXFast.MLXFastKernel
+    /// The matrix-vector products over dense and over quantized weights.
+    private let dense: Products
+    private let quantized: Products
     private let selfAttention: MLXFast.MLXFastKernel
     private let crossAttention: MLXFast.MLXFastKernel
 
@@ -77,89 +75,107 @@ struct CohereDecoderKernels {
             && vocabulary <= 65536 && vocabulary % (rowsPerSimdgroup * argmaxSimdgroups) == 0
     }
 
+    /// Quantized products read 32 columns per lane, 1,024 per simdgroup pass.
+    static func supportsQuantized(_ config: CohereTranscribeConfig.Decoder) -> Bool {
+        config.hiddenSize % 1024 == 0 && config.intermediateSize % 1024 == 0
+            && (config.heads * config.headDim) % 1024 == 0
+    }
+
+    /// One kernel per product shape, over one weight format.
+    private struct Products {
+        let normStore: MLXFast.MLXFastKernel
+        let embedNormStore: MLXFast.MLXFastKernel
+        let residual: MLXFast.MLXFastKernel
+        let normSwiGLU: MLXFast.MLXFastKernel
+        let normArgmax: MLXFast.MLXFastKernel
+
+        init(quantized: Bool, header: String) {
+            let suffix = quantized ? "_q" : ""
+            let weights = quantized ? ["w", "scales", "biases"] : ["w"]
+            func matvec(
+                _ name: String, inputs: [String], outputs: [String], atomic: Bool = false,
+                _ input: MatvecInput, _ epilogue: MatvecEpilogue
+            ) -> MLXFast.MLXFastKernel {
+                MLXFast.metalKernel(
+                    name: name + suffix, inputNames: weights + inputs, outputNames: outputs,
+                    source: CohereDecoderKernels.matvecSource(input: input, epilogue: epilogue, quantized: quantized),
+                    header: header, atomicOutputs: atomic
+                )
+            }
+            normStore = matvec("cohere_dec_norm_matvec", inputs: ["x", "norm_w"], outputs: ["y"], .normalized, .store)
+            embedNormStore = matvec(
+                "cohere_dec_embed_norm_matvec", inputs: ["table", "token", "norm_w"], outputs: ["y", "x_out"],
+                .embedding, .store
+            )
+            residual = matvec("cohere_dec_matvec_residual", inputs: ["x", "res"], outputs: ["y"], .plain, .residual)
+            normSwiGLU = matvec(
+                "cohere_dec_norm_matvec_swiglu", inputs: ["x", "norm_w"], outputs: ["y"], .normalized, .swiGLU)
+            normArgmax = matvec(
+                "cohere_dec_norm_matvec_argmax", inputs: ["x", "norm_w"], outputs: ["y"], atomic: true,
+                .normalized, .argmax
+            )
+        }
+    }
+
     init(config: CohereTranscribeConfig.Decoder) {
         self.config = config
         let eps = String(format: "%.9e", config.rmsNormEps)
         let log2Base = String(format: "%.9e", Foundation.log2(Double(config.ropeTheta)))
         let header = Self.header(eps: eps)
-        func matvec(_ name: String, inputs: [String], outputs: [String], atomic: Bool = false, _ body: String)
-            -> MLXFast.MLXFastKernel
-        {
-            MLXFast.metalKernel(
-                name: name, inputNames: inputs, outputNames: outputs, source: body, header: header,
-                atomicOutputs: atomic
-            )
-        }
-        normStore = matvec(
-            "cohere_dec_norm_matvec", inputs: ["w", "x", "norm_w"], outputs: ["y"],
-            Self.matvecSource(input: .normalized, epilogue: .store)
-        )
-        embedNormStore = matvec(
-            "cohere_dec_embed_norm_matvec", inputs: ["w", "table", "token", "norm_w"], outputs: ["y", "x_out"],
-            Self.matvecSource(input: .embedding, epilogue: .store)
-        )
-        residual = matvec(
-            "cohere_dec_matvec_residual", inputs: ["w", "x", "res"], outputs: ["y"],
-            Self.matvecSource(input: .plain, epilogue: .residual)
-        )
-        normSwiGLU = matvec(
-            "cohere_dec_norm_matvec_swiglu", inputs: ["w", "x", "norm_w"], outputs: ["y"],
-            Self.matvecSource(input: .normalized, epilogue: .swiGLU)
-        )
-        normArgmax = matvec(
-            "cohere_dec_norm_matvec_argmax", inputs: ["w", "x", "norm_w"], outputs: ["y"], atomic: true,
-            Self.matvecSource(input: .normalized, epilogue: .argmax)
-        )
+        dense = Products(quantized: false, header: header)
+        quantized = Products(quantized: true, header: header)
         selfAttention = MLXFast.metalKernel(
             name: "cohere_dec_self_attention",
-            inputNames: ["qkv", "q_w", "k_w", "cache_k", "cache_v", "offset"], outputNames: ["out"],
+            inputNames: ["qkv", "q_w", "k_w", "cache_k", "cache_v", "positions"], outputNames: ["out"],
             source: Self.selfAttentionSource(log2Base: log2Base), header: header + Self.attendSource
         )
         crossAttention = MLXFast.metalKernel(
             name: "cohere_dec_cross_attention",
-            inputNames: ["q", "q_w", "keys", "values"], outputNames: ["out"],
+            inputNames: ["q", "q_w", "keys", "values", "positions"], outputNames: ["out"],
             source: Self.crossAttentionSource, header: header + Self.attendSource
         )
     }
 
     // MARK: - Calls
 
-    /// `weight · rmsNorm(x)` (`weight` `(rows, cols)`), or with `embedding`, of
-    /// the token's embedding row, which it also returns as the residual stream.
-    func normProduct(_ weight: MLXArray, _ input: CohereDecoderStepInput, norm: CohereRMSNorm) -> (MLXArray, MLXArray) {
-        let rows = weight.dim(0)
+    private func products(_ matrix: CohereDecoderMatrix) -> Products {
+        matrix.bits == nil ? dense : quantized
+    }
+
+    /// `weight · rmsNorm(x)`, or with `embedding`, of the token's embedding row,
+    /// which it also returns as the residual stream.
+    func normProduct(
+        _ weight: CohereDecoderMatrix, _ input: CohereDecoderStepInput, norm: CohereRMSNorm
+    ) -> (MLXArray, MLXArray) {
         switch input {
         case .hidden(let x):
-            return (product(normStore, [weight, x, norm.weight], rows: rows, cols: weight.dim(1))[0], x)
+            return (product(products(weight).normStore, weight, [x, norm.weight], rows: weight.rows)[0], x)
         case .embedding(let table, let token):
             let outputs = product(
-                embedNormStore, [weight, table, token, norm.weight], rows: rows, cols: weight.dim(1),
-                extraOutput: [weight.dim(1)]
+                products(weight).embedNormStore, weight, [table, token, norm.weight], rows: weight.rows,
+                extraOutput: [weight.cols]
             )
             return (outputs[0], outputs[1])
         }
     }
 
     /// `residual + weight · x`, rounded once.
-    func residualProduct(_ weight: MLXArray, _ x: MLXArray, residual res: MLXArray) -> MLXArray {
-        product(residual, [weight, x, res], rows: weight.dim(0), cols: weight.dim(1))[0]
+    func residualProduct(_ weight: CohereDecoderMatrix, _ x: MLXArray, residual res: MLXArray) -> MLXArray {
+        product(products(weight).residual, weight, [x, res], rows: weight.rows)[0]
     }
 
     /// `silu(gate) * up` of the stacked `[gate; up]` product of `rmsNorm(x)`.
-    func normSwiGLUProduct(_ gateUp: MLXArray, _ x: MLXArray, norm: CohereRMSNorm) -> MLXArray {
-        product(normSwiGLU, [gateUp, x, norm.weight], rows: gateUp.dim(0) / 2, cols: gateUp.dim(1))[0]
+    func normSwiGLUProduct(_ gateUp: CohereDecoderMatrix, _ x: MLXArray, norm: CohereRMSNorm) -> MLXArray {
+        product(products(gateUp).normSwiGLU, gateUp, [x, norm.weight], rows: gateUp.rows / 2)[0]
     }
 
-    /// The greedy token of `table · rmsNorm(x)` as `CohereDecoder.packedToken`
-    /// packs it: the argmax of the logits rounded to the weights' dtype, the
-    /// lowest id on a tie.
-    func argmaxToken(_ table: MLXArray, _ x: MLXArray, norm: CohereRMSNorm) -> MLXArray {
-        let rows = table.dim(0)
-        let cols = table.dim(1)
-        return normArgmax(
-            [table, x, norm.weight],
-            template: [("T", table.dtype), ("K", cols), ("N", rows), ("R", Self.rowsPerSimdgroup)],
-            grid: (rows / Self.rowsPerSimdgroup * 32, 1, 1), threadGroup: (Self.argmaxSimdgroups * 32, 1, 1),
+    /// The greedy token of `head · rmsNorm(x)` as `CohereDecoder.packedToken`
+    /// packs it: the argmax of the logits rounded to the activations' dtype,
+    /// the lowest id on a tie.
+    func argmaxToken(_ head: CohereDecoderMatrix, _ x: MLXArray, norm: CohereRMSNorm) -> MLXArray {
+        products(head).normArgmax(
+            head.arrays + [x, norm.weight], template: template(head, rows: head.rows),
+            grid: (head.rows / Self.rowsPerSimdgroup * 32, 1, 1), threadGroup: (Self.argmaxSimdgroups * 32, 1, 1),
             outputShapes: [[1]], outputDTypes: [.uint32], initValue: 0
         )[0]
     }
@@ -168,30 +184,38 @@ struct CohereDecoderKernels {
     /// so it runs larger threadgroups than the other products.
     private static let argmaxSimdgroups = 8
 
+    private func template(_ matrix: CohereDecoderMatrix, rows: Int) -> [(String, any KernelTemplateArg)] {
+        var template: [(String, any KernelTemplateArg)] = [
+            ("T", matrix.dtype), ("K", matrix.cols), ("N", rows), ("R", Self.rowsPerSimdgroup),
+        ]
+        if let bits = matrix.bits { template += [("BITS", bits), ("G", matrix.groupSize)] }
+        return template
+    }
+
     private func product(
-        _ kernel: MLXFast.MLXFastKernel, _ inputs: [MLXArray], rows: Int, cols: Int, extraOutput: [Int]? = nil
+        _ kernel: MLXFast.MLXFastKernel, _ matrix: CohereDecoderMatrix, _ inputs: [MLXArray], rows: Int,
+        extraOutput: [Int]? = nil
     ) -> [MLXArray] {
-        let dtype = inputs[0].dtype
-        let rowsPerSimdgroup = rows % Self.rowsPerSimdgroup == 0 ? Self.rowsPerSimdgroup : 1
-        let threads = rows / rowsPerSimdgroup * 32
+        let threads = rows / Self.rowsPerSimdgroup * 32
         return kernel(
-            inputs,
-            template: [("T", dtype), ("K", cols), ("N", rows), ("R", rowsPerSimdgroup)],
+            matrix.arrays + inputs, template: template(matrix, rows: rows),
             grid: (threads, 1, 1), threadGroup: (min(threads, Self.simdgroups * 32), 1, 1),
             outputShapes: [[rows]] + (extraOutput.map { [$0] } ?? []),
-            outputDTypes: [dtype] + (extraOutput == nil ? [] : [dtype])
+            outputDTypes: [matrix.dtype] + (extraOutput == nil ? [] : [matrix.dtype])
         )
     }
 
-    /// Self-attention of one new token: q/k RMSNorm and RoPE at `offset`, the
-    /// new key and value written into the caches at `offset` (in place: the
-    /// caches are the decoder's own buffers), attention over positions
-    /// `0 ... offset`. `qkv` is the stacked projection; returns `(heads * headDim)`.
+    /// Self-attention of one new token: q/k RMSNorm and RoPE at `offset`
+    /// (`positions[0]`), the new key and value written into the caches at
+    /// `offset` (in place: the caches are the decoder's own buffers), attention
+    /// over positions `0 ... offset`. `qkv` is the stacked projection; returns
+    /// `(heads * headDim)`.
     func selfAttention(
-        qkv: MLXArray, qNorm: CohereRMSNorm, kNorm: CohereRMSNorm, cache: CohereDecoderCache.Layer, offset: MLXArray
+        qkv: MLXArray, qNorm: CohereRMSNorm, kNorm: CohereRMSNorm, cache: CohereDecoderCache.Layer,
+        positions: MLXArray
     ) -> MLXArray {
         selfAttention(
-            [qkv, qNorm.weight, kNorm.weight, cache.keys, cache.values, offset],
+            [qkv, qNorm.weight, kNorm.weight, cache.keys, cache.values, positions],
             template: [
                 ("T", qkv.dtype), ("HQ", config.heads), ("HKV", config.keyValueHeads), ("D", config.headDim),
                 ("L", cache.keys.dim(2)), ("NSG", Self.attentionSimdgroups),
@@ -203,11 +227,13 @@ struct CohereDecoderKernels {
     }
 
     /// Cross-attention of one query `(heads * headDim)` over the utterance's
-    /// keys and values `(1, heads, frames, headDim)` (contiguous), with the
-    /// query's RMSNorm.
-    func crossAttention(query: MLXArray, qNorm: CohereRMSNorm, keys: MLXArray, values: MLXArray) -> MLXArray {
+    /// keys and values `(1, heads, capacity, headDim)` (contiguous; the first
+    /// `positions[1]` frames are real), with the query's RMSNorm.
+    func crossAttention(
+        query: MLXArray, qNorm: CohereRMSNorm, keys: MLXArray, values: MLXArray, positions: MLXArray
+    ) -> MLXArray {
         crossAttention(
-            [query, qNorm.weight, keys, values],
+            [query, qNorm.weight, keys, values, positions],
             template: [
                 ("T", query.dtype), ("H", config.heads), ("D", config.headDim), ("NSG", Self.attentionSimdgroups),
             ],
@@ -244,6 +270,26 @@ struct CohereDecoderKernels {
           return dot(float4(v[0]), float4(x[0], x[1], x[2], x[3])) + dot(float4(v[1]), float4(x[4], x[5], x[6], x[7]));
         }
 
+        // Row `row`, columns `col ..< col + 32`, of an MLX affine-quantized
+        // matrix (`BITS`-bit values packed low bits first into uint32 words,
+        // `w = scale * q + bias` per group of `G` columns) dotted with `x`;
+        // `xsum` is the sum of those 32 `x` values.
+        template <typename T, int BITS, int G, int K>
+        inline float cohere_qdot32(const device uint32_t* wq, const device T* scales, const device T* biases,
+                                   int row, int col, thread const float* x, float xsum) {
+          constexpr int PER = 32 / BITS;
+          constexpr uint MASK = (1u << BITS) - 1u;
+          const device uint4* p = (const device uint4*)(wq + size_t(row) * (K * BITS / 32) + col * BITS / 32);
+          float d = 0;
+          for (int v = 0; v < BITS / 4; ++v) {
+            const uint4 u = p[v];
+            for (int j = 0; j < 4; ++j)
+              for (int i = 0; i < PER; ++i) d += float((u[j] >> (BITS * i)) & MASK) * x[(v * 4 + j) * PER + i];
+          }
+          const size_t g = size_t(row) * (K / G) + col / G;
+          return float(scales[g]) * d + float(biases[g]) * xsum;
+        }
+
         """
     }
 
@@ -251,14 +297,17 @@ struct CohereDecoderKernels {
     private enum MatvecEpilogue { case store, residual, swiGLU, argmax }
 
     /// `y = W · x` for one token, W `(rows, K)` row-major. Each simdgroup owns
-    /// `R` output rows; each lane reads 8 consecutive values of a row per 256
-    /// columns, so a row is coalesced 512-byte reads. With an RMSNorm in front,
-    /// each simdgroup normalizes `x` itself (one `K`-wide sum of squares) and
-    /// keeps the normalized values in registers.
-    private static func matvecSource(input: MatvecInput, epilogue: MatvecEpilogue) -> String {
+    /// `R` output rows; each lane reads `CH` consecutive columns of a row per
+    /// `32 * CH`, so a row is coalesced reads: 8 columns (16 bytes) of a dense
+    /// matrix, 32 (one quantization group, 16 or 32 bytes) of a quantized one.
+    /// With an RMSNorm in front, each simdgroup normalizes `x` itself (one
+    /// `K`-wide sum of squares) and keeps the normalized values in registers.
+    private static func matvecSource(input: MatvecInput, epilogue: MatvecEpilogue, quantized: Bool) -> String {
         let normalized = input != .plain
         var source = """
-            constexpr int ITERS = K / 256;
+            constexpr int CH = \(quantized ? 32 : 8);
+            constexpr int STRIDE = 32 * CH;
+            constexpr int ITERS = K / STRIDE;
             const uint lane = thread_index_in_simdgroup;
             const uint simdgroup = threadgroup_position_in_grid.x * simdgroups_per_threadgroup
                 + simdgroup_index_in_threadgroup;
@@ -274,11 +323,11 @@ struct CohereDecoderKernels {
                 """
                 : "const device T* src = x;\n"
             source += """
-                float xs[ITERS][8];
+                float xs[ITERS][CH];
                 float ss = 0;
                 for (int it = 0; it < ITERS; ++it) {
-                  cohere_load8(src + it * 256 + lane * 8, xs[it]);
-                  for (int i = 0; i < 8; ++i) ss += xs[it][i] * xs[it][i];
+                  for (int c = 0; c < CH; c += 8) cohere_load8(src + it * STRIDE + lane * CH + c, xs[it] + c);
+                  for (int i = 0; i < CH; ++i) ss += xs[it][i] * xs[it][i];
                 }
 
                 """
@@ -286,7 +335,7 @@ struct CohereDecoderKernels {
                 source += """
                     if (simdgroup == 0) {
                       for (int it = 0; it < ITERS; ++it)
-                        for (int i = 0; i < 8; ++i) x_out[it * 256 + lane * 8 + i] = static_cast<T>(xs[it][i]);
+                        for (int i = 0; i < CH; ++i) x_out[it * STRIDE + lane * CH + i] = static_cast<T>(xs[it][i]);
                     }
 
                     """
@@ -294,24 +343,33 @@ struct CohereDecoderKernels {
             source += """
                 const float inv = metal::precise::rsqrt(simd_sum(ss) / float(K) + COHERE_EPS);
                 for (int it = 0; it < ITERS; ++it) {
-                  float nw[8];
-                  cohere_load8(norm_w + it * 256 + lane * 8, nw);
-                  for (int i = 0; i < 8; ++i) xs[it][i] = cohere_round<T>(nw[i] * cohere_round<T>(xs[it][i] * inv));
+                  float nw[CH];
+                  for (int c = 0; c < CH; c += 8) cohere_load8(norm_w + it * STRIDE + lane * CH + c, nw + c);
+                  for (int i = 0; i < CH; ++i) xs[it][i] = cohere_round<T>(nw[i] * cohere_round<T>(xs[it][i] * inv));
                 }
 
                 """
         }
         let paired = epilogue == .swiGLU
+        func dot(_ row: String) -> String {
+            quantized
+                ? "cohere_qdot32<T, BITS, G, K>(w, scales, biases, \(row), col, xv, xsum)"
+                : "cohere_dot8(w + size_t(\(row)) * K + col, xv)"
+        }
+        let load = normalized
+            ? "thread const float* xv = xs[it];"
+            : "float xv[CH]; for (int c = 0; c < CH; c += 8) cohere_load8(x + it * STRIDE + lane * CH + c, xv + c);"
         source += """
             float acc[R];
             \(paired ? "float acc2[R];" : "")
             for (int r = 0; r < R; ++r) { acc[r] = 0; \(paired ? "acc2[r] = 0;" : "") }
             for (int it = 0; it < ITERS; ++it) {
-              \(normalized ? "thread const float* xv = xs[it];" : "float xv[8]; cohere_load8(x + it * 256 + lane * 8, xv);")
-              const int col = it * 256 + lane * 8;
+              \(load)
+              const int col = it * STRIDE + lane * CH;
+              \(quantized ? "float xsum = 0; for (int i = 0; i < CH; ++i) xsum += xv[i];" : "")
               for (int r = 0; r < R; ++r) {
-                acc[r] += cohere_dot8(w + size_t(row0 + r) * K + col, xv);
-                \(paired ? "acc2[r] += cohere_dot8(w + size_t(N + row0 + r) * K + col, xv);" : "")
+                acc[r] += \(dot("row0 + r"));
+                \(paired ? "acc2[r] += \(dot("N + row0 + r"));" : "")
               }
             }
             for (int r = 0; r < R; ++r) { acc[r] = simd_sum(acc[r]); \(paired ? "acc2[r] = simd_sum(acc2[r]);" : "") }
@@ -447,7 +505,7 @@ struct CohereDecoderKernels {
         const uint lane = thread_index_in_simdgroup;
         const uint sg = simdgroup_index_in_threadgroup;
         const uint tid = thread_index_in_threadgroup;
-        const int pos = offset[0];
+        const int pos = positions[0];
         threadgroup float q_tg[D];
         threadgroup float red[NSG * (D + 2)];
         // The caches are this decoder's own buffers: the new key and value go
@@ -490,7 +548,8 @@ struct CohereDecoderKernels {
         const uint lane = thread_index_in_simdgroup;
         const uint sg = simdgroup_index_in_threadgroup;
         const uint tid = thread_index_in_threadgroup;
-        const int frames = keys_shape[2];
+        const int capacity = keys_shape[2];
+        const int frames = positions[1];
         threadgroup float q_tg[D];
         threadgroup float red[NSG * (D + 2)];
         if (sg == 0) {
@@ -500,10 +559,50 @@ struct CohereDecoderKernels {
           for (int i = 0; i < PER; ++i) q_tg[lane * PER + i] = x[i] * scale;
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        const size_t base = size_t(h) * frames * D;
+        const size_t base = size_t(h) * capacity * D;
         const float o = cohere_attend<T, D, NSG>(q_tg, keys + base, values + base, frames, tid, lane, sg, red);
         if (tid < uint(D)) out[h * D + tid] = static_cast<T>(o);
         """
+}
+
+/// A decoder matrix `(rows, cols)` as the step's products read it: the
+/// checkpoint's dense weights, or their MLX affine quantization made at load.
+struct CohereDecoderMatrix {
+    let rows: Int
+    let cols: Int
+    /// The activations' dtype: the dense weights' own.
+    let dtype: DType
+    /// Bits per weight when quantized.
+    let bits: Int?
+    let groupSize: Int
+    /// The kernel's weight inputs: `[w]`, or `[w, scales, biases]`.
+    let arrays: [MLXArray]
+
+    init(_ weight: MLXArray, quantization: CohereDecoderQuantization?) {
+        rows = weight.dim(0)
+        cols = weight.dim(1)
+        dtype = weight.dtype
+        guard let quantization else {
+            bits = nil
+            groupSize = 0
+            arrays = [weight]
+            return
+        }
+        bits = quantization.bits
+        groupSize = quantization.groupSize
+        let packed = MLX.quantized(weight, groupSize: quantization.groupSize, bits: quantization.bits)
+        arrays = [packed.wq, packed.scales] + (packed.biases.map { [$0] } ?? [])
+    }
+
+    /// What `load` evaluates: the quantized arrays (the dense weight is the
+    /// checkpoint's, listed by its owner).
+    var tensors: [MLXArray] { bits == nil ? [] : arrays }
+}
+
+/// Load-time quantization of the decoder's step matrices.
+struct CohereDecoderQuantization: Equatable {
+    let bits: Int
+    let groupSize: Int
 }
 
 /// The first input of a layer's step: the previous layer's output, or for the

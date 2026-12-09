@@ -105,7 +105,7 @@ extension CohereTranscriber {
 
         let cross = decoder.crossState(encoderHidden: encoded.hidden, validFrames: encoded.validFrames)
         profile.crossBuildMs = lap()
-        eval(cross.keys + cross.values)
+        eval(cross.paddedKeys + cross.paddedValues)
         profile.crossEvalMs = lap()
         profile.syncs += 1
 
