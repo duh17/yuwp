@@ -77,7 +77,7 @@ The 45 s proposal accommodates every current fixture, including transforms, but 
 
 ## Serial order, warm/cold and machine controls
 
-Use this same physical mac-studio, AC power, no sleep or low-power mode. Record hardware/chip, CPU count, memory, OS and thermal state. Do not stop personal inference, other agents, simulators or applications. No concurrent candidate or baseline inference; no benchmark against the live 7936 service. Downloads/builds must finish before measurement.
+Use this same physical M3 Ultra Mac, AC power, no sleep or low-power mode. Record hardware/chip, CPU count, memory, OS and thermal state. Do not stop personal inference, other agents, simulators or applications. No concurrent candidate or baseline inference; no benchmark against the live 7936 service. Downloads/builds must finish before measurement.
 
 Before every system trial, record 30 s of 1 Hz load/CPU/memory/thermal telemetry plus process activity. Require normalized 1-minute load average <=0.5 per logical CPU, aggregate idle >=85% throughout the window, nominal thermal state, no swapout increase, and no known external inference/build/simulator workload active. Record GPU/ANE activity if supported; inability to exclude concurrent accelerator inference is **no load control**, not a pass. `uptime`, `top`, `vm_stat`, `pmset -g therm`, and read-only process inspection are practical evidence sources; document unavailable counters. Telemetry remains on throughout the paired block. A single preparation snapshot is not clearance: observed load1 was 73.41 with active unrelated simulators/diagnosticd.
 
