@@ -6,14 +6,18 @@
 // projected to the decoder width, and a SwiGLU feed-forward. There are no biases
 // in the decoder. The LM head is the tied token embedding and decoding is greedy.
 //
-// The prompt runs through MLX's ops: the official q/k/v projections (and
+// Prompt prefill runs norms, RoPE, and scaled dot-product attention through
+// MLX's fused ops, while quantized linear products (`cohere_prefill_q8/q4`),
+// in-place KV cache writes (`cohere_dec_cache_write`), cross-attention KV
+// norm/transpose (`cohere_dec_cross_kv_norm_transpose`), and the final LM head
+// + argmax run as custom Metal kernels. The official q/k/v projections (and
 // gate/up) are concatenated at load into one matrix each, so one product serves
-// them; the norms and attention are MLX's fused kernels; keys and values go into
-// a cache preallocated for the whole sequence; the cross-attention keys and
-// values hold only the encoder's real frames, so no step needs a mask. Each
-// generated token runs `step`: eight custom kernels per layer and one for the
-// LM head and argmax (`CohereDecoderKernels`), over the same weights and caches.
-// The matrices are quantized to 8 bits at load by default
+// them; keys and values go into a contiguous cache preallocated for the whole
+// sequence; the cross-attention keys and values hold only the encoder's real
+// frames, so no step needs a mask. Each generated token runs `step`: eight
+// custom kernels per layer and one for the LM head and argmax
+// (`CohereDecoderKernels`), over the same weights and caches. The matrices are
+// quantized to per-row 8-bit int8 at load by default
 // (`CohereDecoderQuantization`): a step reads half the bytes.
 
 import Foundation
@@ -80,7 +84,7 @@ struct CohereDecoder {
     /// Every tensor the decoder holds; `load` evaluates all of them.
     var tensors: [MLXArray] {
         [tokens, crossKeyValues, crossKeyNormWeights] + bridge.tensors + layers.flatMap(\.tensors) + finalNorm.tensors
-            + head.tensors
+            + head.tensors + kernels.tensors
     }
 
     /// Positions the self-attention cache holds: the whole generated sequence.
@@ -122,21 +126,21 @@ struct CohereDecoder {
     /// The greedy token after the prompt `inputIDs` (into an empty `cache`), on
     /// the device and packed as `step` takes it.
     func prefill(_ inputIDs: [Int32], cache: inout CohereDecoderCache, cross: CrossState) -> MLXArray {
+        precondition(cache.offset == 0, "prefill expects an empty cache")
         let ids = MLXArray(inputIDs)
         let length = ids.dim(0)
         var hidden = tokens[ids].reshaped(1, length, -1)
-        let offset = cache.offset
         var writeDep = MLXArray([UInt32(0)])
         for (index, layer) in layers.enumerated() {
             let (out, writeDone) = layer(
-                hidden, cache: cache, layerIndex: index, offset: offset,
+                hidden, cache: cache, layerIndex: index,
                 crossKeys: cross.keys(index), crossValues: cross.values(index),
                 kernels: kernels, cacheWriteDep: writeDep
             )
             hidden = out
             writeDep = writeDone
         }
-        cache.offset += length
+        cache.offset = length
         let lastHidden = hidden[0, length - 1, 0...]
         return kernels.argmaxToken(head, lastHidden, norm: finalNorm) + writeDep
     }
@@ -189,27 +193,6 @@ struct CohereDecoder {
     /// The id of a packed token.
     static func tokenID(_ packed: UInt32) -> Int {
         Int(0xFFFF - (packed & 0xFFFF))
-    }
-
-    /// Logits of the last position for `inputIDs` (`(length)`), whose first
-    /// `cache.offset` positions are already in `cache`.
-    func callAsFunction(inputIDs: MLXArray, cache: inout CohereDecoderCache, cross: CrossState) -> MLXArray {
-        let length = inputIDs.dim(0)
-        var hidden = tokens[inputIDs].reshaped(1, length, -1)
-        let offset = cache.offset
-        var writeDep = MLXArray([UInt32(0)])
-        for (index, layer) in layers.enumerated() {
-            let (out, writeDone) = layer(
-                hidden, cache: cache, layerIndex: index, offset: offset,
-                crossKeys: cross.keys(index), crossValues: cross.values(index),
-                kernels: kernels, cacheWriteDep: writeDep
-            )
-            hidden = out
-            writeDep = writeDone
-        }
-        cache.offset += length
-        hidden = finalNorm(hidden[0..., (length - 1)...])
-        return head(hidden.reshaped(1, -1)).reshaped(-1) + writeDep.asType(hidden.dtype)
     }
 
     /// An empty self-attention cache for one utterance, in the weights' dtype.
@@ -285,11 +268,11 @@ struct CohereDecoderLayer {
     }
 
     func callAsFunction(
-        _ x: MLXArray, cache: CohereDecoderCache, layerIndex: Int, offset: Int, crossKeys: MLXArray,
+        _ x: MLXArray, cache: CohereDecoderCache, layerIndex: Int, crossKeys: MLXArray,
         crossValues: MLXArray, kernels: CohereDecoderKernels, cacheWriteDep: MLXArray
     ) -> (MLXArray, MLXArray) {
         let (hidden, writeDone) = selfAttention(
-            selfNorm(x), residual: x, cache: cache, layerIndex: layerIndex, offset: offset,
+            selfNorm(x), residual: x, cache: cache, layerIndex: layerIndex,
             kernels: kernels, cacheWriteDep: cacheWriteDep)
         let crossed = crossAttention(crossNorm(hidden), residual: hidden, keys: crossKeys, values: crossValues)
         let projected = gateUp(ffnNorm(crossed))
@@ -310,7 +293,7 @@ struct CohereDecoderLayer {
             hidden, norm: crossNorm, keys: crossKeys, values: crossValues, layer: layerIndex,
             positions: positions, kernels: kernels)
         let gated = kernels.normSwiGLUProduct(gateUp, crossed, norm: ffnNorm)
-        return kernels.residualProduct(down, gated, residual: crossed, role: .down)
+        return kernels.residualProduct(down, gated, residual: crossed)
     }
 
     var tensors: [MLXArray] {
@@ -351,9 +334,10 @@ struct CohereDecoderSelfAttention {
         ropeBase = config.ropeTheta
     }
 
-    /// `residual` plus the attention output, and the cache-write completion token.
+    /// `residual` plus the attention output, and the cache-write completion token
+    /// (prompt prefill at offset 0).
     func callAsFunction(
-        _ x: MLXArray, residual: MLXArray, cache: CohereDecoderCache, layerIndex: Int, offset: Int,
+        _ x: MLXArray, residual: MLXArray, cache: CohereDecoderCache, layerIndex: Int,
         kernels: CohereDecoderKernels, cacheWriteDep: MLXArray
     ) -> (MLXArray, MLXArray) {
         let length = x.dim(1)
@@ -361,24 +345,13 @@ struct CohereDecoderSelfAttention {
         var query = qNorm(projected[0..., 0..., ..<heads]).transposed(0, 2, 1, 3)
         var key = kNorm(projected[0..., 0..., heads ..< (heads + keyValueHeads)]).transposed(0, 2, 1, 3)
         let value = projected[0..., 0..., (heads + keyValueHeads)...].transposed(0, 2, 1, 3)
-        query = MLX.RoPE(query, dimensions: headDim, traditional: false, base: ropeBase, scale: 1, offset: offset)
-        key = MLX.RoPE(key, dimensions: headDim, traditional: false, base: ropeBase, scale: 1, offset: offset)
+        query = MLX.RoPE(query, dimensions: headDim, traditional: false, base: ropeBase, scale: 1, offset: 0)
+        key = MLX.RoPE(key, dimensions: headDim, traditional: false, base: ropeBase, scale: 1, offset: 0)
 
         let writeDone = kernels.writeCache(
-            key: key, value: value, cache: cache, layer: layerIndex, offset: offset, after: cacheWriteDep)
-        let attnKeys: MLXArray
-        let attnValues: MLXArray
-        if offset == 0 {
-            attnKeys = key
-            attnValues = value
-        } else {
-            eval(writeDone)
-            let end = offset + length
-            attnKeys = cache.keys[layerIndex, 0..., ..<end, 0...].expandedDimensions(axis: 0)
-            attnValues = cache.values[layerIndex, 0..., ..<end, 0...].expandedDimensions(axis: 0)
-        }
+            key: key, value: value, cache: cache, layer: layerIndex, after: cacheWriteDep)
         let attended = MLXFast.scaledDotProductAttention(
-            queries: query, keys: attnKeys, values: attnValues,
+            queries: query, keys: key, values: value,
             scale: 1 / Float(headDim).squareRoot(), mask: length > 1 ? .causal : .none
         )
         return (oProj(attended.transposed(0, 2, 1, 3).reshaped(1, length, heads * headDim), residual: residual), writeDone)
@@ -389,11 +362,11 @@ struct CohereDecoderSelfAttention {
         _ input: CohereDecoderStepInput, norm: CohereRMSNorm, cacheKeys: MLXArray, cacheValues: MLXArray,
         layer: Int, positions: MLXArray, kernels: CohereDecoderKernels
     ) -> MLXArray {
-        let (projected, x) = kernels.normProduct(qkv, input, norm: norm, role: .qkv)
+        let (projected, x) = kernels.normProduct(qkv, input, norm: norm)
         let attended = kernels.selfAttention(
             qkv: projected, qNorm: qNorm, kNorm: kNorm, cacheKeys: cacheKeys, cacheValues: cacheValues,
             layer: layer, positions: positions)
-        return kernels.residualProduct(oProj, attended, residual: x, role: .selfO)
+        return kernels.residualProduct(oProj, attended, residual: x)
     }
 
     var tensors: [MLXArray] { qkv.tensors + oProj.tensors + qNorm.tensors + kNorm.tensors }
@@ -434,10 +407,10 @@ struct CohereDecoderCrossAttention {
         _ x: MLXArray, norm: CohereRMSNorm, keys: MLXArray, values: MLXArray, layer: Int, positions: MLXArray,
         kernels: CohereDecoderKernels
     ) -> MLXArray {
-        let (query, _) = kernels.normProduct(qProj, .hidden(x), norm: norm, role: .crossQ)
+        let (query, _) = kernels.normProduct(qProj, .hidden(x), norm: norm)
         let attended = kernels.crossAttention(
             query: query, qNorm: qNorm, keys: keys, values: values, layer: layer, positions: positions)
-        return kernels.residualProduct(oProj, attended, residual: x, role: .crossO)
+        return kernels.residualProduct(oProj, attended, residual: x)
     }
 
     var tensors: [MLXArray] {

@@ -394,12 +394,75 @@ struct CohereTranscribeTests {
     /// instead of failing; an unknown bit width keeps the 8-bit default.
     @Test func aShapeOnlyTheDenseKernelsRunLoadsDense() {
         var config = CohereTranscribeConfig.Decoder()
-        let eight = CohereDecoderQuantization(bits: 8, groupSize: 32)
+        let eight = CohereDecoderQuantization(bits: 8)
         #expect(CohereDecoderQuantization.choice(environment: ["YUWP_COHERE_DECODER_BITS": "12"]) == eight)
         #expect(CohereDecoderQuantization.resolved(eight, for: config) == eight)
         config.hiddenSize = 768
         #expect(CohereDecoderKernels.supports(config, vocabulary: 16384))
         #expect(CohereDecoderQuantization.resolved(eight, for: config) == nil)
+    }
+
+    /// 4-bit products stay finite and accurate even when activations and norm
+    /// weights are far above fp16 dot-product headroom (Finding 1 regression).
+    @Test func fourBitKernelsStayFiniteOnLargeActivations() {
+        let config = CohereTranscribeConfig.Decoder()
+        let kernels = CohereDecoderKernels(config: config)
+        let q4 = CohereDecoderQuantization(bits: 4)
+
+        // 1) Normalized TG_CACHE argmax with norm_w = 156 and a large residual outlier.
+        let rows = 64
+        let cols = 1024
+        var weights = [Float](repeating: 0, count: rows * cols)
+        let winner = 17
+        for row in 0 ..< rows {
+            for col in 0 ..< cols {
+                if row == winner {
+                    weights[row * cols + col] = (col & 1) == 0 ? 0.25 : 1.0
+                } else {
+                    weights[row * cols + col] = (col & 1) == 0 ? -0.5 : 0.0
+                }
+            }
+        }
+        let denseHead = MLXArray(weights).reshaped(rows, cols).asType(.bfloat16)
+        let q4Head = CohereDecoderMatrix(denseHead, quantization: q4)
+        var xVals = [Float](repeating: 50.0, count: cols)
+        xVals[1] = 5_000.0
+        let x = MLXArray(xVals).asType(.bfloat16)
+        let norm = CohereRMSNorm(weight: MLXArray([Float](repeating: 156.0, count: cols)).asType(.bfloat16), eps: 1e-5)
+        let picked = CohereDecoder.tokenID(kernels.argmaxToken(q4Head, x, norm: norm).item(UInt32.self))
+        #expect(picked == winner)
+
+        // 2) Unnormalized TG_CACHE residualProduct with extreme activation magnitude.
+        var bigX = [Float](repeating: 100.0, count: cols)
+        bigX[1] = 10_000.0
+        let bigXArray = MLXArray(bigX).asType(.bfloat16)
+        let zeroRes = MLXArray.zeros([rows], dtype: .bfloat16)
+        let tgOut = kernels.residualProduct(q4Head, bigXArray, residual: zeroRes).asType(.float32).asArray(Float.self)
+        #expect(tgOut.allSatisfy { $0.isFinite })
+        #expect(tgOut[winner] > 0)
+
+        // 3) Uncached `down` (K = 3072) and multi-token `prefillQ4` stay in float32.
+        let wideCols = 3072
+        var wideWeights = [Float](repeating: 0, count: rows * wideCols)
+        for row in 0 ..< rows {
+            for col in 0 ..< wideCols {
+                if row == winner {
+                    wideWeights[row * wideCols + col] = (col & 1) == 0 ? 0.25 : 0.75
+                } else {
+                    wideWeights[row * wideCols + col] = (col & 1) == 0 ? -0.25 : 0.25
+                }
+            }
+        }
+        let q4Down = CohereDecoderMatrix(
+            MLXArray(wideWeights).reshaped(rows, wideCols).asType(.bfloat16), quantization: q4)
+        let wideX = MLXArray([Float](repeating: 200.0, count: wideCols)).asType(.bfloat16)
+        let downOut = kernels.residualProduct(q4Down, wideX, residual: zeroRes).asType(.float32).asArray(Float.self)
+        #expect(downOut.allSatisfy { $0.isFinite })
+        #expect(downOut[winner] > downOut[0])
+
+        let prefillIn = MLXArray([Float](repeating: 200.0, count: 3 * cols)).reshaped(1, 3, cols).asType(.bfloat16)
+        let prefillOut = q4Head(prefillIn).asType(.float32).asArray(Float.self)
+        #expect(prefillOut.allSatisfy { $0.isFinite })
     }
 
     /// Nano's shape comes from its config, not the 2B defaults: a 24-block
