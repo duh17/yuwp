@@ -455,12 +455,12 @@ struct CohereTranscribeTests {
         }
         let q4Down = CohereDecoderMatrix(
             MLXArray(wideWeights).reshaped(rows, wideCols).asType(.bfloat16), quantization: q4)
-        let wideX = MLXArray([Float](repeating: 200.0, count: wideCols)).asType(.bfloat16)
+        let wideX = MLXArray([Float](repeating: 5_000.0, count: wideCols)).asType(.bfloat16)
         let downOut = kernels.residualProduct(q4Down, wideX, residual: zeroRes).asType(.float32).asArray(Float.self)
         #expect(downOut.allSatisfy { $0.isFinite })
         #expect(downOut[winner] > downOut[0])
 
-        let prefillIn = MLXArray([Float](repeating: 200.0, count: 3 * cols)).reshaped(1, 3, cols).asType(.bfloat16)
+        let prefillIn = MLXArray([Float](repeating: 5_000.0, count: 3 * cols)).reshaped(1, 3, cols).asType(.bfloat16)
         let prefillOut = q4Head(prefillIn).asType(.float32).asArray(Float.self)
         #expect(prefillOut.allSatisfy { $0.isFinite })
     }

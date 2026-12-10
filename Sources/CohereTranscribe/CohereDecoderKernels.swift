@@ -114,13 +114,15 @@ struct CohereDecoderKernels {
     /// The shapes the kernels assume: a product's input width a multiple of the
     /// 256 values a simdgroup reads at once, and a head size whose halves (the
     /// RoPE pairs) fall on separate lanes.
-    /// The packed token holds a 16-bit id. An attention threadgroup has a thread
-    /// per output dimension, at least the three simdgroups self-attention's setup
-    /// uses, at most one simdgroup per lane of the merge, and fits Metal's
-    /// threadgroup memory.
+    /// The packed token holds a 16-bit id. The fused cross-KV kernel launches
+    /// one simdgroup per head (at most 32 heads, 1,024 threads per threadgroup).
+    /// An attention threadgroup has a thread per output dimension, at least the
+    /// three simdgroups self-attention's setup uses, at most one simdgroup per
+    /// lane of the merge, and fits Metal's threadgroup memory.
     static func supports(_ config: CohereTranscribeConfig.Decoder, vocabulary: Int) -> Bool {
         config.hiddenSize % 256 == 0 && config.intermediateSize % 256 == 0 && config.headDim % 64 == 0
             && (config.heads * config.headDim) % 256 == 0 && config.heads % config.keyValueHeads == 0
+            && config.heads <= 32
             && vocabulary <= 65536 && vocabulary > 0
             && (3 ... 32).contains(attentionSimdgroups) && config.headDim <= attentionSimdgroups * 32
             && attentionThreadgroupBytes(headDim: config.headDim) <= maxThreadgroupBytes
@@ -1281,11 +1283,9 @@ struct CohereDecoderQuantization: Equatable {
     /// Quantized bit width: `8` (per-row symmetric int8) or `4` (group-32 split-half affine).
     let bits: Int
 
-    /// 8-bit by default: per-row symmetric int8, whose accuracy is measured by
-    /// the release gates for this change. `YUWP_COHERE_DECODER_BITS=4` selects
-    /// group-32 split-half 4-bit weights for a faster decode; `16` keeps the
-    /// checkpoint's dense bf16 weights. Any other value warns and keeps the
-    /// default.
+    /// 8-bit by default: per-row symmetric int8. `YUWP_COHERE_DECODER_BITS=4`
+    /// selects group-32 split-half 4-bit weights; `16` keeps the checkpoint's
+    /// dense bf16 weights. Any other value warns and keeps the default.
     static func choice(environment: [String: String] = ProcessInfo.processInfo.environment)
         -> CohereDecoderQuantization?
     {
