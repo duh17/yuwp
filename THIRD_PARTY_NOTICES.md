@@ -88,6 +88,21 @@ The packaged macOS app also ships these notices plus the vendored license files 
 - License: Apache License 2.0
 - Vendored license text: `third_party/licenses/Apache-2.0.txt`
 
+### cohere-metal (Cohere Transcribe Metal kernels)
+
+- Upstream: <https://github.com/BradleyFarquharson/cohere-metal>
+- Reference revision: `4b6b50d237301bcd5d165d38efe1979c4361ec5a`
+- What Yuwp ships:
+  - Metal kernels adapted from cohere-metal and compiled into the app and server binaries:
+    the decoder's attention routine and fused-norm product in
+    `Sources/CohereTranscribe/CohereDecoderKernels.swift`, and the encoder's sequence GEMM in
+    `Sources/CohereTranscribe/CohereEncoderKernels.swift`
+  - `cohere-bench` (`Sources/cohere-bench`), a development tool that follows cohere-metal's `eval`
+    manifest and output format so its `bench/score.py` scores both engines the same way
+- License: MIT
+- Copyright: Bradley Farquharson
+- Vendored license text: `third_party/licenses/cohere-metal-LICENSE.txt`
+
 ### Swift Transformers / Hugging Face Swift
 
 - Upstreams:
