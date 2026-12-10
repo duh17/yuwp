@@ -91,10 +91,12 @@ The packaged macOS app also ships these notices plus the vendored license files 
 ### cohere-metal (Cohere Transcribe Metal kernels)
 
 - Upstream: <https://github.com/BradleyFarquharson/cohere-metal>
-- Reference revision: `4b6b50d237301bcd5d165d38efe1979c4361ec5a`
+- Reference revisions: `4b6b50d237301bcd5d165d38efe1979c4361ec5a` and `03ee5b8`
 - What Yuwp ships:
   - Metal kernels adapted from cohere-metal and compiled into the app and server binaries:
-    the decoder's attention routine and fused-norm product in
+    the decoder's attention routine, fused-norm products, split-half 4-bit quantization and
+    `half4`/threadgroup-cached matvec, per-row symmetric int8 quantization and matvec,
+    single-pass streaming RMSNorm, and fused cross-attention KV norm/transpose in
     `Sources/CohereTranscribe/CohereDecoderKernels.swift`, and the encoder's sequence GEMM in
     `Sources/CohereTranscribe/CohereEncoderKernels.swift`
   - `cohere-bench` (`Sources/cohere-bench`), a development tool that follows cohere-metal's `eval`

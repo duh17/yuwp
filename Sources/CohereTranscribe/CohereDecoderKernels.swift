@@ -13,13 +13,22 @@
 // kernel, whose token the next step's first kernel reads to fetch its own
 // embedding. The host never sees a step's tensors, only its token.
 //
-// The arithmetic follows the reference's dtypes (RMSNorm's normalized value
-// rounded before its weight scales it, products accumulated in float32 and
-// rounded once, the residual sum inside the product's rounding as `addmm`), but
-// sums in a different order than MLX's kernels, so it is not bit-identical.
+// Matrix-vector products support all three load-time decoder formats:
+//   - 8-bit (default): per-row symmetric int8 (`cohere_quantize_q8`) with a
+//     single float32 scale hoisted out of the K loop, single-pass streaming
+//     RMSNorm (`inv` applied once after reduction), and `SKIP_INV` on the LM
+//     head argmax.
+//   - 4-bit (`YUWP_COHERE_DECODER_BITS=4`): group-32 affine uint4 repacked
+//     into split-half nibbles (`b` and `b+16`) with interleaved `half2`
+//     (scale, bias) (`cohere_quantize_q4`), `half4` FMA without nibble shifts,
+//     and bank-conflict-free threadgroup activation caching for K=1024 roles.
+//   - bf16/dense (`YUWP_COHERE_DECODER_BITS=16`): single-pass streaming RMSNorm
+//     with vectorized `vec<T, 4>` loads and `SKIP_INV` on the LM head argmax.
 //
-// The attention routine and the fused-norm product are adapted from
-// cohere-metal (https://github.com/BradleyFarquharson/cohere-metal):
+// The repacked quantized matvec kernels, threadgroup activation caching,
+// fused cross-KV norm/transpose, attention routine and fused-norm product are
+// adapted from cohere-metal
+// (https://github.com/BradleyFarquharson/cohere-metal, commits 4b6b50d and 03ee5b8):
 //
 //   MIT License
 //
@@ -46,35 +55,69 @@
 import Foundation
 import MLX
 
+/// Decoder matrix role, used to choose matvec launch geometry per format.
+enum CohereDecoderMatvecRole {
+    case qkv, selfO, crossQ, crossO, gateUp, down, head
+}
+
 /// The kernels of one decoder's step, with its norm epsilon and RoPE base
 /// compiled in.
 struct CohereDecoderKernels {
     private let config: CohereTranscribeConfig.Decoder
-    /// The matrix-vector products over dense and over quantized weights.
     private let dense: Products
-    private let quantized: Products
+    private let q8: Products
+    private let q4: Products
     private let selfAttention: MLXFast.MLXFastKernel
     private let crossAttention: MLXFast.MLXFastKernel
+    private let crossKVNormTranspose: MLXFast.MLXFastKernel
+    private let cacheWrite: MLXFast.MLXFastKernel
 
-    /// Output rows per simdgroup of the products, and simdgroups per threadgroup
-    /// (M3 Ultra: one row per simdgroup beat 2 and 4 by 4-8% per step; the
-    /// threadgroup size made no difference).
-    private static let rowsPerSimdgroup = 1
-    private static let simdgroups = 2
-    /// Simdgroups per attention head (32 beat 8 by 6% per step, 16 by 2%).
+    /// Simdgroups per attention head (32 beats 16 and 8 on M3 Ultra and M4 Pro).
     private static let attentionSimdgroups = 32
+
+    /// Launch geometry for one decoder matvec dispatch.
+    private struct MatvecConfig {
+        /// Output rows per simdgroup (M3 Ultra and M4 Pro both prefer 1 row per
+        /// simdgroup to keep register pressure low and GPU occupancy full).
+        let rows: Int
+        /// Simdgroups per threadgroup.
+        let simdgroups: Int
+        /// Cache `x` (and RMSNorm / 4-bit half-scaling) in threadgroup memory
+        /// once per threadgroup.
+        let tgCache: Bool
+
+        var rowsPerThreadgroup: Int { simdgroups * rows }
+    }
+
+    private static func matvecConfig(role: CohereDecoderMatvecRole, bits: Int?, cols: Int) -> MatvecConfig {
+        switch bits {
+        case 4:
+            // Cache `x` in 2.1 KiB of bank-conflict-free threadgroup memory for
+            // K <= 1024 roles (8 simdgroups share one load + half4 conversion +
+            // group xsum); skip for wider K (down, K=3072) to keep occupancy high.
+            if cols <= 1024 {
+                return MatvecConfig(rows: 1, simdgroups: 8, tgCache: true)
+            }
+            return MatvecConfig(rows: 1, simdgroups: 2, tgCache: false)
+        default:
+            // 8-bit and dense stream 16 bytes/lane in low registers with 0 barriers;
+            // the LM head uses 8 simdgroups per TG to reduce atomic contention.
+            let simdgroups = role == .head ? 8 : 2
+            return MatvecConfig(rows: 1, simdgroups: simdgroups, tgCache: false)
+        }
+    }
 
     /// The shapes the kernels assume: a product's input width a multiple of the
     /// 256 values a simdgroup reads at once, and a head size whose halves (the
     /// RoPE pairs) fall on separate lanes.
-    /// The packed token holds a 16-bit id, and the LM head's threadgroups cover
-    /// whole blocks of rows. An attention threadgroup has a thread per output
-    /// dimension, at least the three simdgroups self-attention's setup uses, at
-    /// most one simdgroup per lane of the merge, and fits Metal's threadgroup memory.
+    /// The packed token holds a 16-bit id. An attention threadgroup has a thread
+    /// per output dimension, at least the three simdgroups self-attention's setup
+    /// uses, at most one simdgroup per lane of the merge, and fits Metal's
+    /// threadgroup memory.
     static func supports(_ config: CohereTranscribeConfig.Decoder, vocabulary: Int) -> Bool {
         config.hiddenSize % 256 == 0 && config.intermediateSize % 256 == 0 && config.headDim % 64 == 0
             && (config.heads * config.headDim) % 256 == 0 && config.heads % config.keyValueHeads == 0
-            && vocabulary <= 65536 && vocabulary % (rowsPerSimdgroup * argmaxSimdgroups) == 0
+            && vocabulary <= 65536 && vocabulary > 0
             && (3 ... 32).contains(attentionSimdgroups) && config.headDim <= attentionSimdgroups * 32
             && attentionThreadgroupBytes(headDim: config.headDim) <= maxThreadgroupBytes
     }
@@ -94,6 +137,26 @@ struct CohereDecoderKernels {
             && (config.heads * config.headDim) % 1024 == 0
     }
 
+    private enum WeightFormat {
+        case dense, q8, q4
+
+        var suffix: String {
+            switch self {
+            case .dense: return "_f"
+            case .q8: return "_q8"
+            case .q4: return "_q4"
+            }
+        }
+
+        var weightInputs: [String] {
+            switch self {
+            case .dense: return ["w"]
+            case .q8: return ["w", "scales"]
+            case .q4: return ["w", "sm"]
+            }
+        }
+    }
+
     /// One kernel per product shape, over one weight format.
     private struct Products {
         let normStore: MLXFast.MLXFastKernel
@@ -102,16 +165,16 @@ struct CohereDecoderKernels {
         let normSwiGLU: MLXFast.MLXFastKernel
         let normArgmax: MLXFast.MLXFastKernel
 
-        init(quantized: Bool, header: String) {
-            let suffix = quantized ? "_q" : ""
-            let weights = quantized ? ["w", "scales", "biases"] : ["w"]
+        init(format: WeightFormat, header: String) {
+            let weights = format.weightInputs
             func matvec(
                 _ name: String, inputs: [String], outputs: [String], atomic: Bool = false,
                 _ input: MatvecInput, _ epilogue: MatvecEpilogue
             ) -> MLXFast.MLXFastKernel {
                 MLXFast.metalKernel(
-                    name: name + suffix, inputNames: weights + inputs, outputNames: outputs,
-                    source: CohereDecoderKernels.matvecSource(input: input, epilogue: epilogue, quantized: quantized),
+                    name: name + format.suffix, inputNames: weights + inputs, outputNames: outputs,
+                    source: CohereDecoderKernels.matvecSource(
+                        input: input, epilogue: epilogue, format: format),
                     header: header, atomicOutputs: atomic
                 )
             }
@@ -135,8 +198,9 @@ struct CohereDecoderKernels {
         let eps = String(format: "%.9e", config.rmsNormEps)
         let log2Base = String(format: "%.9e", Foundation.log2(Double(config.ropeTheta)))
         let header = Self.header(eps: eps)
-        dense = Products(quantized: false, header: header)
-        quantized = Products(quantized: true, header: header)
+        dense = Products(format: .dense, header: header)
+        q8 = Products(format: .q8, header: header)
+        q4 = Products(format: .q4, header: header)
         selfAttention = MLXFast.metalKernel(
             name: "cohere_dec_self_attention",
             inputNames: ["qkv", "q_w", "k_w", "cache_k", "cache_v", "positions"], outputNames: ["out"],
@@ -147,25 +211,40 @@ struct CohereDecoderKernels {
             inputNames: ["q", "q_w", "keys", "values", "positions"], outputNames: ["out"],
             source: Self.crossAttentionSource, header: header + Self.attendSource
         )
+        crossKVNormTranspose = MLXFast.metalKernel(
+            name: "cohere_dec_cross_kv_norm_transpose",
+            inputNames: ["stacked", "kn_w"], outputNames: ["keys", "values"],
+            source: Self.crossKVNormTransposeSource, header: header
+        )
+        cacheWrite = MLXFast.metalKernel(
+            name: "cohere_dec_cache_write",
+            inputNames: ["key", "value", "cache_k", "cache_v", "dep"], outputNames: ["done"],
+            source: Self.cacheWriteSource
+        )
     }
 
     // MARK: - Calls
 
     private func products(_ matrix: CohereDecoderMatrix) -> Products {
-        matrix.bits == nil ? dense : quantized
+        switch matrix.bits {
+        case 4: return q4
+        case 8: return q8
+        default: return dense
+        }
     }
 
     /// `weight · rmsNorm(x)`, or with `embedding`, of the token's embedding row,
     /// which it also returns as the residual stream.
     func normProduct(
-        _ weight: CohereDecoderMatrix, _ input: CohereDecoderStepInput, norm: CohereRMSNorm
+        _ weight: CohereDecoderMatrix, _ input: CohereDecoderStepInput, norm: CohereRMSNorm,
+        role: CohereDecoderMatvecRole
     ) -> (MLXArray, MLXArray) {
         switch input {
         case .hidden(let x):
-            return (product(products(weight).normStore, weight, [x, norm.weight], rows: weight.rows)[0], x)
+            return (product(products(weight).normStore, weight, [x, norm.weight], rows: weight.rows, role: role)[0], x)
         case .embedding(let table, let token):
             let outputs = product(
-                products(weight).embedNormStore, weight, [table, token, norm.weight], rows: weight.rows,
+                products(weight).embedNormStore, weight, [table, token, norm.weight], rows: weight.rows, role: role,
                 extraOutput: [weight.cols]
             )
             return (outputs[0], outputs[1])
@@ -173,49 +252,99 @@ struct CohereDecoderKernels {
     }
 
     /// `residual + weight · x`, rounded once.
-    func residualProduct(_ weight: CohereDecoderMatrix, _ x: MLXArray, residual res: MLXArray) -> MLXArray {
-        product(products(weight).residual, weight, [x, res], rows: weight.rows)[0]
+    func residualProduct(
+        _ weight: CohereDecoderMatrix, _ x: MLXArray, residual res: MLXArray, role: CohereDecoderMatvecRole
+    ) -> MLXArray {
+        product(products(weight).residual, weight, [x, res], rows: weight.rows, role: role)[0]
     }
 
     /// `silu(gate) * up` of the stacked `[gate; up]` product of `rmsNorm(x)`.
     func normSwiGLUProduct(_ gateUp: CohereDecoderMatrix, _ x: MLXArray, norm: CohereRMSNorm) -> MLXArray {
-        product(products(gateUp).normSwiGLU, gateUp, [x, norm.weight], rows: gateUp.rows / 2)[0]
+        product(products(gateUp).normSwiGLU, gateUp, [x, norm.weight], rows: gateUp.rows / 2, role: .gateUp)[0]
     }
 
     /// The greedy token of `head · rmsNorm(x)` as `CohereDecoder.packedToken`
-    /// packs it: the argmax of the logits rounded to the activations' dtype,
-    /// the lowest id on a tie.
+    /// packs it: the argmax of the logits (skipping the uniform positive RMS
+    /// factor), the lowest id on a tie.
     func argmaxToken(_ head: CohereDecoderMatrix, _ x: MLXArray, norm: CohereRMSNorm) -> MLXArray {
-        products(head).normArgmax(
-            head.arrays + [x, norm.weight], template: template(head, rows: head.rows),
-            grid: (head.rows / Self.rowsPerSimdgroup * 32, 1, 1), threadGroup: (Self.argmaxSimdgroups * 32, 1, 1),
+        let cfg = Self.matvecConfig(role: .head, bits: head.bits, cols: head.cols)
+        let groups = (head.rows + cfg.rowsPerThreadgroup - 1) / cfg.rowsPerThreadgroup
+        let tpg = cfg.simdgroups * 32
+        return products(head).normArgmax(
+            head.arrays + [x, norm.weight], template: template(head, rows: head.rows, cfg: cfg),
+            grid: (groups * tpg, 1, 1), threadGroup: (tpg, 1, 1),
             outputShapes: [[1]], outputDTypes: [.uint32], initValue: 0
         )[0]
     }
 
-    /// The LM head reduces its threadgroups' best tokens with one atomic each,
-    /// so it runs larger threadgroups than the other products.
-    private static let argmaxSimdgroups = 8
-
-    private func template(_ matrix: CohereDecoderMatrix, rows: Int) -> [(String, any KernelTemplateArg)] {
-        var template: [(String, any KernelTemplateArg)] = [
-            ("T", matrix.dtype), ("K", matrix.cols), ("N", rows), ("R", Self.rowsPerSimdgroup),
+    private func template(
+        _ matrix: CohereDecoderMatrix, rows: Int, cfg: MatvecConfig
+    ) -> [(String, any KernelTemplateArg)] {
+        [
+            ("T", matrix.dtype), ("K", matrix.cols), ("N", rows),
+            ("R", cfg.rows), ("NSG", cfg.simdgroups), ("TG_CACHE", cfg.tgCache),
         ]
-        if let bits = matrix.bits { template += [("BITS", bits), ("G", matrix.groupSize)] }
-        return template
     }
 
     private func product(
         _ kernel: MLXFast.MLXFastKernel, _ matrix: CohereDecoderMatrix, _ inputs: [MLXArray], rows: Int,
-        extraOutput: [Int]? = nil
+        role: CohereDecoderMatvecRole, extraOutput: [Int]? = nil
     ) -> [MLXArray] {
-        let threads = rows / Self.rowsPerSimdgroup * 32
+        let cfg = Self.matvecConfig(role: role, bits: matrix.bits, cols: matrix.cols)
+        let groups = (rows + cfg.rowsPerThreadgroup - 1) / cfg.rowsPerThreadgroup
+        let tpg = cfg.simdgroups * 32
         return kernel(
-            matrix.arrays + inputs, template: template(matrix, rows: rows),
-            grid: (threads, 1, 1), threadGroup: (min(threads, Self.simdgroups * 32), 1, 1),
+            matrix.arrays + inputs, template: template(matrix, rows: rows, cfg: cfg),
+            grid: (groups * tpg, 1, 1), threadGroup: (tpg, 1, 1),
             outputShapes: [[rows]] + (extraOutput.map { [$0] } ?? []),
             outputDTypes: [matrix.dtype] + (extraOutput == nil ? [] : [matrix.dtype])
         )
+    }
+
+    /// Fuses per-head RMSNorm of cross-attention keys, transpose and zero-padding
+    /// across all decoder layers in one dispatch, returning separate contiguous
+    /// `(layers, heads, capacity, headDim)` arrays for keys and values.
+    func buildCrossKV(
+        stacked: MLXArray, kNormWeights: MLXArray, validFrames: Int, capacity: Int
+    ) -> (keys: MLXArray, values: MLXArray) {
+        let layers = config.layers
+        let heads = config.heads
+        let headDim = config.headDim
+        let outputs = crossKVNormTranspose(
+            [stacked.reshaped(validFrames, layers * 2 * heads * headDim), kNormWeights],
+            template: [
+                ("T", stacked.dtype), ("L", layers), ("H", heads), ("D", headDim), ("CAP", capacity),
+            ],
+            grid: (capacity * heads * 32, layers, 1),
+            threadGroup: (heads * 32, 1, 1),
+            outputShapes: [[layers, heads, capacity, headDim], [layers, heads, capacity, headDim]],
+            outputDTypes: [stacked.dtype, stacked.dtype]
+        )
+        return (outputs[0], outputs[1])
+    }
+
+    /// Writes `key` and `value` (`[1, keyValueHeads, length, headDim]`) into
+    /// layer `layer` of the contiguous preallocated self-attention KV cache in place,
+    /// avoiding a full-buffer scatter copy during prompt prefill. Chains `dep`
+    /// (`uint32[1]` zero) so the caller can tie all layer writes to the final
+    /// prefill output without splitting command buffers.
+    func writeCache(
+        key: MLXArray, value: MLXArray, cache: CohereDecoderCache, layer: Int, offset: Int,
+        after dep: MLXArray
+    ) -> MLXArray {
+        let length = key.dim(2)
+        let count = config.keyValueHeads * length * config.headDim
+        return cacheWrite(
+            [key, value, cache.keys, cache.values, dep],
+            template: [
+                ("T", key.dtype), ("HKV", config.keyValueHeads), ("D", config.headDim),
+                ("L", cache.keys.dim(2)), ("LAYER", layer), ("OFF", offset), ("LEN", length),
+            ],
+            grid: (count, 1, 1),
+            threadGroup: (min(count, 256), 1, 1),
+            outputShapes: [[1]],
+            outputDTypes: [.uint32]
+        )[0]
     }
 
     /// Self-attention of one new token: q/k RMSNorm and RoPE at `offset`
@@ -224,215 +353,358 @@ struct CohereDecoderKernels {
     /// over positions `0 ... offset`. `qkv` is the stacked projection; returns
     /// `(heads * headDim)`.
     func selfAttention(
-        qkv: MLXArray, qNorm: CohereRMSNorm, kNorm: CohereRMSNorm, cache: CohereDecoderCache.Layer,
-        positions: MLXArray
+        qkv: MLXArray, qNorm: CohereRMSNorm, kNorm: CohereRMSNorm, cacheKeys: MLXArray, cacheValues: MLXArray,
+        layer: Int, positions: MLXArray
     ) -> MLXArray {
-        selfAttention(
-            [qkv, qNorm.weight, kNorm.weight, cache.keys, cache.values, positions],
+        let nsg = Self.attentionSimdgroups
+        return selfAttention(
+            [qkv, qNorm.weight, kNorm.weight, cacheKeys, cacheValues, positions],
             template: [
                 ("T", qkv.dtype), ("HQ", config.heads), ("HKV", config.keyValueHeads), ("D", config.headDim),
-                ("L", cache.keys.dim(2)), ("NSG", Self.attentionSimdgroups),
+                ("L", cacheKeys.dim(2)), ("NSG", nsg), ("LAYER", layer),
             ],
-            grid: (config.heads * Self.attentionSimdgroups * 32, 1, 1),
-            threadGroup: (Self.attentionSimdgroups * 32, 1, 1),
+            grid: (config.heads * nsg * 32, 1, 1),
+            threadGroup: (nsg * 32, 1, 1),
             outputShapes: [[config.heads * config.headDim]], outputDTypes: [qkv.dtype]
         )[0]
     }
 
     /// Cross-attention of one query `(heads * headDim)` over the utterance's
-    /// keys and values `(1, heads, capacity, headDim)` (contiguous; the first
+    /// keys and values `(layers, heads, capacity, headDim)` (contiguous; the first
     /// `positions[1]` frames are real), with the query's RMSNorm.
     func crossAttention(
-        query: MLXArray, qNorm: CohereRMSNorm, keys: MLXArray, values: MLXArray, positions: MLXArray
+        query: MLXArray, qNorm: CohereRMSNorm, keys: MLXArray, values: MLXArray, layer: Int, positions: MLXArray
     ) -> MLXArray {
-        crossAttention(
+        let nsg = Self.attentionSimdgroups
+        return crossAttention(
             [query, qNorm.weight, keys, values, positions],
             template: [
-                ("T", query.dtype), ("H", config.heads), ("D", config.headDim), ("NSG", Self.attentionSimdgroups),
+                ("T", query.dtype), ("H", config.heads), ("D", config.headDim), ("NSG", nsg), ("LAYER", layer),
             ],
-            grid: (config.heads * Self.attentionSimdgroups * 32, 1, 1),
-            threadGroup: (Self.attentionSimdgroups * 32, 1, 1),
+            grid: (config.heads * nsg * 32, 1, 1),
+            threadGroup: (nsg * 32, 1, 1),
             outputShapes: [[config.heads * config.headDim]], outputDTypes: [query.dtype]
         )[0]
     }
 
+    // MARK: - Load-time Quantization & Prefill Kernels
+
+    /// Quantize dense `[N, K]` into split-half 4-bit groups of 32:
+    /// `wq: uint32[N, K/8]` (low nibbles = elems 0..15, high nibbles = elems 16..31)
+    /// and `sm: float16[N, K/32, 2]` (`half2(scale, bias)` per group).
+    static let quantizeQ4Kernel = MLXFast.metalKernel(
+        name: "cohere_quantize_q4", inputNames: ["w"], outputNames: ["wq", "sm"],
+        source: """
+            constexpr int G = K / 32;
+            const int g = int(thread_position_in_grid.x);
+            const int row = int(thread_position_in_grid.y);
+            if (g >= G || row >= N) return;
+            const device vec<T, 4>* w4 = (const device vec<T, 4>*)(w + size_t(row) * K + g * 32);
+            float4 v[8];
+            v[0] = float4(w4[0]);
+            float4 vlo = v[0], vhi = v[0];
+            _Pragma("unroll")
+            for (int i = 1; i < 8; ++i) {
+              v[i] = float4(w4[i]);
+              vlo = min(vlo, v[i]);
+              vhi = max(vhi, v[i]);
+            }
+            const float lo = min(min(vlo.x, vlo.y), min(vlo.z, vlo.w));
+            const float hi = max(max(vhi.x, vhi.y), max(vhi.z, vhi.w));
+            const half2 m = half2(half((hi - lo) / 15.0f), half(lo));
+            const float scale = float(m.x), offset = float(m.y);
+            const float inv = scale > 0.0f ? 1.0f / scale : 0.0f;
+            uint pw[4];
+            _Pragma("unroll")
+            for (int i = 0; i < 4; ++i) {
+              const uint4 a = uint4(clamp(rint((v[i] - offset) * inv), 0.0f, 15.0f));
+              const uint4 b = uint4(clamp(rint((v[i + 4] - offset) * inv), 0.0f, 15.0f));
+              const uint4 p4 = a | (b << 4);
+              pw[i] = p4.x | (p4.y << 8) | (p4.z << 16) | (p4.w << 24);
+            }
+            ((device uint4*)wq)[size_t(row) * G + g] = uint4(pw[0], pw[1], pw[2], pw[3]);
+            ((device half2*)sm)[size_t(row) * G + g] = m;
+            """
+    )
+
+    /// Quantize dense `[N, K]` into per-row symmetric int8:
+    /// `wq: uint32[N, K/4]` (4 signed `int8_t` per `uint32`) and `scales: float32[N]`.
+    static let quantizeQ8Kernel = MLXFast.metalKernel(
+        name: "cohere_quantize_q8", inputNames: ["w"], outputNames: ["wq", "scales"],
+        source: """
+            const int row = int(threadgroup_position_in_grid.x);
+            const uint tid = thread_index_in_threadgroup;
+            const uint lane = thread_index_in_simdgroup;
+            const uint sg = simdgroup_index_in_threadgroup;
+            threadgroup float part[8];
+            const device vec<T, 4>* w4 = (const device vec<T, 4>*)(w + size_t(row) * K);
+            constexpr int K4 = K / 4;
+            float mx = 0.0f;
+            for (int i = int(tid); i < K4; i += 256) {
+              float4 v = metal::abs(float4(w4[i]));
+              mx = max(mx, max(max(v.x, v.y), max(v.z, v.w)));
+            }
+            mx = simd_max(mx);
+            if (lane == 0) part[sg] = mx;
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            float M = 0.0f;
+            _Pragma("unroll")
+            for (int g = 0; g < 8; ++g) M = max(M, part[g]);
+            const float inv = M > 0.0f ? 127.0f / M : 0.0f;
+            device uint32_t* qrow = wq + size_t(row) * K4;
+            for (int i = int(tid); i < K4; i += 256) {
+              float4 v = float4(w4[i]) * inv;
+              char4 q = char4(clamp(rint(v), -127.0f, 127.0f));
+              qrow[i] = as_type<uint32_t>(q);
+            }
+            if (tid == 0) scales[row] = M / 127.0f;
+            """
+    )
+
+    /// Multi-row 4-bit product (`[M, K] · [N, K]ᵀ [+ res]`) for prompt prefill:
+    /// reads each weight group once for up to 8 tokens across 2 rows per simdgroup.
+    static let prefillQ4Kernel = MLXFast.metalKernel(
+        name: "cohere_prefill_q4", inputNames: ["w", "sm", "x", "res"], outputNames: ["y"],
+        source: """
+            constexpr int G = K / 32;
+            constexpr int NV = 8;
+            const int M = x_shape[0];
+            const int m0 = int(threadgroup_position_in_grid.y) * NV;
+            const int mCount = min(NV, M - m0);
+            const int row0 = (int(threadgroup_position_in_grid.x) * 2 + int(simdgroup_index_in_threadgroup)) * 2;
+            if (row0 >= N || mCount <= 0) return;
+            const bool has1 = (row0 + 1) < N;
+            const uint lane = thread_index_in_simdgroup;
+            const device uint4* W = (const device uint4*)w;
+            const device half2* SM = (const device half2*)sm;
+            float acc0[NV], acc1[NV];
+            _Pragma("unroll")
+            for (int v = 0; v < NV; ++v) { acc0[v] = 0.0f; acc1[v] = 0.0f; }
+            for (int g = int(lane); g < G; g += 32) {
+              const uint4 wg0 = W[size_t(row0) * G + g];
+              const float2 m0v = float2(SM[size_t(row0) * G + g]);
+              const uint4 wg1 = has1 ? W[size_t(row0 + 1) * G + g] : uint4(0);
+              const float2 m1v = has1 ? float2(SM[size_t(row0 + 1) * G + g]) : float2(0.0f);
+              for (int v = 0; v < mCount; ++v) {
+                const device vec<T, 4>* xp = (const device vec<T, 4>*)(x + size_t(m0 + v) * K + g * 32);
+                half4 xh[8];
+                float4 xs = 0.0f;
+                _Pragma("unroll")
+                for (int i = 0; i < 8; ++i) {
+                  float4 fv = float4(xp[i]);
+                  xs += fv;
+                  xh[i] = half4(i >= 4 ? fv * 0.0625f : fv);
+                }
+                const float xsum = (xs.x + xs.y) + (xs.z + xs.w);
+                acc0[v] += m0v.x * cohere_q4_dot_half4(wg0, xh) + m0v.y * xsum;
+                if (has1) acc1[v] += m1v.x * cohere_q4_dot_half4(wg1, xh) + m1v.y * xsum;
+              }
+            }
+            for (int v = 0; v < mCount; ++v) {
+              const float a0 = simd_sum(acc0[v]);
+              const float a1 = has1 ? simd_sum(acc1[v]) : 0.0f;
+              if (lane == 0) {
+                const size_t o = size_t(m0 + v) * N + row0;
+                y[o] = HAS_RES ? static_cast<T>(float(res[o]) + a0) : static_cast<T>(a0);
+                if (has1) y[o + 1] = HAS_RES ? static_cast<T>(float(res[o + 1]) + a1) : static_cast<T>(a1);
+              }
+            }
+            """,
+        header: q4Helpers
+    )
+
+    /// Multi-row per-row int8 product (`[M, K] · [N, K]ᵀ [+ res]`) for prompt prefill.
+    static let prefillQ8Kernel = MLXFast.metalKernel(
+        name: "cohere_prefill_q8", inputNames: ["w", "scales", "x", "res"], outputNames: ["y"],
+        source: """
+            constexpr int NV = 8;
+            constexpr int K16 = K / 16;
+            const int M = x_shape[0];
+            const int m0 = int(threadgroup_position_in_grid.y) * NV;
+            const int mCount = min(NV, M - m0);
+            const int row0 = (int(threadgroup_position_in_grid.x) * 2 + int(simdgroup_index_in_threadgroup)) * 2;
+            if (row0 >= N || mCount <= 0) return;
+            const bool has1 = (row0 + 1) < N;
+            const uint lane = thread_index_in_simdgroup;
+            const device uint4* W0 = (const device uint4*)w + size_t(row0) * K16;
+            const device uint4* W1 = W0 + K16;
+            float acc0[NV], acc1[NV];
+            _Pragma("unroll")
+            for (int v = 0; v < NV; ++v) { acc0[v] = 0.0f; acc1[v] = 0.0f; }
+            for (int k16 = int(lane); k16 < K16; k16 += 32) {
+              const uint4 q0 = W0[k16];
+              const uint4 q1 = has1 ? W1[k16] : uint4(0);
+              for (int v = 0; v < mCount; ++v) {
+                const device vec<T, 4>* xp = (const device vec<T, 4>*)(x + size_t(m0 + v) * K + k16 * 16);
+                const float4 x0 = float4(xp[0]), x1 = float4(xp[1]), x2 = float4(xp[2]), x3 = float4(xp[3]);
+                acc0[v] += dot(float4(as_type<char4>(q0.x)), x0) + dot(float4(as_type<char4>(q0.y)), x1)
+                         + dot(float4(as_type<char4>(q0.z)), x2) + dot(float4(as_type<char4>(q0.w)), x3);
+                if (has1) {
+                  acc1[v] += dot(float4(as_type<char4>(q1.x)), x0) + dot(float4(as_type<char4>(q1.y)), x1)
+                           + dot(float4(as_type<char4>(q1.z)), x2) + dot(float4(as_type<char4>(q1.w)), x3);
+                }
+              }
+            }
+            const float sc0 = scales[row0];
+            const float sc1 = has1 ? scales[row0 + 1] : 0.0f;
+            for (int v = 0; v < mCount; ++v) {
+              const float a0 = simd_sum(acc0[v]) * sc0;
+              const float a1 = has1 ? simd_sum(acc1[v]) * sc1 : 0.0f;
+              if (lane == 0) {
+                const size_t o = size_t(m0 + v) * N + row0;
+                y[o] = HAS_RES ? static_cast<T>(float(res[o]) + a0) : static_cast<T>(a0);
+                if (has1) y[o + 1] = HAS_RES ? static_cast<T>(float(res[o + 1]) + a1) : static_cast<T>(a1);
+              }
+            }
+            """
+    )
+
     // MARK: - Sources
+
+    private static let q4Helpers = """
+        inline float cohere_q4_dot_half4(uint4 w, thread const half4* xh) {
+          const uchar4 l0 = as_type<uchar4>(w.x & 0x0F0F0F0Fu), l1 = as_type<uchar4>(w.y & 0x0F0F0F0Fu),
+                       l2 = as_type<uchar4>(w.z & 0x0F0F0F0Fu), l3 = as_type<uchar4>(w.w & 0x0F0F0F0Fu);
+          const uchar4 h0 = as_type<uchar4>(w.x & 0xF0F0F0F0u), h1 = as_type<uchar4>(w.y & 0xF0F0F0F0u),
+                       h2 = as_type<uchar4>(w.z & 0xF0F0F0F0u), h3 = as_type<uchar4>(w.w & 0xF0F0F0F0u);
+          half4 s0 = half4(l0) * xh[0];
+          half4 s1 = half4(h0) * xh[4];
+          s0 = metal::fma(half4(l1), xh[1], s0);
+          s1 = metal::fma(half4(h1), xh[5], s1);
+          s0 = metal::fma(half4(l2), xh[2], s0);
+          s1 = metal::fma(half4(h2), xh[6], s1);
+          s0 = metal::fma(half4(l3), xh[3], s0);
+          s1 = metal::fma(half4(h3), xh[7], s1);
+          const float4 f = float4(s0) + float4(s1);
+          return (f.x + f.y) + (f.z + f.w);
+        }
+
+        """
 
     private static func header(eps: String) -> String {
         """
         constant float COHERE_EPS = \(eps)f;
 
-        // `x` rounded to the activations' dtype and back, as the reference's
-        // intermediate tensors are.
         template <typename T>
         inline float cohere_round(float x) { return static_cast<float>(static_cast<T>(x)); }
 
-        // Eight consecutive values from `p` as float.
-        template <typename T>
-        inline void cohere_load8(const device T* p, thread float* out) {
-          const device vec<T, 4>* v = (const device vec<T, 4>*)p;
-          float4 a = float4(v[0]);
-          float4 b = float4(v[1]);
-          out[0] = a.x; out[1] = a.y; out[2] = a.z; out[3] = a.w;
-          out[4] = b.x; out[5] = b.y; out[6] = b.z; out[7] = b.w;
-        }
-
-        template <typename T>
-        inline float cohere_dot8(const device T* p, thread const float* x) {
-          const device vec<T, 4>* v = (const device vec<T, 4>*)p;
-          return dot(float4(v[0]), float4(x[0], x[1], x[2], x[3])) + dot(float4(v[1]), float4(x[4], x[5], x[6], x[7]));
-        }
-
-        // Row `row`, columns `col ..< col + 32`, of an MLX affine-quantized
-        // matrix (`BITS`-bit values packed low bits first into uint32 words,
-        // `w = scale * q + bias` per group of `G` columns) dotted with `x`;
-        // `xsum` is the sum of those 32 `x` values.
-        template <typename T, int BITS, int G, int K>
-        inline float cohere_qdot32(const device uint32_t* wq, const device T* scales, const device T* biases,
-                                   int row, int col, thread const float* x, float xsum) {
-          const device uint4* p = (const device uint4*)(wq + size_t(row) * (K * BITS / 32) + col * BITS / 32);
-          float d = 0;
-          for (int v = 0; v < BITS / 4; ++v) {
-            const uint4 u = p[v];
-            for (int j = 0; j < 4; ++j) {
-              if (BITS == 8) {
-                // Four values, one per byte.
-                thread const float* xs = x + (v * 4 + j) * 4;
-                d += dot(float4(as_type<uchar4>(u[j])), float4(xs[0], xs[1], xs[2], xs[3]));
-              } else {
-                // Eight values: byte b holds value 2b in its low nibble, 2b + 1 in its high one.
-                thread const float* xs = x + (v * 4 + j) * 8;
-                d += dot(float4(as_type<uchar4>(u[j] & 0x0F0F0F0Fu)), float4(xs[0], xs[2], xs[4], xs[6]))
-                    + dot(float4(as_type<uchar4>((u[j] >> 4) & 0x0F0F0F0Fu)), float4(xs[1], xs[3], xs[5], xs[7]));
-              }
-            }
-          }
-          const size_t g = size_t(row) * (K / G) + col / G;
-          return float(scales[g]) * d + float(biases[g]) * xsum;
-        }
-
+        \(q4Helpers)
         """
     }
 
     private enum MatvecInput { case plain, normalized, embedding }
     private enum MatvecEpilogue { case store, residual, swiGLU, argmax }
 
-    /// `y = W · x` for one token, W `(rows, K)` row-major. Each simdgroup owns
-    /// `R` output rows; each lane reads `CH` consecutive columns of a row per
-    /// `32 * CH`, so a row is coalesced reads: 8 columns (16 bytes) of a dense
-    /// matrix, 32 (one quantization group, 16 or 32 bytes) of a quantized one.
-    /// With an RMSNorm in front, each simdgroup normalizes `x` itself (one
-    /// `K`-wide sum of squares) and keeps the normalized values in registers.
-    private static func matvecSource(input: MatvecInput, epilogue: MatvecEpilogue, quantized: Bool) -> String {
+    private static func matvecSource(
+        input: MatvecInput, epilogue: MatvecEpilogue, format: WeightFormat
+    ) -> String {
         let normalized = input != .plain
+        let paired = epilogue == .swiGLU
+        let skipInv = epilogue == .argmax
+
         var source = """
-            constexpr int CH = \(quantized ? 32 : 8);
-            constexpr int STRIDE = 32 * CH;
-            constexpr int ITERS = K / STRIDE;
+            constexpr int TPG = NSG * 32;
             const uint lane = thread_index_in_simdgroup;
-            const uint simdgroup = threadgroup_position_in_grid.x * simdgroups_per_threadgroup
-                + simdgroup_index_in_threadgroup;
-            const int row0 = int(simdgroup) * R;
+            const uint sg = simdgroup_index_in_threadgroup;
+            const uint tid = thread_index_in_threadgroup;
+            const uint tg = threadgroup_position_in_grid.x;
+            const int row0 = int(tg * NSG + sg) * R;
 
             """
-        if normalized {
-            source += input == .embedding
-                ? """
+
+        if input == .embedding {
+            source += """
                 const uint id = 0xFFFFu - (token[0] & 0xFFFFu);
                 const device T* src = table + size_t(id) * K;
 
                 """
-                : "const device T* src = x;\n"
-            source += """
-                float xs[ITERS][CH];
-                float ss = 0;
-                for (int it = 0; it < ITERS; ++it) {
-                  for (int c = 0; c < CH; c += 8) cohere_load8(src + it * STRIDE + lane * CH + c, xs[it] + c);
-                  for (int i = 0; i < CH; ++i) ss += xs[it][i] * xs[it][i];
-                }
-
-                """
-            if input == .embedding {
-                source += """
-                    if (simdgroup == 0) {
-                      for (int it = 0; it < ITERS; ++it)
-                        for (int i = 0; i < CH; ++i) x_out[it * STRIDE + lane * CH + i] = static_cast<T>(xs[it][i]);
-                    }
-
-                    """
-            }
-            source += """
-                const float inv = metal::precise::rsqrt(simd_sum(ss) / float(K) + COHERE_EPS);
-                for (int it = 0; it < ITERS; ++it) {
-                  float nw[CH];
-                  for (int c = 0; c < CH; c += 8) cohere_load8(norm_w + it * STRIDE + lane * CH + c, nw + c);
-                  for (int i = 0; i < CH; ++i) xs[it][i] = cohere_round<T>(nw[i] * cohere_round<T>(xs[it][i] * inv));
-                }
-
-                """
+        } else {
+            source += "const device T* src = x;\n"
         }
-        let paired = epilogue == .swiGLU
-        func dot(_ row: String) -> String {
-            quantized
-                ? "cohere_qdot32<T, BITS, G, K>(w, scales, biases, \(row), col, xv, xsum)"
-                : "cohere_dot8(w + size_t(\(row)) * K + col, xv)"
+
+        switch format {
+        case .q4:
+            source += q4Body(input: input, normalized: normalized, paired: paired, skipInv: skipInv)
+        case .q8:
+            source += q8Body(input: input, normalized: normalized, paired: paired, skipInv: skipInv)
+        case .dense:
+            source += denseBody(input: input, normalized: normalized, paired: paired, skipInv: skipInv)
         }
-        let load = normalized
-            ? "thread const float* xv = xs[it];"
-            : "float xv[CH]; for (int c = 0; c < CH; c += 8) cohere_load8(x + it * STRIDE + lane * CH + c, xv + c);"
+
+        if normalized && !skipInv {
+            source += """
+                const float inv = TG_CACHE ? invPre : metal::precise::rsqrt(simd_sum(ss) / float(K) + COHERE_EPS);
+                """
+        } else {
+            source += "const float inv = 1.0f;\n"
+        }
+
+        let rowScaleExpr = format == .q8 ? " * (row0 + r < N ? scales[row0 + r] : 0.0f)" : ""
+        let rowScale2Expr = format == .q8 ? " * (row0 + r < N ? scales[N + row0 + r] : 0.0f)" : ""
         source += """
-            float acc[R];
-            \(paired ? "float acc2[R];" : "")
-            for (int r = 0; r < R; ++r) { acc[r] = 0; \(paired ? "acc2[r] = 0;" : "") }
-            for (int it = 0; it < ITERS; ++it) {
-              \(load)
-              const int col = it * STRIDE + lane * CH;
-              \(quantized ? "float xsum = 0; for (int i = 0; i < CH; ++i) xsum += xv[i];" : "")
-              for (int r = 0; r < R; ++r) {
-                acc[r] += \(dot("row0 + r"));
-                \(paired ? "acc2[r] += \(dot("N + row0 + r"));" : "")
-              }
+            _Pragma("unroll")
+            for (int r = 0; r < R; ++r) {
+              acc[r] = simd_sum(acc[r]) * inv\(rowScaleExpr);
+              \(paired ? "acc2[r] = simd_sum(acc2[r]) * inv\(rowScale2Expr);" : "")
             }
-            for (int r = 0; r < R; ++r) { acc[r] = simd_sum(acc[r]); \(paired ? "acc2[r] = simd_sum(acc2[r]);" : "") }
 
             """
+
         switch epilogue {
         case .store:
             source += """
-                if (lane == 0) for (int r = 0; r < R; ++r) y[row0 + r] = static_cast<T>(acc[r]);
+                if (lane == 0) {
+                  _Pragma("unroll")
+                  for (int r = 0; r < R; ++r) {
+                    const int row = row0 + r;
+                    if (row < N) y[row] = static_cast<T>(acc[r]);
+                  }
+                }
                 """
         case .residual:
             source += """
-                if (lane == 0) for (int r = 0; r < R; ++r) y[row0 + r] = static_cast<T>(float(res[row0 + r]) + acc[r]);
+                if (lane == 0) {
+                  _Pragma("unroll")
+                  for (int r = 0; r < R; ++r) {
+                    const int row = row0 + r;
+                    if (row < N) y[row] = static_cast<T>(float(res[row]) + acc[r]);
+                  }
+                }
                 """
         case .swiGLU:
-            // silu(gate) * up with the reference's roundings: gate and up as
-            // stored, the sigmoid, the product with the gate, the product with up.
             source += """
-                if (lane == 0) for (int r = 0; r < R; ++r) {
-                  const float g = cohere_round<T>(acc[r]);
-                  const float u = cohere_round<T>(acc2[r]);
-                  const float s = cohere_round<T>(1.0f / (1.0f + metal::exp(-g)));
-                  y[row0 + r] = static_cast<T>(cohere_round<T>(g * s) * u);
+                if (lane == 0) {
+                  _Pragma("unroll")
+                  for (int r = 0; r < R; ++r) {
+                    const int row = row0 + r;
+                    if (row < N) {
+                      const float g = cohere_round<T>(acc[r]);
+                      const float u = cohere_round<T>(acc2[r]);
+                      const float s = cohere_round<T>(1.0f / (1.0f + metal::exp(-g)));
+                      y[row] = static_cast<T>(cohere_round<T>(g * s) * u);
+                    }
+                  }
                 }
                 """
         case .argmax:
-            // A logit, rounded as the reference's logits are, packed above its
-            // inverted row so `max` picks the larger logit and, on a tie, the
-            // lower id: the bits of the logit as bfloat16 (exact for bf16
-            // weights), in an order made unsigned.
             source += """
-                uint best = 0;
-                for (int r = 0; r < R; ++r) {
-                  const uint rounded = as_type<ushort>(static_cast<bfloat>(cohere_round<T>(acc[r])));
-                  const uint ordered = (rounded & 0x8000u) ? (~rounded & 0xFFFFu) : (rounded | 0x8000u);
-                  best = max(best, (ordered << 16) | (0xFFFFu - uint(row0 + r)));
+                uint best = 0u;
+                if (lane == 0) {
+                  _Pragma("unroll")
+                  for (int r = 0; r < R; ++r) {
+                    const int row = row0 + r;
+                    if (row < N) {
+                      const uint rounded = as_type<ushort>(static_cast<bfloat>(cohere_round<T>(acc[r])));
+                      const uint ordered = (rounded & 0x8000u) ? (~rounded & 0xFFFFu) : (rounded | 0x8000u);
+                      best = max(best, (ordered << 16) | (0xFFFFu - uint(row)));
+                    }
+                  }
                 }
-                threadgroup uint group_best[32];
-                if (lane == 0) group_best[simdgroup_index_in_threadgroup] = best;
+                threadgroup uint group_best[NSG];
+                if (lane == 0) group_best[sg] = best;
                 threadgroup_barrier(mem_flags::mem_threadgroup);
-                if (simdgroup_index_in_threadgroup == 0) {
-                  uint value = lane < simdgroups_per_threadgroup ? group_best[lane] : 0;
+                if (sg == 0) {
+                  uint value = lane < NSG ? group_best[lane] : 0u;
                   value = simd_max(value);
                   if (lane == 0) atomic_fetch_max_explicit(&y[0], value, memory_order_relaxed);
                 }
@@ -441,12 +713,271 @@ struct CohereDecoderKernels {
         return source
     }
 
-    /// Attention of the query in threadgroup memory (`D` floats, already scaled
-    /// by `1/sqrt(D) * log2(e)`) over `count` keys and values `(count, D)`:
-    /// each simdgroup takes every `NSG`-th block of 4 keys with its own online
-    /// softmax, each lane `D / 32` consecutive dimensions (one coalesced read per
-    /// row); the simdgroups' partial results merge in threadgroup memory. Thread
-    /// `t < D` returns output dimension `t`.
+    private static func q4Body(input: MatvecInput, normalized: Bool, paired: Bool, skipInv: Bool) -> String {
+        let needSS = normalized && !skipInv
+        let embedWriteTG = input == .embedding
+            ? "if (tg == 0) ((device vec<T, 4>*)x_out)[idx4] = vec<T, 4>(v);"
+            : ""
+        let embedWriteDirect = input == .embedding
+            ? "if (tg == 0 && sg == 0) ((device vec<T, 4>*)(x_out + g * 32))[i] = vec<T, 4>(v);"
+            : ""
+        return """
+            constexpr int G = K / 32;
+            constexpr int ITERS = G / 32;
+            constexpr int K4 = K / 4;
+            constexpr int LOAD_ITERS = (K4 + TPG - 1) / TPG;
+            threadgroup half4 xs4[TG_CACHE ? 8 * (G + 1) : 1];
+            threadgroup float xsum_tg[TG_CACHE ? G : 1];
+            threadgroup float tg_part[TG_CACHE ? NSG : 1];
+            float invPre = 1.0f;
+            if (TG_CACHE) {
+              const device vec<T, 4>* src4 = (const device vec<T, 4>*)src;
+              \(normalized ? "const device vec<T, 4>* nw4 = (const device vec<T, 4>*)norm_w;" : "")
+              float ss_loc = 0.0f;
+              _Pragma("unroll")
+              for (int it = 0; it < LOAD_ITERS; ++it) {
+                const int idx4 = it * TPG + int(tid);
+                if (idx4 < K4) {
+                  float4 v = float4(src4[idx4]);
+                  \(embedWriteTG)
+                  \(needSS ? "ss_loc += dot(v, v);" : "")
+                  \(normalized ? "v *= float4(nw4[idx4]);" : "")
+                  float xsum4 = (v.x + v.y) + (v.z + v.w);
+                  xsum4 += simd_shuffle_xor(xsum4, 4);
+                  xsum4 += simd_shuffle_xor(xsum4, 2);
+                  xsum4 += simd_shuffle_xor(xsum4, 1);
+                  if ((lane & 7) == 0) xsum_tg[idx4 >> 3] = xsum4;
+                  if (lane & 4) v *= 0.0625f;
+                  xs4[(lane & 7) * (G + 1) + (idx4 >> 3)] = half4(v);
+                }
+              }
+              \(needSS ? """
+              ss_loc = simd_sum(ss_loc);
+              if (lane == 0) tg_part[sg] = ss_loc;
+              """ : "")
+              threadgroup_barrier(mem_flags::mem_threadgroup);
+              \(needSS ? """
+              float tot = lane < NSG ? tg_part[lane] : 0.0f;
+              tot = simd_sum(tot);
+              invPre = metal::precise::rsqrt(tot / float(K) + COHERE_EPS);
+              """ : "")
+            }
+            const device uint4* W = (const device uint4*)w;
+            const device half2* SM = (const device half2*)sm;
+            float acc[R];
+            \(paired ? "float acc2[R];" : "")
+            float ss = 0.0f;
+            _Pragma("unroll")
+            for (int r = 0; r < R; ++r) { acc[r] = 0.0f; \(paired ? "acc2[r] = 0.0f;" : "") }
+            if (row0 < N) {
+              _Pragma("unroll")
+              for (int it = 0; it < ITERS; ++it) {
+                const int g = it * 32 + int(lane);
+                half4 xh[8];
+                float xsum;
+                if (TG_CACHE) {
+                  _Pragma("unroll")
+                  for (int i = 0; i < 8; ++i) xh[i] = xs4[i * (G + 1) + g];
+                  xsum = xsum_tg[g];
+                } else {
+                  const device vec<T, 4>* xp = (const device vec<T, 4>*)(src + g * 32);
+                  \(normalized ? "const device vec<T, 4>* nwp = (const device vec<T, 4>*)(norm_w + g * 32);" : "")
+                  float4 xs = 0.0f;
+                  _Pragma("unroll")
+                  for (int i = 0; i < 8; ++i) {
+                    float4 v = float4(xp[i]);
+                    \(embedWriteDirect)
+                    \(needSS ? "ss += dot(v, v);" : "")
+                    \(normalized ? "v *= float4(nwp[i]);" : "")
+                    xs += v;
+                    xh[i] = half4(i >= 4 ? v * 0.0625f : v);
+                  }
+                  xsum = (xs.x + xs.y) + (xs.z + xs.w);
+                }
+                uint4 wg[R];
+                half2 mg[R];
+                \(paired ? "uint4 wu[R]; half2 mu[R];" : "")
+                _Pragma("unroll")
+                for (int r = 0; r < R; ++r) {
+                  const int row = row0 + r;
+                  if (row < N) {
+                    const size_t idx = size_t(row) * G + g;
+                    wg[r] = W[idx];
+                    mg[r] = SM[idx];
+                    \(paired ? """
+                    const size_t idx2 = size_t(N + row) * G + g;
+                    wu[r] = W[idx2];
+                    mu[r] = SM[idx2];
+                    """ : "")
+                  }
+                }
+                _Pragma("unroll")
+                for (int r = 0; r < R; ++r) {
+                  if (row0 + r < N) {
+                    const float2 m = float2(mg[r]);
+                    acc[r] += m.x * cohere_q4_dot_half4(wg[r], xh) + m.y * xsum;
+                    \(paired ? """
+                    const float2 m2 = float2(mu[r]);
+                    acc2[r] += m2.x * cohere_q4_dot_half4(wu[r], xh) + m2.y * xsum;
+                    """ : "")
+                  }
+                }
+              }
+            }
+
+            """
+    }
+
+    private static func q8Body(input: MatvecInput, normalized: Bool, paired: Bool, skipInv: Bool) -> String {
+        let needSS = normalized && !skipInv
+        let embedWriteDirect = input == .embedding
+            ? "if (tg == 0 && sg == 0) { device vec<T, 4>* xo = (device vec<T, 4>*)(x_out + k16 * 16); xo[0] = vec<T, 4>(x0); xo[1] = vec<T, 4>(x1); xo[2] = vec<T, 4>(x2); xo[3] = vec<T, 4>(x3); }"
+            : ""
+        return """
+            constexpr int K16 = K / 16;
+            constexpr int ITERS = K16 / 32;
+            const float invPre = 1.0f;
+            const device uint4* W = (const device uint4*)w;
+            float acc[R];
+            \(paired ? "float acc2[R];" : "")
+            float ss = 0.0f;
+            _Pragma("unroll")
+            for (int r = 0; r < R; ++r) { acc[r] = 0.0f; \(paired ? "acc2[r] = 0.0f;" : "") }
+            if (row0 < N) {
+              _Pragma("unroll")
+              for (int it = 0; it < ITERS; ++it) {
+                const int k16 = it * 32 + int(lane);
+                const device vec<T, 4>* xp = (const device vec<T, 4>*)(src + k16 * 16);
+                float4 x0 = float4(xp[0]), x1 = float4(xp[1]), x2 = float4(xp[2]), x3 = float4(xp[3]);
+                \(embedWriteDirect)
+                \(needSS ? "ss += dot(x0, x0) + dot(x1, x1) + dot(x2, x2) + dot(x3, x3);" : "")
+                \(normalized ? """
+                const device vec<T, 4>* nwp = (const device vec<T, 4>*)(norm_w + k16 * 16);
+                x0 *= float4(nwp[0]); x1 *= float4(nwp[1]); x2 *= float4(nwp[2]); x3 *= float4(nwp[3]);
+                """ : "")
+                uint4 wg[R];
+                \(paired ? "uint4 wu[R];" : "")
+                _Pragma("unroll")
+                for (int r = 0; r < R; ++r) {
+                  const int row = row0 + r;
+                  if (row < N) {
+                    wg[r] = W[size_t(row) * K16 + k16];
+                    \(paired ? "wu[r] = W[size_t(N + row) * K16 + k16];" : "")
+                  }
+                }
+                _Pragma("unroll")
+                for (int r = 0; r < R; ++r) {
+                  if (row0 + r < N) {
+                    const uint4 q = wg[r];
+                    acc[r] += dot(float4(as_type<char4>(q.x)), x0) + dot(float4(as_type<char4>(q.y)), x1)
+                            + dot(float4(as_type<char4>(q.z)), x2) + dot(float4(as_type<char4>(q.w)), x3);
+                    \(paired ? """
+                    const uint4 q2 = wu[r];
+                    acc2[r] += dot(float4(as_type<char4>(q2.x)), x0) + dot(float4(as_type<char4>(q2.y)), x1)
+                             + dot(float4(as_type<char4>(q2.z)), x2) + dot(float4(as_type<char4>(q2.w)), x3);
+                    """ : "")
+                  }
+                }
+              }
+            }
+
+            """
+    }
+
+    private static func denseBody(input: MatvecInput, normalized: Bool, paired: Bool, skipInv: Bool) -> String {
+        let needSS = normalized && !skipInv
+        let embedWriteDirect = input == .embedding
+            ? "if (tg == 0 && sg == 0) { device vec<T, 4>* xo = (device vec<T, 4>*)(x_out + k8 * 8); xo[0] = vec<T, 4>(x0); xo[1] = vec<T, 4>(x1); }"
+            : ""
+        return """
+            constexpr int K4 = K / 4;
+            constexpr int K8 = K / 8;
+            constexpr int ITERS = K8 / 32;
+            const float invPre = 1.0f;
+            const device vec<T, 4>* W4 = (const device vec<T, 4>*)w;
+            float acc[R];
+            \(paired ? "float acc2[R];" : "")
+            float ss = 0.0f;
+            _Pragma("unroll")
+            for (int r = 0; r < R; ++r) { acc[r] = 0.0f; \(paired ? "acc2[r] = 0.0f;" : "") }
+            if (row0 < N) {
+              for (int it = 0; it < ITERS; ++it) {
+                const int k8 = it * 32 + int(lane);
+                const device vec<T, 4>* xp = (const device vec<T, 4>*)(src + k8 * 8);
+                float4 x0 = float4(xp[0]), x1 = float4(xp[1]);
+                \(embedWriteDirect)
+                \(needSS ? "ss += dot(x0, x0) + dot(x1, x1);" : "")
+                \(normalized ? """
+                const device vec<T, 4>* nwp = (const device vec<T, 4>*)(norm_w + k8 * 8);
+                x0 *= float4(nwp[0]); x1 *= float4(nwp[1]);
+                """ : "")
+                _Pragma("unroll")
+                for (int r = 0; r < R; ++r) {
+                  const int row = row0 + r;
+                  if (row < N) {
+                    const size_t base = size_t(row) * K4 + k8 * 2;
+                    acc[r] += dot(float4(W4[base]), x0) + dot(float4(W4[base + 1]), x1);
+                    \(paired ? """
+                    const size_t base2 = size_t(N + row) * K4 + k8 * 2;
+                    acc2[r] += dot(float4(W4[base2]), x0) + dot(float4(W4[base2 + 1]), x1);
+                    """ : "")
+                  }
+                }
+              }
+            }
+
+            """
+    }
+
+    private static let crossKVNormTransposeSource = """
+        constexpr int PER = D / 32;
+        const int t = int(threadgroup_position_in_grid.x);
+        const int l = int(threadgroup_position_in_grid.y);
+        const int h = int(simdgroup_index_in_threadgroup);
+        const uint lane = thread_index_in_simdgroup;
+        const int validFrames = stacked_shape[0];
+        const size_t dstFrame = (((size_t(l) * H + h) * CAP) + t) * D;
+        if (t >= validFrames) {
+          for (int i = 0; i < PER; ++i) {
+            keys[dstFrame + lane * PER + i] = static_cast<T>(0);
+            values[dstFrame + lane * PER + i] = static_cast<T>(0);
+          }
+          return;
+        }
+        const size_t srcBase = (size_t(t) * L + l) * (2 * H * D);
+        const device T* kIn = stacked + srcBase + h * D;
+        const device T* vIn = stacked + srcBase + (H + h) * D;
+        const device T* w = kn_w + l * D;
+        float x[PER];
+        float ss = 0.0f;
+        _Pragma("unroll")
+        for (int i = 0; i < PER; ++i) {
+          x[i] = float(kIn[lane * PER + i]);
+          ss += x[i] * x[i];
+        }
+        const float inv = metal::precise::rsqrt(simd_sum(ss) / float(D) + COHERE_EPS);
+        _Pragma("unroll")
+        for (int i = 0; i < PER; ++i) {
+          const float normed = cohere_round<T>(float(w[lane * PER + i]) * cohere_round<T>(x[i] * inv));
+          keys[dstFrame + lane * PER + i] = static_cast<T>(normed);
+          values[dstFrame + lane * PER + i] = vIn[lane * PER + i];
+        }
+        """
+
+    private static let cacheWriteSource = """
+        const int idx = int(thread_position_in_grid.x);
+        constexpr int total = HKV * LEN * D;
+        if (idx >= total) return;
+        const int d = idx % D;
+        const int rem = idx / D;
+        const int t = rem % LEN;
+        const int kvh = rem / LEN;
+        const size_t dst = ((size_t(LAYER) * HKV + kvh) * L + (OFF + t)) * D + d;
+        const_cast<device T*>(cache_k)[dst] = key[idx];
+        const_cast<device T*>(cache_v)[dst] = value[idx];
+        if (idx == 0) done[0] = dep[0];
+        """
+
     private static let attendSource = """
         template <typename T, int D, int NSG>
         inline float cohere_attend(threadgroup const float* q, const device T* keys, const device T* values,
@@ -500,15 +1031,14 @@ struct CohereDecoderKernels {
           return out;
         }
 
-        // One head's RMSNorm on one simdgroup: lane holds dimensions
-        // `lane * PER ...`; the normalized value is rounded before the weight
-        // scales it, and the product rounded again, as MLX's RMSNorm does.
         template <typename T, int D>
         inline void cohere_head_norm(const device T* src, const device T* w, uint lane, thread float* x) {
           constexpr int PER = D / 32;
           float ss = 0;
+          _Pragma("unroll")
           for (int i = 0; i < PER; ++i) { x[i] = float(src[lane * PER + i]); ss += x[i] * x[i]; }
           const float inv = metal::precise::rsqrt(simd_sum(ss) / float(D) + COHERE_EPS);
+          _Pragma("unroll")
           for (int i = 0; i < PER; ++i) x[i] = cohere_round<T>(float(w[lane * PER + i]) * cohere_round<T>(x[i] * inv));
         }
 
@@ -529,15 +1059,14 @@ struct CohereDecoderKernels {
         const int pos = positions[0];
         threadgroup float q_tg[D];
         threadgroup float red[NSG * (D + 2)];
-        // The caches are this decoder's own buffers: the new key and value go
-        // straight into them. Both query heads of a key head write the same values.
-        device T* ck = const_cast<device T*>(cache_k) + size_t(kvh) * L * D;
-        device T* cv = const_cast<device T*>(cache_v) + size_t(kvh) * L * D;
+        const size_t base = (size_t(LAYER) * HKV + kvh) * size_t(L) * D;
+        device T* ck = const_cast<device T*>(cache_k) + base;
+        device T* cv = const_cast<device T*>(cache_v) + base;
         if (sg < 2) {
           float x[PER];
           cohere_head_norm<T, D>(qkv + (sg == 0 ? h : HQ + kvh) * D, sg == 0 ? q_w : k_w, lane, x);
-          // RoPE (rotate-half): dimension j pairs with j + D/2, on lane ^ (16).
           const bool upper = lane >= 16;
+          _Pragma("unroll")
           for (int i = 0; i < PER; ++i) {
             const int j = int(lane % 16) * PER + i;
             const float inv_freq = metal::exp2(-(float(j) * (\(log2Base)f / float(HALF))));
@@ -549,11 +1078,14 @@ struct CohereDecoderKernels {
           }
           if (sg == 0) {
             const float scale = metal::rsqrt(float(D)) * COHERE_LOG2E;
+            _Pragma("unroll")
             for (int i = 0; i < PER; ++i) q_tg[lane * PER + i] = cohere_round<T>(x[i]) * scale;
           } else {
+            _Pragma("unroll")
             for (int i = 0; i < PER; ++i) ck[size_t(pos) * D + lane * PER + i] = static_cast<T>(x[i]);
           }
         } else if (sg == 2) {
+          _Pragma("unroll")
           for (int i = 0; i < PER; ++i)
             cv[size_t(pos) * D + lane * PER + i] = qkv[(HQ + HKV + kvh) * D + lane * PER + i];
         }
@@ -577,26 +1109,26 @@ struct CohereDecoderKernels {
           float x[PER];
           cohere_head_norm<T, D>(q + h * D, q_w, lane, x);
           const float scale = metal::rsqrt(float(D)) * COHERE_LOG2E;
+          _Pragma("unroll")
           for (int i = 0; i < PER; ++i) q_tg[lane * PER + i] = x[i] * scale;
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        const size_t base = size_t(h) * capacity * D;
+        const size_t base = (size_t(LAYER) * H + h) * size_t(capacity) * D;
         const float o = cohere_attend<T, D, NSG>(q_tg, keys + base, values + base, frames, tid, lane, sg, red);
         if (tid < uint(D)) out[h * D + tid] = static_cast<T>(o);
         """
 }
 
 /// A decoder matrix `(rows, cols)` as the step's products read it: the
-/// checkpoint's dense weights, or their MLX affine quantization made at load.
+/// checkpoint's dense weights, or their load-time repacked 8-bit / 4-bit form.
 struct CohereDecoderMatrix {
     let rows: Int
     let cols: Int
     /// The activations' dtype: the dense weights' own.
     let dtype: DType
-    /// Bits per weight when quantized.
+    /// Bits per weight when quantized (`4` or `8`), or `nil` for dense.
     let bits: Int?
-    let groupSize: Int
-    /// The kernel's weight inputs: `[w]`, or `[w, scales, biases]`.
+    /// The kernel's weight inputs: `[w]` (dense), `[wq, scales]` (8-bit), or `[wq, sm]` (4-bit).
     let arrays: [MLXArray]
 
     init(_ weight: MLXArray, quantization: CohereDecoderQuantization?) {
@@ -605,36 +1137,68 @@ struct CohereDecoderMatrix {
         dtype = weight.dtype
         guard let quantization else {
             bits = nil
-            groupSize = 0
             arrays = [weight]
             return
         }
         bits = quantization.bits
-        groupSize = quantization.groupSize
-        let packed = MLX.quantized(weight, groupSize: quantization.groupSize, bits: quantization.bits)
-        arrays = [packed.wq, packed.scales] + (packed.biases.map { [$0] } ?? [])
+        if quantization.bits == 4 {
+            let groups = cols / 32
+            arrays = CohereDecoderKernels.quantizeQ4Kernel(
+                [weight],
+                template: [("T", dtype), ("K", cols), ("N", rows)],
+                grid: (groups, rows, 1),
+                threadGroup: (min(groups, 32), min(rows, 8), 1),
+                outputShapes: [[rows, cols / 8], [rows, groups, 2]],
+                outputDTypes: [.uint32, .float16]
+            )
+        } else {
+            arrays = CohereDecoderKernels.quantizeQ8Kernel(
+                [weight],
+                template: [("T", dtype), ("K", cols)],
+                grid: (rows * 256, 1, 1),
+                threadGroup: (256, 1, 1),
+                outputShapes: [[rows, cols / 4], [rows]],
+                outputDTypes: [.uint32, .float32]
+            )
+        }
     }
 
     /// What `load` evaluates. A quantized matrix does not hold the dense one.
     var tensors: [MLXArray] { arrays }
 
-    /// `x · weightᵀ` in MLX ops, for the prompt.
+    /// `x · weightᵀ`, for the prompt prefill.
     func callAsFunction(_ x: MLXArray) -> MLXArray {
         guard let bits else { return matmul(x, arrays[0].T) }
-        return quantizedMatmul(
-            x, arrays[0], scales: arrays[1], biases: arrays[2], transpose: true, groupSize: groupSize, bits: bits)
+        return prefillProduct(x, residual: nil, bits: bits)
     }
 
-    /// `residual + x · weightᵀ`; dense, the sum inside the product (`addmm`,
-    /// one rounding).
+    /// `residual + x · weightᵀ`, for the prompt prefill.
     func callAsFunction(_ x: MLXArray, residual: MLXArray) -> MLXArray {
-        guard bits != nil else { return addMM(residual, x, arrays[0].T) }
-        return residual + self(x)
+        guard let bits else { return addMM(residual, x, arrays[0].T) }
+        return prefillProduct(x, residual: residual, bits: bits)
+    }
+
+    private func prefillProduct(_ x: MLXArray, residual: MLXArray?, bits: Int) -> MLXArray {
+        let m = x.size / cols
+        let flatX = x.reshaped(m, cols)
+        let flatRes = residual?.reshaped(m, rows) ?? flatX
+        let kernel = bits == 4 ? CohereDecoderKernels.prefillQ4Kernel : CohereDecoderKernels.prefillQ8Kernel
+        let rowGroups = (rows + 3) / 4
+        let mGroups = (m + 7) / 8
+        let out = kernel(
+            arrays + [flatX, flatRes],
+            template: [("T", dtype), ("K", cols), ("N", rows), ("HAS_RES", residual != nil)],
+            grid: (rowGroups * 64, mGroups, 1),
+            threadGroup: (64, 1, 1),
+            outputShapes: [[m, rows]],
+            outputDTypes: [dtype]
+        )[0]
+        return out.reshaped(Array(x.shape.dropLast()) + [rows])
     }
 }
 
-/// Load-time quantization of the decoder's matrices (MLX affine, groups of 32
-/// columns), from the checkpoint's bf16 weights; nothing quantized is stored.
+/// Load-time quantization of the decoder's matrices from the checkpoint's bf16
+/// weights; nothing quantized is stored on disk.
 struct CohereDecoderQuantization: Equatable {
     let bits: Int
     let groupSize: Int
