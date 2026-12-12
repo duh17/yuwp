@@ -252,6 +252,8 @@ class OppiCohereEngine:
     model_dir: Path | None = None
     supports_preferred: bool = False
     summary_has_final_text: bool = False
+    supports_evidence: bool = False
+    supports_chunk_ms: bool = False
     _converted: bool = False
 
     def prepare(self) -> dict[str, Any]:
@@ -279,6 +281,8 @@ class OppiCohereEngine:
         bench_source = (export_dir / "clients" / "apple" / "CohereBench" / "main.swift").read_text()
         self.supports_preferred = '"--preferred"' in bench_source
         self.summary_has_final_text = "let final_text: String" in bench_source
+        self.supports_evidence = '"--evidence"' in bench_source
+        self.supports_chunk_ms = '"--chunk-ms"' in bench_source
         build_start = time.monotonic()
         log_path = self.scratch / "build.log"
         with log_path.open("wb") as log:
@@ -348,9 +352,13 @@ class OppiCohereEngine:
             "summary_final_source": "final_text" if self.summary_has_final_text else "final_batch_text",
             "language": None,
             "speech_gate": "default (RMS 0.003, two-slice opening)",
-            "chunk_ms": 160,
-            "chunk_ms_note": "CohereBench has no chunk-size flag at this ref; the CLI feeds 160 ms steps "
-                             "(the app's tap size is 100 ms)",
+            "chunk_ms": 100 if self.supports_chunk_ms else 160,
+            "chunk_ms_note": (
+                None if self.supports_chunk_ms else
+                "CohereBench has no chunk-size flag at this ref; the CLI feeds 160 ms steps "
+                "(the app's tap size is 100 ms)"
+            ),
+            "step_evidence": self.supports_evidence,
         }
         return self.metadata
 
@@ -386,6 +394,10 @@ class OppiCohereEngine:
         ]
         if self.supports_preferred:
             command += ["--preferred", "en,zh,ja"]
+        if self.supports_chunk_ms:
+            command += ["--chunk-ms", "100"]
+        if self.supports_evidence:
+            command += ["--evidence"]
         command += ["--out-dir", str(out_dir), "--metallib", str(self.metallib)]
         eprint(f"[dictation] {' '.join(command)}")
         # CohereBench prints one summary row per clip to stdout and progress and
