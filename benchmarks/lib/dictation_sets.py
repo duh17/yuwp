@@ -241,20 +241,24 @@ def ensure_asset(root: Path, asset: dict[str, Any], *, download: bool) -> Path:
     return path
 
 
-def extract_archive(archive: Path, destination: Path, member_filter: str | None = None) -> None:
+def extract_archive(
+    archive: Path, destination: Path, member_filters: tuple[str, ...] | None = None
+) -> None:
+    """Extract an archive, optionally only members whose path contains one of the filters."""
     destination.mkdir(parents=True, exist_ok=True)
     marker = destination / ".extracted"
     if marker.exists():
         return
-    if archive.suffix in {".zip"}:
+    wanted = (lambda name: not member_filters or any(f in name for f in member_filters))
+    if archive.suffix == ".zip":
         with zipfile.ZipFile(archive) as handle:
             for name in handle.namelist():
-                if member_filter and member_filter not in name:
-                    continue
-                handle.extract(name, destination)
+                if wanted(name):
+                    handle.extract(name, destination)
     else:
         with tarfile.open(archive) as handle:
-            handle.extractall(destination, filter="data")
+            members = [member for member in handle.getmembers() if wanted(member.name)]
+            handle.extractall(destination, members=members, filter="data")
     marker.write_text("ok\n")
 
 
@@ -412,6 +416,95 @@ def align_units(
     units = units_with_times(words)
     cache_path.write_text(json.dumps({"text": text, "words": words, "units": units}, ensure_ascii=False) + "\n")
     return units
+
+
+# MARK: - AliMeeting (Mandarin conversational, near-field)
+
+
+def parse_alimeeting_textgrid(path: Path) -> list[tuple[str, float, float]]:
+    """Sentence intervals (text, start, end) of one near-field speaker TextGrid."""
+    intervals: list[tuple[str, float, float]] = []
+    start = end = None
+    for raw in path.read_text(errors="replace").splitlines():
+        line = raw.strip()
+        if line.startswith("xmin = "):
+            start = float(line.split("=", 1)[1])
+        elif line.startswith("xmax = "):
+            end = float(line.split("=", 1)[1])
+        elif line.startswith("text = ") and start is not None and end is not None:
+            text = line.split("=", 1)[1].strip().strip('"')
+            if text and text != "<sil>":
+                intervals.append((text, start, end))
+            start = end = None
+    intervals.sort(key=lambda item: item[1])
+    return intervals
+
+
+def pack_alimeeting_takes(
+    intervals: list[tuple[str, float, float]], *, min_seconds: float, max_seconds: float
+) -> list[tuple[float, float, list[str]]]:
+    """Pack consecutive sentence intervals into 20-60 s takes (greedy, deterministic).
+
+    Always advances: a sentence longer than `max_seconds` is skipped rather than
+    retried, so a pathological transcript cannot loop.
+    """
+    takes: list[tuple[float, float, list[str]]] = []
+    index = 0
+    while index < len(intervals):
+        start = intervals[index][1]
+        last = None
+        cursor = index
+        while cursor < len(intervals):
+            span = intervals[cursor][2] - start
+            if span > max_seconds:
+                break
+            if cursor > index and span >= min_seconds:
+                last = cursor
+                break
+            cursor += 1
+        if last is None:
+            index += 1
+            continue
+        takes.append(
+            (start, intervals[last][2], [text for text, _, _ in intervals[index:last + 1]])
+        )
+        index = last + 1
+    return takes
+
+
+def select_alimeeting_takes(
+    candidates: list[dict[str, Any]], *, max_takes: int, code_switch_min: int
+) -> list[dict[str, Any]]:
+    """Spread takes across speakers and keep a few with English inside the Mandarin."""
+    by_speaker: dict[str, list[dict[str, Any]]] = {}
+    for candidate in candidates:
+        by_speaker.setdefault(candidate["speaker"], []).append(candidate)
+    for speaker in by_speaker:
+        by_speaker[speaker].sort(key=lambda item: item["start"])
+    chosen: list[dict[str, Any]] = []
+    code_switch = [c for c in candidates if c["code_switching"]]
+    code_switch.sort(key=lambda item: (item["speaker"], item["start"]))
+    seen: set[tuple[str, float]] = set()
+    for candidate in code_switch[:code_switch_min]:
+        chosen.append(candidate)
+        seen.add((candidate["speaker"], candidate["start"]))
+    speakers = sorted(by_speaker)
+    round_index = 0
+    while len(chosen) < max_takes and round_index < max(len(v) for v in by_speaker.values()):
+        for speaker in speakers:
+            if len(chosen) >= max_takes:
+                break
+            pool = by_speaker[speaker]
+            if round_index >= len(pool):
+                continue
+            candidate = pool[round_index]
+            if (candidate["speaker"], candidate["start"]) in seen:
+                continue
+            chosen.append(candidate)
+            seen.add((candidate["speaker"], candidate["start"]))
+        round_index += 1
+    chosen.sort(key=lambda item: (item["speaker"], item["start"]))
+    return chosen
 
 
 # MARK: - clip construction
@@ -735,6 +828,70 @@ def build_clips(
                 )
                 take_index += 1
 
+    # (i) Mandarin conversational speech: AliMeeting near-field headset takes
+    if wanted("zh-conversation"):
+        config = plan["zh_conversation"]
+        near = root / "extracted" / "alimeeting" / "Eval_Ali" / "Eval_Ali_near"
+        textgrids = sorted((near / "textgrid_dir").glob("*.TextGrid"))
+        if not textgrids:
+            raise FileNotFoundError(f"no AliMeeting near-field TextGrids under {near}; run `dictation prepare`")
+        candidates: list[dict[str, Any]] = []
+        for grid in textgrids:
+            speaker = grid.stem
+            for start, end, texts in pack_alimeeting_takes(
+                parse_alimeeting_textgrid(grid),
+                min_seconds=config["min_seconds"],
+                max_seconds=config["max_seconds"],
+            ):
+                text = "".join(texts)
+                if len(normalize_units(text)) < config["min_units"]:
+                    continue
+                candidates.append(
+                    {
+                        "speaker": speaker,
+                        "start": start,
+                        "end": end,
+                        "text": text,
+                        "code_switching": bool(re.search(r"[A-Za-z]{2,}", text)),
+                    }
+                )
+        chosen = select_alimeeting_takes(
+            candidates, max_takes=config["max_takes"], code_switch_min=config["code_switch_min"]
+        )
+        for take in chosen:
+            speaker = take["speaker"]
+            audio_source = near / "audio_dir" / f"{speaker}.wav"
+            if not audio_source.exists():
+                raise FileNotFoundError(f"missing AliMeeting near-field audio {audio_source}")
+            pad = config["window_pad_s"]
+            start_s = max(0.0, take["start"] - pad)
+            end_s = take["end"] + pad
+            clip = f"zh-conv-{speaker}-{int(round(take['start']))}s"
+            cached = root / "components" / f"{clip}.wav"
+            if force or not cached.exists():
+                raw = decode_16k(
+                    audio_source, af=f"atrim=start={start_s:.3f}:end={end_s:.3f},asetpts=PTS-STARTPTS"
+                )
+                write_wav(cached, raw)
+            samples = read_wav(cached)
+            units = align_units(
+                cached, take["text"], "zh", root / "references" / f"{clip}.json", aligner
+            )
+            add_row(
+                clip, "zh-conversation", samples,
+                language="zh", reference=take["text"], units=units,
+                onset_s=round(speech_onset(samples) + (take["start"] - start_s), 3),
+                source={
+                    "asset": "alimeeting_eval",
+                    "kind": "near-field",
+                    "speaker": speaker,
+                    "meeting": speaker.split("_")[0],
+                    "source_start_s": round(take["start"], 3),
+                    "source_end_s": round(take["end"], 3),
+                    "code_switching": take["code_switching"],
+                },
+            )
+
     # (h) the public Japanese podcast clip
     if wanted("ja-pekopeko-podcast") and podcast_audio is not None and podcast_vtt is not None:
         segment = root / "components" / "ja-pekopeko-podcast-s0.wav"
@@ -830,10 +987,17 @@ def prepare(
         eprint(f"[dictation] {name}: {path}")
         if name == "librispeech":
             extract_archive(path, root / "extracted")
+        elif name == "alimeeting_eval":
+            # Near-field headset audio and its per-speaker TextGrids; the far-field
+            # array audio is not needed and stays in the archive.
+            extract_archive(
+                path, root / "extracted" / "alimeeting",
+                member_filters=("Eval_Ali_near/audio_dir/", "Eval_Ali_near/textgrid_dir/"),
+            )
         elif asset.get("environment"):
             environment = asset["environment"]
             extract_archive(
-                path, root / "extracted" / f"demand-{environment.lower()}", member_filter="ch01.wav"
+                path, root / "extracted" / f"demand-{environment.lower()}", member_filters=("ch01.wav",)
             )
 
     if check_only:

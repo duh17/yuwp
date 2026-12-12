@@ -8,7 +8,7 @@ scratch builds and raw per-step timelines stay in the git-ignored
 | --- | --- |
 | `plan.json` | Pinned public sources (URL, size, SHA-256, licence), the LibriSpeech-50 / FLEURS-28 ids, the pause recipe, set definitions |
 | `fleurs-samples.json` | The 28 FLEURS clips' per-file SHA-256 and reference text (from the Cohere snapshot's `tests/samples.json`) |
-| `clips.jsonl` | The committed clip manifest: every clip's set, language, reference text, reference unit times, speech onset, source ids, mix recipe and the SHA-256 of its rendered 16 kHz WAV |
+| `clips.jsonl` | The committed clip manifest: every clip's set, language, reference text, reference unit times, speech onset, source ids, mix recipe and the SHA-256 of its rendered 16 kHz WAV. `zh-conversation` reference text is AliMeeting (CC BY-SA 4.0, Alibaba Group); its audio is downloaded locally and stays git-ignored |
 | `runs/<label>.json` | One run: host load, engine settings, model conversion time, per-set metrics, determinism check |
 | `report.md` | `dictation report --before <label> --after <label>` output |
 
@@ -28,6 +28,13 @@ Metric definitions: `benchmarks/lib/dictation_metrics.py`.
 
 All four engine runs produced identical step timelines on `--repeat 2`
 (one LibriSpeech clip, one noise-only take, one pause take, one FLEURS clip).
+
+`zh-conversation` is 15 Mandarin conversational takes (20–60 s) packed from
+AliMeeting's near-field headset recordings and sentence TextGrids — spontaneous
+meeting talk with fillers and self-repairs, three of them with an English word
+inside the Mandarin (`logo`, `AAB`). That is the on-device Cohere case the owner
+reported. Its audio stays in the git-ignored data root like every other set;
+its short reference excerpts are committed with the CC BY-SA attribution above.
 
 `ja-pekopeko-podcast` is included to measure the reported live
 `StablePrefixCommitter` loop. On this route it did not reproduce: feeding the

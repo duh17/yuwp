@@ -8,13 +8,16 @@ from benchmarks.lib.dictation_metrics import (
     RefUnit,
     Step,
     commit_latencies,
+    final_pass_changes,
     first_display_step,
     flicker,
     is_runaway,
+    live_lag_at_stop,
     normalize_units,
     pause_phantom,
     phantom_noise_only,
     score_clip,
+    script_drift,
     timelines_equal,
     bursts,
 )
@@ -311,9 +314,10 @@ def test_commit_latency_survives_a_dropped_and_restored_prefix() -> None:
         RefUnit("four", 0.9, 1.2),
     ]
     result = clip(steps, reference="one two three four", units=units)
-    # Every unit keeps the first step whose committed text matched it (0.5 s, then
-    # "four" at 0.9 s); negative values mean the display ran ahead of the word end.
-    assert commit_latencies(result) == [0.2, -0.1, -0.4, -0.3]
+    # Every unit keeps the first step whose committed text matched it, never
+    # before its reference end minus the 0.3 s aligner tolerance:
+    # "three" (ends 0.9) waits for the 0.9 s step; "four" matches at 0.9 s.
+    assert commit_latencies(result) == [0.2, -0.1, 0.0, -0.3]
 
 
 def test_commit_latency_skips_runaway_output() -> None:
@@ -322,3 +326,95 @@ def test_commit_latency_skips_runaway_output() -> None:
     steps = [step(0, 1.0, committed=looped)]
     units = [RefUnit("one", 0.0, 0.4), RefUnit("two", 0.4, 0.7), RefUnit("three", 0.7, 1.0)]
     assert commit_latencies(clip(steps, reference=reference, units=units, live=looped)) == []
+
+
+def test_script_drift_counts_scripts_the_reference_never_uses() -> None:
+    steps = [step(0, 1.0, committed="我们今天")]
+    result = clip(
+        steps,
+        reference="我们今天",
+        live="我们今天 okay",   # one Latin word inside a Han-only reference
+        final="私たち",         # kana in a Han-only reference
+        language="zh",
+    )
+    drift = script_drift(result)
+    assert drift["script_drift_live"] == 1
+    assert drift["script_drift_final"] == 2  # た, ち
+    # Digits are not a script: they never count as drift.
+    digits = clip(steps, reference="今天20度", live="今天20度", final="今天20度", language="zh")
+    assert script_drift(digits) == {"script_drift_live": 0, "script_drift_final": 0}
+
+
+def test_script_drift_ignores_latin_inside_a_mixed_reference() -> None:
+    steps = [step(0, 1.0)]
+    result = clip(
+        steps,
+        reference="我用 Python 写代码",
+        live="我用 Python 写代码",
+        final="我用 Python 写代码",
+        language="zh",
+    )
+    assert script_drift(result) == {"script_drift_live": 0, "script_drift_final": 0}
+
+
+def test_live_lag_reports_missing_units_and_audio_behind() -> None:
+    steps = [step(0, 2.0, committed="one two")]
+    units = [
+        RefUnit("one", 0.0, 0.4),
+        RefUnit("two", 0.4, 0.9),
+        RefUnit("three", 0.9, 1.4),
+        RefUnit("four", 1.4, 1.9),
+    ]
+    result = ClipResult(
+        clip="test", set_name="unit", engine="test", language="en", steps=tuple(steps),
+        live_text="one two", final_text="one two three four",
+        reference="one two three four", ref_units=tuple(units), onset_s=0.0,
+        audio_samples=10 * RATE,
+    )
+    lag = live_lag_at_stop(result)
+    assert lag["live_lag_units"] == 2  # "three" and "four" are past the display frontier
+    assert lag["live_missing_units"] == 2
+    assert lag["live_lag_s"] == 9.1  # clip end 10 s - reference end of "two" (0.9 s)
+
+
+def test_live_lag_is_zero_when_everything_is_displayed() -> None:
+    steps = [step(0, 2.0, committed="one two")]
+    units = [RefUnit("one", 0.0, 0.4), RefUnit("two", 0.4, 0.9)]
+    result = ClipResult(
+        clip="test", set_name="unit", engine="test", language="en", steps=tuple(steps),
+        live_text="one two", final_text="one two", reference="one two",
+        ref_units=tuple(units), onset_s=0.0, audio_samples=RATE,
+    )
+    # 1 s of audio, last displayed reference unit ends at 0.9 s.
+    assert live_lag_at_stop(result) == {
+        "live_lag_units": 0, "live_missing_units": 0, "live_lag_s": 0.1,
+    }
+
+
+def test_live_lag_separates_frontier_lag_from_interior_misses() -> None:
+    steps = [step(0, 2.0, committed="one two four")]
+    units = [RefUnit(t, i * 0.3, i * 0.3 + 0.3) for i, t in enumerate(["one", "two", "three", "four"])]
+    result = ClipResult(
+        clip="test", set_name="unit", engine="test", language="en", steps=tuple(steps),
+        live_text="one two four", final_text="one two three four",
+        reference="one two three four", ref_units=tuple(units), onset_s=0.0,
+        audio_samples=2 * RATE,
+    )
+    lag = live_lag_at_stop(result)
+    assert lag["live_lag_units"] == 0  # the frontier reached "four"
+    assert lag["live_missing_units"] == 1  # "three" is an interior miss
+
+
+def test_final_pass_counts_regressions_and_fixes() -> None:
+    steps = [step(0, 1.0)]
+    # 身体 -> 尸体 is a regression; 陆下 -> 录下 is a fix.
+    result = clip(
+        steps,
+        reference="身体录下",
+        live="身体陆下",
+        final="尸体录下",
+        language="zh",
+    )
+    changes = final_pass_changes(result)
+    assert changes["final_regressions"] == 1
+    assert changes["final_fixes"] == 1

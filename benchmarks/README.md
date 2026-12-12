@@ -172,7 +172,8 @@ pipeline, scored on audio time instead of GPU speed.
 ```bash
 # 1. Public assets -> local audio + the committed clip manifest
 #    (LibriSpeech test-clean, FLEURS-28, DEMAND office/street/cafeteria noise,
-#    the public ja-pekopeko podcast; ~660 MB, benchmarks/data/dictation-replay/)
+#    the AliMeeting near-field eval meetings, the public ja-pekopeko podcast;
+#    ~4.3 GB, benchmarks/data/dictation-replay/)
 uv run benchmarks/cli.py dictation prepare
 
 # 2. Replay Yuwp's own server route (R2T2 8-bit live + Cohere 2B stop pass) on a
@@ -201,7 +202,11 @@ the determinism check) and `fixtures/dictation-replay/report.md`.
 
 Metric definitions live in `lib/dictation_metrics.py`: live vs final WER/CER,
 time to first word, per-word commit latency (audio time), flicker, burst rate,
-phantom words on noise-only takes and in mid-take pauses, and a runaway check.
+script drift (kana or Latin units inside a Mandarin-only reference, Han inside
+an English one), live lag at stop (units not yet displayed and the audio the
+text is behind), final-pass regressions vs fixes (units live had right and the
+final pass broke, e.g. 身体→尸体), phantom words on noise-only takes and in
+mid-take pauses, and a runaway check.
 Clips: `lib/dictation_sets.py`; engine adapters: `lib/dictation_engines.py`.
 
 Determinism is a check, not an assumption: audio is fed in fixed chunks and every

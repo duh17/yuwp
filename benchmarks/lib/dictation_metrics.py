@@ -39,7 +39,9 @@ Metric definitions (per clip, then micro/percentile per set):
 - **commit latency**: for every reference unit with a reference end time, the
   audio time of the first step whose committed text carries that unit in
   reference order (bounded lookahead, so a dropped and restored prefix keeps its
-  first commit), minus the unit's reference end. Reported as p50/p90 over units.
+  first commit), minus the unit's reference end. A unit never matches before its
+  reference end minus 0.3 s (aligner tolerance), so a repeated-character
+  rewrite cannot report a word as committed before it was spoken. p50/p90.
 - **flicker / revision rate**: displayed units that were later changed or
   removed, per reference unit. *Tentative* flicker counts units that appeared in
   `active_text`, disappeared from the displayed tentative text at a later step,
@@ -59,6 +61,18 @@ Metric definitions (per clip, then micro/percentile per set):
   `survive_to_final`, `missing_before_pause` (speech A units absent from the
   displayed text at the last step at or before `pause_end`), `vanished_in_pause`
   (shown at `pause_start + 0.3 s`, gone by `pause_end`) and `decodes_in_pause`.
+- **script drift**: hypothesis units whose script (Han, kana, Hangul, Latin,
+  Cyrillic, Greek, Arabic, Hebrew, Thai, Devanagari, other letters) is absent
+  from the reference's scripts, counted separately for the live text at stop and
+  the final text. Digits are not a script and are ignored.
+- **live lag at stop**: reference units *after* the last one displayed (neither
+  committed nor active) at the stop step, and the audio behind = clip length
+  minus the reference end time of that last displayed unit. `live_missing_units`
+  also counts reference units missing inside the displayed span (recognition
+  errors, not lag).
+- **final-pass regressions / fixes**: reference units the live text at stop got
+  right and the final pass got wrong (regressions, e.g. 身体→尸体), and units the
+  final pass fixed (live wrong, final right), under an in-order alignment.
 - **runaway**: `max(units(live_text), units(final_text)) > 3 * reference units`
   (clips with a reference only; a decoder loop trips this by orders of
   magnitude). Noise-only clips are covered by the phantom metric instead.
@@ -80,6 +94,9 @@ SAMPLE_RATE = 16_000
 CJK_LANGUAGES = {"zh", "cmn", "yue", "ja"}
 BURST_UNITS = 3
 PAUSE_SKIP_SEC = 0.3
+# Reference word times carry alignment error; a commit this much before a word's
+# reference end still counts as a legitimate (early) commit.
+REFERENCE_TOLERANCE_S = 0.3
 
 
 # MARK: - units
@@ -236,18 +253,25 @@ def read_steps(path: Path) -> list[Step]:
 
 
 def matched_indices(reference: Sequence[str], hypothesis: Sequence[str], cursor: int = 0,
-                   lookahead: int = 8) -> dict[int, int]:
+                   lookahead: int = 8, ends: Sequence[float | None] | None = None,
+                   max_end: float | None = None) -> dict[int, int]:
     """In-order matches of `hypothesis` units to reference indices from `cursor`.
 
     Live committed text is mostly the reference in order with occasional
     rewrites, so a bounded lookahead is enough and stays linear; a unit that is
-    not found nearby is treated as an insertion and skipped.
+    not found nearby is treated as an insertion and skipped. When `ends` and
+    `max_end` are given, a reference unit that ends after `max_end` cannot be
+    matched yet: repeated characters in Chinese would otherwise race the
+    frontier past the audio and report words as committed before they were said.
     """
     matched: dict[int, int] = {}
     index = cursor
     for position, unit in enumerate(hypothesis):
         limit = min(index + lookahead, len(reference))
         for candidate in range(index, limit):
+            end = ends[candidate] if ends is not None else None
+            if max_end is not None and end is not None and end > max_end:
+                break
             if reference[candidate] == unit:
                 matched[candidate] = position
                 index = candidate + 1
@@ -255,15 +279,24 @@ def matched_indices(reference: Sequence[str], hypothesis: Sequence[str], cursor:
     return matched
 
 
-def _first_commit_times(reference: Sequence[str], steps: Sequence[Step]) -> dict[int, float]:
-    """Reference index -> the audio time of the first step whose committed text matched it."""
+def _first_commit_times(result: ClipResult) -> dict[int, float]:
+    """Reference index -> audio time of the first step whose committed text matched it.
+
+    A unit cannot be committed before it was spoken: the match is bounded by the
+    unit's reference end plus `REFERENCE_TOLERANCE_S` (aligner timing error).
+    """
+    reference = result.reference_units
+    ends = [unit.end for unit in result.ref_units] if result.ref_units else [None] * len(reference)
     first: dict[int, float] = {}
     cursor = 0
-    for step in steps:
+    for step in result.steps:
         units = step.committed_units
         if not units:
             continue
-        matched = matched_indices(reference, units, cursor=cursor)
+        matched = matched_indices(
+            reference, units, cursor=cursor, ends=ends,
+            max_end=step.audio_end_s + REFERENCE_TOLERANCE_S,
+        )
         for index in matched:
             first.setdefault(index, step.audio_end_s)
             cursor = max(cursor, index + 1)
@@ -303,7 +336,7 @@ def commit_latencies(result: ClipResult) -> list[float]:
     if len(committed) > 4 * len(reference) + 50:
         # A runaway decode (a loop) has no meaningful in-order match.
         return []
-    first = _first_commit_times(reference, result.steps)
+    first = _first_commit_times(result)
     latencies: list[float] = []
     for index, unit in enumerate(result.ref_units):
         audio = first.get(index)
@@ -504,6 +537,103 @@ def pause_phantom(result: ClipResult) -> dict[str, int]:
     }
 
 
+SCRIPT_RANGES: tuple[tuple[str, int, int], ...] = (
+    ("han", 0x3400, 0x4DBF),
+    ("han", 0x4E00, 0x9FFF),
+    ("han", 0xF900, 0xFAFF),
+    ("kana", 0x3040, 0x30FF),
+    ("kana", 0xFF66, 0xFF9D),
+    ("hangul", 0x1100, 0x11FF),
+    ("hangul", 0x3130, 0x318F),
+    ("hangul", 0xAC00, 0xD7AF),
+    ("latin", 0x0041, 0x005A),
+    ("latin", 0x0061, 0x007A),
+    ("latin", 0x00C0, 0x024F),
+    ("cyrillic", 0x0400, 0x04FF),
+    ("greek", 0x0370, 0x03FF),
+    ("arabic", 0x0600, 0x06FF),
+    ("hebrew", 0x0590, 0x05FF),
+    ("thai", 0x0E00, 0x0E7F),
+    ("devanagari", 0x0900, 0x097F),
+)
+
+
+def script_of(unit: str) -> str | None:
+    """Script class of one normalized unit, or None for digits and symbols."""
+    for character in unit:
+        if character.isdigit():
+            continue
+        code = ord(character)
+        for name, low, high in SCRIPT_RANGES:
+            if low <= code <= high:
+                return name
+        if character.isalpha():
+            return "other"
+    return None
+
+
+def reference_scripts(units: Sequence[str]) -> set[str]:
+    return {script for unit in units if (script := script_of(unit)) is not None}
+
+
+def script_drift(result: ClipResult) -> dict[str, int]:
+    """Hypothesis units in a script the reference never uses (live and final)."""
+    allowed = reference_scripts(result.reference_units)
+    if not allowed:
+        return {"script_drift_live": 0, "script_drift_final": 0}
+    drifted = lambda text: sum(
+        1 for unit in normalize_units(text) if (script := script_of(unit)) is not None and script not in allowed
+    )
+    return {
+        "script_drift_live": drifted(result.live_text),
+        "script_drift_final": drifted(result.final_text),
+    }
+
+
+def live_lag_at_stop(result: ClipResult) -> dict[str, float | int | None]:
+    """Reference units after the last displayed one, and the audio the live text is behind."""
+    reference = result.reference_units
+    if not reference:
+        return {"live_lag_units": 0, "live_missing_units": 0, "live_lag_s": None}
+    displayed = normalize_units(result.live_text)
+    matched = matched_indices(reference, displayed)
+    frontier = (max(matched) + 1) if matched else 0
+    return {
+        "live_lag_units": len(reference) - frontier,
+        "live_missing_units": len(reference) - len(matched),
+        "live_lag_s": _live_lag_seconds(result, matched),
+    }
+
+
+def _live_lag_seconds(result: ClipResult, matched: dict[int, int]) -> float | None:
+    lag_s = None
+    if matched:
+        last = max(matched)
+        end = result.ref_units[last].end if last < len(result.ref_units) else None
+        if end is not None:
+            lag_s = round(max(0.0, result.audio_samples / SAMPLE_RATE - end), 3)
+    return lag_s
+
+
+def final_pass_changes(result: ClipResult) -> dict[str, int]:
+    """Units live had right and final got wrong, and units final fixed."""
+    reference = result.reference_units
+    if not reference or not result.final_text.strip():
+        return {"final_regressions": 0, "final_fixes": 0}
+    live_matched = matched_indices(reference, normalize_units(result.live_text))
+    final_matched = matched_indices(reference, normalize_units(result.final_text))
+    regressions = 0
+    fixes = 0
+    for index in range(len(reference)):
+        live_ok = index in live_matched
+        final_ok = index in final_matched
+        if live_ok and not final_ok:
+            regressions += 1
+        elif final_ok and not live_ok:
+            fixes += 1
+    return {"final_regressions": regressions, "final_fixes": fixes}
+
+
 def is_runaway(result: ClipResult) -> bool:
     reference_units = len(result.reference_units)
     if reference_units == 0:
@@ -567,6 +697,9 @@ def score_clip(result: ClipResult) -> dict[str, Any]:
     phantom = phantom_noise_only(result) if not reference_units else {}
     record.update(phantom)
     record.update(pause_phantom(result))
+    record.update(script_drift(result))
+    record.update(live_lag_at_stop(result))
+    record.update(final_pass_changes(result))
     record["decodes"] = sum(1 for step in result.steps if step.decoded)
     record["step_ms_p50"] = _percentile([step.step_ms for step in result.steps if step.step_ms > 0], 0.5)
     record["stop_ms"] = result.stop_ms
@@ -633,6 +766,18 @@ def summarize_set(records: Sequence[dict[str, Any]], *, set_name: str, metric: s
         "vanished_in_pause": sum(record.get("vanished_in_pause", 0) for record in records),
         "decodes_in_pause": sum(record.get("decodes_in_pause", 0) for record in records),
         "decodes": sum(record.get("decodes", 0) for record in records),
+        "script_drift_live": sum(record.get("script_drift_live", 0) for record in records),
+        "script_drift_final": sum(record.get("script_drift_final", 0) for record in records),
+        "live_lag_units": sum(record.get("live_lag_units", 0) for record in records),
+        "live_missing_units": sum(record.get("live_missing_units", 0) for record in records),
+        "live_lag_s_p50": _percentile(
+            [record["live_lag_s"] for record in scorable if record.get("live_lag_s") is not None], 0.5
+        ),
+        "live_lag_s_p90": _percentile(
+            [record["live_lag_s"] for record in scorable if record.get("live_lag_s") is not None], 0.9
+        ),
+        "final_regressions": sum(record.get("final_regressions", 0) for record in records),
+        "final_fixes": sum(record.get("final_fixes", 0) for record in records),
         "step_ms_p50_median": statistics.median(step_ms) if step_ms else None,
         "stop_ms_p50": _percentile(
             [record["stop_ms"] for record in records if record.get("stop_ms")], 0.5
@@ -651,6 +796,7 @@ SET_METRICS = {
     "noise-lead-in": "wer",
     "noise-only": "none",
     "pause-36": "mixed",
+    "zh-conversation": "cer",
     "ja-pekopeko-podcast": "cer",
 }
 

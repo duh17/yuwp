@@ -38,6 +38,7 @@ SET_ORDER = [
     "noise-lead-in",
     "noise-only",
     "pause-36",
+    "zh-conversation",
     "ja-pekopeko-podcast",
 ]
 
@@ -99,6 +100,27 @@ def _rows_for_set(
             > RATE_NOISE,
         ))
         rows.append(("burst rate", _percent(before.get("burst_rate")), _percent(after.get("burst_rate")), False))
+        rows.append((
+            "script drift live / final",
+            f"{_count(before.get('script_drift_live'))} / {_count(before.get('script_drift_final'))}",
+            f"{_count(after.get('script_drift_live'))} / {_count(after.get('script_drift_final'))}",
+            (after.get("script_drift_live") or 0) > (before.get("script_drift_live") or 0)
+            or (after.get("script_drift_final") or 0) > (before.get("script_drift_final") or 0),
+        ))
+        rows.append((
+            "live lag at stop (after frontier / missing / audio behind p50)",
+            f"{_count(before.get('live_lag_units'))} / {_count(before.get('live_missing_units'))} / "
+            f"{_seconds(before.get('live_lag_s_p50'))}",
+            f"{_count(after.get('live_lag_units'))} / {_count(after.get('live_missing_units'))} / "
+            f"{_seconds(after.get('live_lag_s_p50'))}",
+            (after.get("live_lag_units") or 0) > (before.get("live_lag_units") or 0),
+        ))
+        rows.append((
+            "final-pass regressions / fixes",
+            f"{_count(before.get('final_regressions'))} / {_count(before.get('final_fixes'))}",
+            f"{_count(after.get('final_regressions'))} / {_count(after.get('final_fixes'))}",
+            (after.get("final_regressions") or 0) > (before.get("final_regressions") or 0),
+        ))
         return rows + _pause_rows(before, after) + [
             (
                 "runaway clips",
@@ -181,6 +203,35 @@ def _rows_for_set(
                 _percent(before.get("burst_rate")),
                 _percent(after.get("burst_rate")),
                 False,
+            )
+        )
+        rows.append(
+            (
+                "script drift live / final",
+                f"{_count(before.get('script_drift_live'))} / {_count(before.get('script_drift_final'))}",
+                f"{_count(after.get('script_drift_live'))} / {_count(after.get('script_drift_final'))}",
+                (after.get("script_drift_live") or 0) > (before.get("script_drift_live") or 0)
+                or (after.get("script_drift_final") or 0) > (before.get("script_drift_final") or 0),
+            )
+        )
+        rows.append(
+            (
+                "live lag at stop (after frontier / missing / audio behind p50)",
+                f"{_count(before.get('live_lag_units'))} / {_count(before.get('live_missing_units'))} / "
+                f"{_seconds(before.get('live_lag_s_p50'))}",
+                f"{_count(after.get('live_lag_units'))} / {_count(after.get('live_missing_units'))} / "
+                f"{_seconds(after.get('live_lag_s_p50'))}",
+                (after.get("live_lag_units") or 0) > (before.get("live_lag_units") or 0)
+                or (after.get("live_lag_s_p50") or 0) - (before.get("live_lag_s_p50") or 0)
+                > LATENCY_NOISE_MS / 1000,
+            )
+        )
+        rows.append(
+            (
+                "final-pass regressions / fixes",
+                f"{_count(before.get('final_regressions'))} / {_count(before.get('final_fixes'))}",
+                f"{_count(after.get('final_regressions'))} / {_count(after.get('final_fixes'))}",
+                (after.get("final_regressions") or 0) > (before.get("final_regressions") or 0),
             )
         )
     if metric == "none" or before.get("phantom_displayed"):
@@ -344,6 +395,13 @@ def render(before_label: str, after_label: str, before: dict[str, Any], after: d
         "tentative (never committed) and committed text.\n"
         "- **Burst rate**: share of newly committed units arriving in a step that commits ≥ 3 units "
         "or that the engine flags as a window-cap/forced commit.\n"
+        "- **Script drift**: units in a script the reference never uses (kana or Latin in a "
+        "Han-only reference, Han in an English one), live and final; digits are not a script.\n"
+        "- **Live lag at stop**: reference units after the last displayed one (the frontier), all "
+        "reference units missing including interior misses, and the audio behind = clip end − "
+        "reference end of the last displayed unit.\n"
+        "- **Final-pass regressions / fixes**: units the live text had right and the final pass got "
+        "wrong (e.g. 身体→尸体), and units it fixed.\n"
         f"- **Regression flag thresholds**: error +{ERROR_NOISE_PT:.2f} pt, latency +{LATENCY_NOISE_MS:.0f} ms, "
         f"flicker rate +{RATE_NOISE * 100:.2f} pp, any increase in phantoms or missing-before-pause, "
         "or a new runaway clip."

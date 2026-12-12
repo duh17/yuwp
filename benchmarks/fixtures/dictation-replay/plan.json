@@ -55,6 +55,15 @@
       "license": "CC BY 3.0 (\"【Japanese Podcast #24】心理テスト受けてみた / 自分についてよく知ろう\" by peko peko vlog)",
       "note": "public clip whose first 60 s loops Yuwp's live committer (ja-pekopeko-podcast-24__s0); the m4a is seeded from the Yuwp main checkout's local-only subtitle-multilingual data, verified against the manifest SHA-256 (re-download with yt-dlp dR-fYAYk5MI if absent)",
       "seed": "~/workspace/yuwp/benchmarks/data/subtitle-multilingual/ja-pekopeko-podcast-24/audio.m4a"
+    },
+    "alimeeting_eval": {
+      "url": "https://speech-lab-share-data.oss-cn-shanghai.aliyuncs.com/AliMeeting/openlr/Eval_Ali.tar.gz",
+      "file": "Eval_Ali.tar.gz",
+      "size": 3673718355,
+      "sha256": "dc47343b2474b5ebcf458927e878155f6ddeb59c85e685b3645c32a1f9578d92",
+      "license": "CC BY-SA 4.0 (AliMeeting, OpenSLR 119; ICASSP 2022 M2MeT challenge corpus)",
+      "attribution": "AliMeeting by Alibaba Group, near-field headset channel of the evaluation meetings",
+      "note": "only Eval_Ali_near/audio_dir and Eval_Ali_near/textgrid_dir are extracted"
     }
   },
   "librispeech_50": [
@@ -410,6 +419,15 @@
     "noise-only": "1 s silence + 8 s DEMAND/synth noise, -50/-43/-35 dBFS",
     "noise-lead-in": "3 s noise then a clean LibriSpeech clip",
     "pause-36": "the 36-take mid-take pause recipe from the Cohere pause-phantom harness",
-    "ja-pekopeko-podcast": "ja-pekopeko-podcast-24, first 60 s (the live-committer loop)"
+    "ja-pekopeko-podcast": "ja-pekopeko-podcast-24, first 60 s (the live-committer loop)",
+    "zh-conversation": "Mandarin conversational speech: AliMeeting near-field headset takes of 20-60 s, packed from consecutive sentence intervals; spontaneous meeting talk with fillers and self-repairs, plus takes that contain an English phrase (code-switching)"
+  },
+  "zh_conversation": {
+    "max_takes": 15,
+    "min_seconds": 20.0,
+    "max_seconds": 60.0,
+    "min_units": 25,
+    "window_pad_s": 0.15,
+    "code_switch_min": 3
   }
 }
