@@ -160,3 +160,79 @@ def test_read_engine_groups_sets_and_renders_the_threshold(tmp_path) -> None:
     text = render("run", tmp_path, [evidence], None)
     assert "veto if value <= -2.5" in text
     assert "1 noise-only clips / 3 decode steps" in text
+
+
+def test_silero_frames_count_by_centre() -> None:
+    from benchmarks.lib.dictation_silero import FRAME_SAMPLES, frame_span, range_stats
+
+    assert FRAME_SAMPLES == 576
+    # Frame 12's centre is 7200, inside [0, 8000); frame 13's centre is 7776, still inside;
+    # frame 14's centre is 8352, outside.
+    assert frame_span(400, 0, 8000) == (0, 14)
+    # A range shorter than one frame holds the frame whose centre it covers, or none.
+    assert frame_span(400, 0, 288) == (0, 0)
+    assert frame_span(400, 288, 289) == (0, 1)
+    # The span never runs past the probabilities it has.
+    assert frame_span(3, 0, 32000) == (0, 3)
+    assert range_stats([0.1, 0.5, 0.9], 0, 32000) == (0.9, 0.5)
+    assert range_stats([0.1, 0.5], 0, 100) is None
+
+
+def test_silero_fields_cover_the_newest_half_second_and_the_decode_window(tmp_path) -> None:
+    from benchmarks.lib import dictation_silero
+    from benchmarks.lib.dictation_metrics import read_steps
+
+    probs_path = tmp_path / "probs.jsonl"
+    # 55 frames = 1.98 s of an otherwise 9 s clip, only the frame from 1.8 s scoring speech.
+    probs = [0.0] * 55
+    probs[50] = 0.9
+    probs_path.write_text(
+        json.dumps({"id": "c", "dur": 1.98, "frame_samples": 576, "sample_rate": 16000, "probs": probs}) + "\n"
+    )
+
+    def steps_for(audio_end_sample: int) -> list:
+        path = tmp_path / f"c-{audio_end_sample}.jsonl"
+        rows = [
+            {
+                "clip": "c", "type": "step", "step": 0, "audio_end_sample": audio_end_sample,
+                "audio_end_s": audio_end_sample / 16000, "committed_text": "", "active_text": "",
+                "decoded": True, "step_ms": 10.0,
+                "window_start_sample": 12800, "window_end_sample": audio_end_sample,
+            },
+            {
+                "clip": "c", "type": "step", "step": 1, "audio_end_sample": 32000,
+                "audio_end_s": 2.0, "committed_text": "", "active_text": "", "decoded": False,
+                "step_ms": 10.0, "window_start_sample": 16000, "window_end_sample": 32000,
+            },
+        ]
+        path.write_text("\n".join(json.dumps(row) for row in rows) + "\n")
+        return read_steps(path)
+
+    # The tail [20800, 28800) covers frames 36..49, so frame 50 (0.9) is outside it.
+    steps = steps_for(28800)
+    attached = dictation_silero.attach(steps, dictation_silero.load_probs(probs_path), "c")
+    assert attached == 1
+    assert steps[0].extra["silero_max_tail"] == 0.0
+    assert steps[0].extra["silero_mean_tail"] == 0.0
+    assert steps[0].extra["silero_max_window"] == 0.0
+    assert "silero_max_tail" not in steps[1].extra  # not a decode
+
+    # The tail [21400, 29400) covers frames 37..50 and so carries frame 50's probability.
+    steps = steps_for(29400)
+    dictation_silero.attach(steps, dictation_silero.load_probs(probs_path), "c")
+    assert steps[0].extra["silero_max_tail"] == 0.9
+    assert steps[0].extra["silero_mean_tail"] == 0.9 / 14
+    assert steps[0].extra["silero_max_window"] == 0.9
+    assert steps[0].extra["silero_mean_window"] == 0.9 / 29
+
+
+def test_silero_join_needs_probabilities_for_every_clip() -> None:
+    from benchmarks.lib import dictation_silero
+
+    try:
+        dictation_silero.attach([], {"other": [0.0]}, "missing")
+    except KeyError as error:
+        assert "missing" in str(error)
+    else:
+        raise AssertionError("attach accepted a clip without probabilities")
+    assert dictation_silero.missing_clips({"a": []}, ["a", "b"]) == ["b"]

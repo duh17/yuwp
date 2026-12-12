@@ -5,14 +5,16 @@ returns the shared step timeline from `dictation_metrics`:
 
 - `oppi-cohere`: Oppi's phone pipeline through its dev CLI `CohereBench live`
   (client code `clients/apple/CohereBench/main.swift`, engine
-  `clients/apple/OppiCore/Speech/Cohere/`). The ref is exported with
+  `clients/apple/Packages/CohereKit/`). The ref is exported with
   `git -C <oppi> archive <ref>` into a scratch dir under the benchmark data
   root (the oppi checkout is never touched), its Xcode project is generated with
   `clients/apple/scripts/generate-project.sh`, and `xcodebuild -scheme
   CohereBench` writes into a private `-derivedDataPath`. Oppi needs a converted
   packed model, so `CohereBench convert` builds one from the official
   full-precision snapshot inside the run's scratch dir; it is deleted when the
-  run ends and its conversion time is recorded.
+  run ends and its conversion time is recorded. When `--silero-probs` names
+  `cohere-bench vad-probs` output (`dictation_silero`), each decoded step also
+  carries the Silero speech probability of its newest 0.5 s and of its window.
 - `yuwp-stream`: Yuwp's own server dictation route (`POST
   /v1/audio/transcriptions/stream` -> feed -> `DELETE`) on a scratch
   `yuwp-asr serve --transport http` on a free port (never 7936). One config per
@@ -37,13 +39,15 @@ import socket
 import subprocess
 import sys
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 import numpy as np
 import requests
 
+from . import dictation_silero
 from .dictation_metrics import SAMPLE_RATE, STEP_ROW_FIELDS, Step
 
 OPPI_REPO = Path.home() / "workspace" / "oppi"
@@ -245,6 +249,8 @@ class OppiCohereEngine:
     scratch: Path
     oppi_ref: str
     live_root: Path
+    silero_probs: dict[str, list[float]] | None = None
+    silero_path: Path | None = None
 
     metadata: dict[str, Any] = field(default_factory=dict)
     binary: Path | None = None
@@ -359,6 +365,10 @@ class OppiCohereEngine:
                 "(the app's tap size is 100 ms)"
             ),
             "step_evidence": self.supports_evidence,
+            "silero_probs": (
+                {"path": str(self.silero_path), **dictation_silero.describe(self.silero_probs)}
+                if self.silero_probs is not None and self.silero_path is not None else None
+            ),
         }
         return self.metadata
 
@@ -416,6 +426,8 @@ class OppiCohereEngine:
             if clip["clip"] not in summaries:
                 raise RuntimeError(f"CohereBench printed no summary for {clip['clip']} in {run_log}")
             steps = read_cohere_steps(path)
+            if self.silero_probs is not None:
+                dictation_silero.attach(steps, self.silero_probs, clip["clip"])
             results[clip["clip"]] = (steps, cohere_clip_meta(summaries[clip["clip"]]))
         return results
 

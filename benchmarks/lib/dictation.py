@@ -3,6 +3,8 @@
     uv run benchmarks/cli.py dictation prepare
     uv run benchmarks/cli.py dictation run --label yuwp-master --engine yuwp-stream:r2t2 --repeat 2
     uv run benchmarks/cli.py dictation run --label oppi-main-<sha> --engine oppi-cohere --oppi-ref main
+    uv run benchmarks/cli.py dictation run --label oppi-s0b-evidence --engine oppi-cohere --oppi-ref <ref> \
+        --silero-probs <vad-probs.jsonl>
     uv run benchmarks/cli.py dictation report --before oppi-main-<sha> --after oppi-live-smooth-ecf484e1b
     uv run benchmarks/cli.py dictation evidence --label oppi-live-smooth-ecf484e1b --field mean_logprob
 
@@ -19,7 +21,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from . import dictation_evidence, dictation_report, dictation_replay, dictation_sets
+from . import dictation_evidence, dictation_replay, dictation_report, dictation_sets
 
 SCENARIOS = {
     "prepare": "Fetch public assets, build the clip sets, write the committed manifest",
@@ -39,6 +41,8 @@ def print_usage() -> None:
         "  uv run benchmarks/cli.py dictation prepare\n"
         "  uv run benchmarks/cli.py dictation run --label yuwp-master --engine yuwp-stream:r2t2 --repeat 2\n"
         "  uv run benchmarks/cli.py dictation run --label oppi-main-abc1234 --engine oppi-cohere --oppi-ref main\n"
+        "  uv run benchmarks/cli.py dictation run --label oppi-s0b-evidence --engine oppi-cohere --oppi-ref <ref>"
+        " --silero-probs <vad-probs.jsonl>\n"
         "  uv run benchmarks/cli.py dictation report --before oppi-main-abc1234 --after oppi-live-smooth-ecf484e1b\n"
         "  uv run benchmarks/cli.py dictation evidence --label oppi-live-smooth-ecf484e1b"
     )
@@ -69,6 +73,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--after", help="report: after run label")
     parser.add_argument("--field", action="append", dest="fields",
                         help="evidence: per-step field to analyse (default: every extra field)")
+    parser.add_argument("--silero-probs", type=Path,
+                        help="run: `cohere-bench vad-probs` output to join onto each decoded step")
     parser.add_argument("--out", type=Path, help="report/evidence: output path")
     return parser.parse_args(argv)
 
@@ -111,6 +117,7 @@ def main() -> int:
             repeat=args.repeat,
             realtime=args.realtime,
             root_arg=args.root,
+            silero_probs=args.silero_probs,
         )
     if not args.before or not args.after:
         print("report needs --before and --after", file=sys.stderr)

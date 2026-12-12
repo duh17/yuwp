@@ -17,6 +17,9 @@
 //       the token-identity check of speed work, and the median of N warm `transcribe` calls per clip.
 //   cohere-bench vad --manifest <m.jsonl> --out <v.jsonl>
 //       The pipeline's Silero VAD pre-chunking alone per clip: its time and the chunks it yields.
+//   cohere-bench vad-probs --manifest <m.jsonl> --out <p.jsonl>
+//       The pipeline's Silero VAD speech probability per 36 ms frame for each clip, for the
+//       replay harness's per-step speech evidence.
 
 import ASRServerSupport
 import CohereTranscribe
@@ -119,10 +122,42 @@ final class DirectService: BatchTranscriptionServing, @unchecked Sendable {
 
 let language = "en"
 let args = Array(CommandLine.arguments.dropFirst())
+let takesNoModel = args.first == "vad" || args.first == "vad-probs"
 guard let command = args.first, let outPath = option("--out", args),
-      let modelPath = option("--model", args) ?? (command == "vad" ? "" : nil)
+      let modelPath = option("--model", args) ?? (takesNoModel ? "" : nil)
 else {
     fail("usage: see the header of Sources/cohere-bench/main.swift")
+}
+
+if args.first == "vad-probs" {
+    // The pipeline's Silero VAD per 36 ms frame, in order, for one live step window at a time.
+    guard let manifestPath = option("--manifest", args) else { fail("vad-probs needs --manifest") }
+    let vad = try SileroVAD()
+    let clips = try manifest(manifestPath)
+    let loadBefore = loadAverage()
+    FileManager.default.createFile(atPath: outPath, contents: nil)
+    let out = try FileHandle(forWritingTo: URL(fileURLWithPath: outPath))
+    for clip in clips {
+        let audio = try loadAudioFile(URL(fileURLWithPath: clip.path))
+        let (activity, _) = vad.processStream(audio, state: SileroVAD.StreamState(), padFinalFrame: true)
+        var probabilities: [Double] = []
+        for (index, probability) in activity.frameProbabilities.enumerated() {
+            guard let probability else { fail("vad-probs: Silero failed on \(clip.id) frame \(index)") }
+            probabilities.append(Double(probability))
+        }
+        let row: [String: Any] = [
+            "id": clip.id, "dur": Double(audio.count) / 16000,
+            "frame_samples": SileroVAD.chunkSize, "sample_rate": SileroVAD.sampleRate,
+            "probs": probabilities,
+        ]
+        out.write(try JSONSerialization.data(withJSONObject: row))
+        out.write(Data("\n".utf8))
+    }
+    try out.close()
+    try writeJSON(
+        ["loadavg_1m_start": loadBefore, "loadavg_1m_end": loadAverage(), "clips": clips.count],
+        to: outPath + ".meta.json")
+    exit(0)
 }
 
 if args.first == "vad" {

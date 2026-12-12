@@ -19,12 +19,13 @@ from __future__ import annotations
 import json
 import platform
 import shutil
-import sys
 import time
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
+from . import dictation_silero
 from .dictation_engines import (
     EngineSpec,
     OppiCohereEngine,
@@ -44,7 +45,14 @@ from .dictation_metrics import (
     summarize_engine,
     timelines_equal,
 )
-from .dictation_sets import CLIPS_PATH, FIXTURES_DIR, PLAN_PATH, read_clips, resolve_root, verify_clips
+from .dictation_sets import (
+    CLIPS_PATH,
+    FIXTURES_DIR,
+    PLAN_PATH,
+    read_clips,
+    resolve_root,
+    verify_clips,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_BINARY = REPO_ROOT / ".build" / "out" / "Products" / "Release" / "yuwp-asr"
@@ -142,12 +150,24 @@ def determinism_subset(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def build_engine(
-    spec: EngineSpec, *, root: Path, binary: Path, oppi_ref: str | None, realtime: bool
+    spec: EngineSpec,
+    *,
+    root: Path,
+    binary: Path,
+    oppi_ref: str | None,
+    realtime: bool,
+    silero_probs: Path | None = None,
 ) -> Any:
     if spec.kind == "oppi-cohere":
         if not oppi_ref:
             raise SystemExit("--oppi-ref is required for the oppi-cohere engine")
-        return OppiCohereEngine(scratch=root / "work" / spec.key, oppi_ref=oppi_ref, live_root=root)
+        engine = OppiCohereEngine(
+            scratch=root / "work" / spec.key, oppi_ref=oppi_ref, live_root=root
+        )
+        if silero_probs is not None:
+            engine.silero_probs = dictation_silero.load_probs(silero_probs)
+            engine.silero_path = silero_probs
+        return engine
     return YuwpStreamEngine(spec=spec, binary=binary, scratch=root / "work" / spec.key, realtime=realtime)
 
 
@@ -162,6 +182,7 @@ def run_engine(
     repeat: int,
     realtime: bool,
     load_before: dict[str, Any],
+    silero_probs: Path | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     engine_dir = root / "runs" / label / "engines" / spec.key
     if engine_dir.exists():
@@ -169,7 +190,16 @@ def run_engine(
     timeline_dir = engine_dir / "timeline"
     timeline_dir.mkdir(parents=True)
     clips = [{"clip": row["clip"], "audio_path": root / row["audio"], "row": row} for row in rows]
-    engine = build_engine(spec, root=root, binary=binary, oppi_ref=oppi_ref, realtime=realtime)
+    engine = build_engine(
+        spec, root=root, binary=binary, oppi_ref=oppi_ref, realtime=realtime, silero_probs=silero_probs
+    )
+    if isinstance(engine, OppiCohereEngine) and engine.silero_probs is not None:
+        missing = dictation_silero.missing_clips(engine.silero_probs, [row["clip"] for row in rows])
+        if missing:
+            raise SystemExit(
+                f"{silero_probs} has no Silero probabilities for {len(missing)} clips, "
+                f"starting with {missing[0]}; re-run `cohere-bench vad-probs` on the full manifest"
+            )
 
     started = time.monotonic()
     try:
@@ -259,6 +289,7 @@ def run(
     repeat: int,
     realtime: bool,
     root_arg: Path | None,
+    silero_probs: Path | None = None,
 ) -> int:
     root = resolve_root(root_arg)
     rows = read_clips(CLIPS_PATH)
@@ -287,6 +318,7 @@ def run(
             repeat=repeat,
             realtime=realtime,
             load_before=load_before,
+            silero_probs=silero_probs,
         )
         engines_summary[spec.key] = engine_summary
 
@@ -304,6 +336,14 @@ def run(
             "clips": {"path": str(CLIPS_PATH.relative_to(REPO_ROOT)), "sha256": sha256_file(CLIPS_PATH)},
             "clip_count": len(rows),
             "sets": sorted({row["set"] for row in rows}),
+            "silero_probs": (
+                {
+                    "path": str(silero_probs),
+                    "sha256": sha256_file(silero_probs),
+                    **dictation_silero.describe(dictation_silero.load_probs(silero_probs)),
+                }
+                if silero_probs is not None else None
+            ),
         },
         "engines": engines_summary,
     }
