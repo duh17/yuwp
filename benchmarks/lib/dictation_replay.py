@@ -157,6 +157,7 @@ def build_engine(
     oppi_ref: str | None,
     realtime: bool,
     silero_probs: Path | None = None,
+    bench_args: Sequence[str] = (),
 ) -> Any:
     if spec.kind == "oppi-cohere":
         if not oppi_ref:
@@ -167,6 +168,7 @@ def build_engine(
         if silero_probs is not None:
             engine.silero_probs = dictation_silero.load_probs(silero_probs)
             engine.silero_path = silero_probs
+        engine.bench_args = list(bench_args)
         return engine
     return YuwpStreamEngine(spec=spec, binary=binary, scratch=root / "work" / spec.key, realtime=realtime)
 
@@ -183,6 +185,7 @@ def run_engine(
     realtime: bool,
     load_before: dict[str, Any],
     silero_probs: Path | None = None,
+    bench_args: Sequence[str] = (),
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     engine_dir = root / "runs" / label / "engines" / spec.key
     if engine_dir.exists():
@@ -191,7 +194,13 @@ def run_engine(
     timeline_dir.mkdir(parents=True)
     clips = [{"clip": row["clip"], "audio_path": root / row["audio"], "row": row} for row in rows]
     engine = build_engine(
-        spec, root=root, binary=binary, oppi_ref=oppi_ref, realtime=realtime, silero_probs=silero_probs
+        spec,
+        root=root,
+        binary=binary,
+        oppi_ref=oppi_ref,
+        realtime=realtime,
+        silero_probs=silero_probs,
+        bench_args=bench_args,
     )
     if isinstance(engine, OppiCohereEngine) and engine.silero_probs is not None:
         missing = dictation_silero.missing_clips(engine.silero_probs, [row["clip"] for row in rows])
@@ -290,6 +299,7 @@ def run(
     realtime: bool,
     root_arg: Path | None,
     silero_probs: Path | None = None,
+    bench_args: Sequence[str] | None = None,
 ) -> int:
     root = resolve_root(root_arg)
     rows = read_clips(CLIPS_PATH)
@@ -319,6 +329,7 @@ def run(
             realtime=realtime,
             load_before=load_before,
             silero_probs=silero_probs,
+            bench_args=bench_args or (),
         )
         engines_summary[spec.key] = engine_summary
 

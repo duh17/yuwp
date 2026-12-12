@@ -43,6 +43,8 @@ def print_usage() -> None:
         "  uv run benchmarks/cli.py dictation run --label oppi-main-abc1234 --engine oppi-cohere --oppi-ref main\n"
         "  uv run benchmarks/cli.py dictation run --label oppi-s0b-evidence --engine oppi-cohere --oppi-ref <ref>"
         " --silero-probs <vad-probs.jsonl>\n"
+        "  uv run benchmarks/cli.py dictation run --label oppi-veto-stepctc-0.9 --engine oppi-cohere"
+        " --oppi-ref <ref> --bench-arg=--veto-step-ctc --bench-arg=0.9\n"
         "  uv run benchmarks/cli.py dictation report --before oppi-main-abc1234 --after oppi-live-smooth-ecf484e1b\n"
         "  uv run benchmarks/cli.py dictation evidence --label oppi-live-smooth-ecf484e1b"
     )
@@ -75,6 +77,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                         help="evidence: per-step field to analyse (default: every extra field)")
     parser.add_argument("--silero-probs", type=Path,
                         help="run: `cohere-bench vad-probs` output to join onto each decoded step")
+    parser.add_argument("--bench-arg", action="append", dest="bench_args", metavar="ARG",
+                        help="run: extra argument passed through to the engine's CLI (repeatable; "
+                             "e.g. --bench-arg=--veto-step-ctc --bench-arg=0.9)")
     parser.add_argument("--out", type=Path, help="report/evidence: output path")
     return parser.parse_args(argv)
 
@@ -118,6 +123,7 @@ def main() -> int:
             realtime=args.realtime,
             root_arg=args.root,
             silero_probs=args.silero_probs,
+            bench_args=args.bench_args,
         )
     if not args.before or not args.after:
         print("report needs --before and --after", file=sys.stderr)

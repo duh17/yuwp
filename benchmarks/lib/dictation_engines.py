@@ -251,6 +251,7 @@ class OppiCohereEngine:
     live_root: Path
     silero_probs: dict[str, list[float]] | None = None
     silero_path: Path | None = None
+    bench_args: list[str] = field(default_factory=list)
 
     metadata: dict[str, Any] = field(default_factory=dict)
     binary: Path | None = None
@@ -365,6 +366,7 @@ class OppiCohereEngine:
                 "(the app's tap size is 100 ms)"
             ),
             "step_evidence": self.supports_evidence,
+            "bench_args": self.bench_args,
             "silero_probs": (
                 {"path": str(self.silero_path), **dictation_silero.describe(self.silero_probs)}
                 if self.silero_probs is not None and self.silero_path is not None else None
@@ -408,6 +410,7 @@ class OppiCohereEngine:
             command += ["--chunk-ms", "100"]
         if self.supports_evidence:
             command += ["--evidence"]
+        command += self.bench_args
         command += ["--out-dir", str(out_dir), "--metallib", str(self.metallib)]
         eprint(f"[dictation] {' '.join(command)}")
         # CohereBench prints one summary row per clip to stdout and progress and
