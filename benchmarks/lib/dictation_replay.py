@@ -35,6 +35,7 @@ from .dictation_engines import (
     parse_engine,
     sha256_file,
 )
+from .dictation_lanes import Remote
 from .dictation_metrics import (
     STEP_ROW_FIELDS,
     ClipResult,
@@ -156,6 +157,8 @@ def build_engine(
     binary: Path,
     oppi_ref: str | None,
     realtime: bool,
+    label: str,
+    remote: Remote | None = None,
     silero_probs: Path | None = None,
     bench_args: Sequence[str] = (),
     scratch_name: str | None = None,
@@ -164,7 +167,11 @@ def build_engine(
         if not oppi_ref:
             raise SystemExit("--oppi-ref is required for the oppi-cohere engine")
         engine = OppiCohereEngine(
-            scratch=root / "work" / (scratch_name or spec.key), oppi_ref=oppi_ref, live_root=root
+            scratch=root / "work" / (scratch_name or spec.key),
+            oppi_ref=oppi_ref,
+            live_root=root,
+            label=label,
+            remote=remote,
         )
         if silero_probs is not None:
             engine.silero_probs = dictation_silero.load_probs(silero_probs)
@@ -188,6 +195,7 @@ def run_engine(
     silero_probs: Path | None = None,
     bench_args: Sequence[str] = (),
     jobs: int = 1,
+    remote: Remote | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     engine_dir = root / "runs" / label / "engines" / spec.key
     if engine_dir.exists():
@@ -201,6 +209,8 @@ def run_engine(
         binary=binary,
         oppi_ref=oppi_ref,
         realtime=realtime,
+        label=label,
+        remote=remote,
         silero_probs=silero_probs,
         bench_args=bench_args,
         # One scratch dir per label: concurrent runs never share a binary, model or output dir.
@@ -227,18 +237,23 @@ def run_engine(
 
         records: list[dict[str, Any]] = []
         clip_meta_lines: list[str] = []
+        hosts = getattr(engine, "clip_hosts", {})
         for clip in clips:
             steps, meta = results[clip["clip"]]
             row = clip["row"]
+            host = hosts.get(clip["clip"], "local")
             write_timeline(timeline_dir, clip["clip"], steps)
             result = clip_result(row, steps, meta, spec.key)
-            records.append(score_clip(result))
+            record = score_clip(result)
+            record["host"] = host
+            records.append(record)
             clip_meta_lines.append(
                 json.dumps(
                     {
                         "clip": clip["clip"],
                         "set": row["set"],
                         "engine": spec.key,
+                        "host": host,
                         "live_text": result.live_text,
                         "final_text": result.final_text,
                         "stop_ms": round(result.stop_ms, 1),
@@ -289,6 +304,9 @@ def run_engine(
                 "reference_units": sum(value["reference_units"] for value in sets.values()),
                 "run_seconds": round(run_seconds, 1),
                 "jobs": jobs,
+                "remote": (
+                    {"host": remote.host, "shards": remote.shards} if remote is not None else None
+                ),
             },
             "load": {"before": load_before, "after": host_load()},
             "determinism": determinism,
@@ -313,6 +331,7 @@ def run(
     bench_args: Sequence[str] | None = None,
     limit_per_set: int | None = None,
     jobs: int = 1,
+    remote: Remote | None = None,
 ) -> int:
     root = resolve_root(root_arg)
     rows = read_clips(CLIPS_PATH)
@@ -331,6 +350,11 @@ def run(
     if not rows:
         raise SystemExit("no clips selected; run `dictation prepare` first")
     verify_clips(rows, root)
+    if remote is not None:
+        for spec_string in engines:
+            spec = parse_engine(spec_string)
+            if spec.kind != "oppi-cohere":
+                raise SystemExit(f"--remote runs the oppi-cohere engine only, not {spec.key}")
 
     load_before = host_load()
     eprint(f"[dictation] other GPU work: {json.dumps(load_before['gpu_processes'])}")
@@ -354,6 +378,7 @@ def run(
             silero_probs=silero_probs,
             bench_args=bench_args or (),
             jobs=max(1, jobs),
+            remote=remote,
         )
         engines_summary[spec.key] = engine_summary
 

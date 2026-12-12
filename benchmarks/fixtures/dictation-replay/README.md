@@ -29,6 +29,16 @@ Metric definitions: `benchmarks/lib/dictation_metrics.py`.
 All four engine runs produced identical step timelines on `--repeat 2`
 (one LibriSpeech clip, one noise-only take, one pause take, one FLEURS clip).
 
+`oppi-main-ba855795b-studio` and `oppi-main-ba855795b-shared` are the same
+quick subset at oppi `main` after the CohereKit move: 20 clips per set where a
+set has that many (`librispeech-50`, `pause-36`), all of `zh-conversation`,
+`noise-only` and `noise-lead-in` (75 clips, no veto arguments — main has no
+veto flags). The first ran on the Studio alone; the second split one lane per
+Mac with `--remote mac-mini`. Live and final text, every step's committed and
+active text and all quality metrics are identical; only `step_ms`, stop time
+and the other machine timings differ. Each clip row records the `host` that
+ran it, and each run records its per-lane wall time.
+
 `zh-conversation` is 15 Mandarin conversational takes (20–60 s) packed from
 AliMeeting's near-field headset recordings and sentence TextGrids — spontaneous
 meeting talk with fillers and self-repairs, three of them with an English word

@@ -193,6 +193,19 @@ uv run benchmarks/cli.py dictation run --label yuwp-master \
 uv run benchmarks/cli.py dictation run --label oppi-main-<sha> \
   --engine oppi-cohere --oppi-ref main --repeat 2
 
+# 3b. Same, with a share of the clips on a second Mac over ssh: `--jobs J`
+#     lanes stay here and `--remote host[:N]` adds N there (default 1), clips
+#     interleave over all lanes. Only that lane's WAVs, the built CohereBench,
+#     its metallib and the converted model are copied to
+#     ~/yuwp-bench/dictation-lane/<label>/ there; per-clip step rows come back
+#     as JSON and the scratch is removed when the run ends, on failure too.
+#     A Studio build is copied when the remote macOS meets its minimum version.
+#     Quality is machine-independent; timing metrics are not, and each clip row
+#     records the host that ran it.
+uv run benchmarks/cli.py dictation run --label oppi-main-<sha>-shared \
+  --engine oppi-cohere --oppi-ref main --jobs 1 --remote mac-mini \
+  --set librispeech-50 --set noise-only --limit-per-set 20
+
 # 4. Compare two labels per metric and per clip set, with the speech-level
 #    breakdown per set
 uv run benchmarks/cli.py dictation report \
@@ -208,7 +221,8 @@ Each engine writes one JSONL step timeline per clip
 (`{clip, step, audio_end_sample, committed_text, active_text, decoded, at_cap,
 forced, step_ms}` plus any per-step engine evidence the adapter emits, such as
 `mean_logprob` and `slice_rms`) plus the live and final text, under the
-git-ignored `benchmarks/data/dictation-replay/runs/<label>/`. The committed
+git-ignored `benchmarks/data/dictation-replay/runs/<label>/`; each row there
+records the host (`local` or the `--remote` host) that ran the clip. The committed
 artifact is `fixtures/dictation-replay/runs/<label>.json` (per-set metrics, run
 metadata and the determinism check) and `fixtures/dictation-replay/report.md`.
 Each clip record in `fixtures/dictation-replay/clips.jsonl` also carries its
@@ -223,7 +237,8 @@ text is behind), final-pass regressions vs fixes (units live had right and the
 final pass broke, e.g. 身体→尸体), phantom words on noise-only takes and in
 mid-take pauses, and a runaway check.
 Clips: `lib/dictation_sets.py`; engine adapters: `lib/dictation_engines.py`;
-evidence and threshold search: `lib/dictation_evidence.py`.
+lanes and their merge: `lib/dictation_lanes.py`; evidence and threshold search:
+`lib/dictation_evidence.py`.
 
 The `evidence` command groups the timelines of one run into `noise-only` decode
 steps versus the speech sets (`librispeech-50`, `librispeech-50-hfp`,

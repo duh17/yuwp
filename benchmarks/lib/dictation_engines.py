@@ -15,6 +15,9 @@ returns the shared step timeline from `dictation_metrics`:
   run ends and its conversion time is recorded. When `--silero-probs` names
   `cohere-bench vad-probs` output (`dictation_silero`), each decoded step also
   carries the Silero speech probability of its newest 0.5 s and of its window.
+  `--remote host[:N]` copies that binary, metallib, converted model and the
+  lane's audio to the other Mac and runs lanes there over ssh; its step rows
+  and summaries come back as JSON and merge with the local lanes per clip.
 - `yuwp-stream`: Yuwp's own server dictation route (`POST
   /v1/audio/transcriptions/stream` -> feed -> `DELETE`) on a scratch
   `yuwp-asr serve --transport http` on a free port (never 7936). One config per
@@ -33,13 +36,14 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import socket
 import subprocess
 import sys
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -48,6 +52,17 @@ import numpy as np
 import requests
 
 from . import dictation_silero
+from .dictation_lanes import (
+    Lane,
+    Remote,
+    merge_lane_results,
+    plan_lanes,
+    quote,
+    rsync_pull,
+    rsync_push,
+    ssh_popen,
+    ssh_script,
+)
 from .dictation_metrics import SAMPLE_RATE, STEP_ROW_FIELDS, Step
 
 OPPI_REPO = Path.home() / "workspace" / "oppi"
@@ -59,6 +74,26 @@ COHERE_2B = "models--CohereLabs--cohere-transcribe-2.0"
 COHERE_NANO = "models--CohereLabs--cohere-transcribe-2.0-nano"
 FORBIDDEN_PORT = 7936
 CHUNK_MS = 100
+# One scratch directory per run label on the remote Mac: binary, metallib, model
+# and the audio that run needs. Removed when the run ends, success or failure.
+REMOTE_SCRATCH_PARENT = "yuwp-bench/dictation-lane"
+
+
+def macos_version(value: str) -> tuple[int, ...]:
+    numbers = re.findall(r"\d+", value)
+    return tuple(int(number) for number in numbers[:2])
+
+
+def binary_min_macos(binary: Path) -> str | None:
+    """The `minos` the Mach-O binary was built for, from its load commands."""
+    listing = subprocess.run(
+        ["otool", "-l", str(binary)], capture_output=True, text=True, check=False
+    ).stdout
+    for block in listing.split("cmd LC_BUILD_VERSION")[1:]:
+        match = re.search(r"^\s*minos\s+([\d.]+)", block, re.MULTILINE)
+        if match:
+            return match.group(1)
+    return None
 
 
 def eprint(*args: object) -> None:
@@ -249,6 +284,8 @@ class OppiCohereEngine:
     scratch: Path
     oppi_ref: str
     live_root: Path
+    label: str
+    remote: Remote | None = None
     silero_probs: dict[str, list[float]] | None = None
     silero_path: Path | None = None
     bench_args: list[str] = field(default_factory=list)
@@ -261,6 +298,13 @@ class OppiCohereEngine:
     summary_has_final_text: bool = False
     supports_evidence: bool = False
     supports_chunk_ms: bool = False
+    # Clip id -> host label ("local" or the remote host), for run rows and
+    # so a determinism rerun keeps each clip on the Mac that ran it.
+    clip_hosts: dict[str, str] = field(default_factory=dict)
+    _lane_by_clip: dict[str, int] = field(default_factory=dict)
+    _remote_root: str | None = None
+    _remote_audio: set[str] = field(default_factory=set)
+    _remote_audio_bytes: int = 0
     _converted: bool = False
 
     def prepare(self) -> dict[str, Any]:
@@ -372,17 +416,21 @@ class OppiCohereEngine:
                 if self.silero_probs is not None and self.silero_path is not None else None
             ),
         }
+        if self.remote is not None:
+            self.metadata["remote"] = self._prepare_remote()
         return self.metadata
 
     def cleanup(self) -> None:
-        """Delete the converted model and the scratch export.
+        """Delete the converted model, the scratch export and the remote scratch.
 
         Only the official full-precision snapshot stays on disk; the packed model
-        and the exported checkout are rebuilt on the next run.
+        and the exported checkout are rebuilt on the next run. The remote scratch
+        goes away on success and failure alike.
         """
+        self._cleanup_remote()
         if self._converted and self.model_dir is not None and self.model_dir.exists():
             shutil.rmtree(self.model_dir)
-        for pattern in ("src-*", "derived-*", "live-shard*"):
+        for pattern in ("src-*", "derived-*", "live-shard*", "live-remote*"):
             for path in self.scratch.glob(pattern):
                 shutil.rmtree(path, ignore_errors=True)
 
@@ -393,43 +441,76 @@ class OppiCohereEngine:
         manifest_path: Path,
         jobs: int = 1,
     ) -> dict[str, tuple[list[Step], dict[str, Any]]]:
-        """Run every clip through CohereBench, optionally split across `jobs` processes.
+        """Run every clip through CohereBench, split across local and remote lanes.
 
-        Each shard is a normal CohereBench process on the same binary and converted
-        model, with its own manifest, output directory and logs. Results are merged
-        per clip, so callers see exactly what one solo process would return.
+        Each lane is a normal CohereBench process on the same binary and converted
+        model, with its own manifest, output directory and logs. A remote lane runs
+        that process on the other Mac over ssh and brings its step rows back as
+        JSON, then results merge per clip, so callers see exactly what one solo
+        process would return.
         """
         if self.binary is None or self.model_dir is None:
             raise RuntimeError("prepare() must run before run()")
         clip_list = list(clips)
-        jobs = max(1, min(jobs, len(clip_list) or 1))
-        shards = [clip_list[index::jobs] for index in range(jobs)]
-        plans = []
-        for index, shard in enumerate(shards):
-            if not shard:
+        local_jobs = max(1, min(jobs, len(clip_list) or 1))
+        lanes = plan_lanes(
+            clip_list,
+            local_jobs=local_jobs,
+            remote=self.remote,
+            assignments=self._lane_by_clip or None,
+        )
+        multiple = sum(1 for lane in lanes if lane.clips) > 1
+        plans: list[dict[str, Any]] = []
+        for lane in lanes:
+            if not lane.clips:
                 continue
-            if jobs == 1:
-                shard_manifest = manifest_path
-                out_dir = self.scratch / "live"
-                suffix = ""
-            else:
-                shard_manifest = manifest_path.with_name(
-                    f"{manifest_path.stem}-shard{index}{manifest_path.suffix}"
+            if lane.host is None:
+                if multiple:
+                    shard_manifest = manifest_path.with_name(
+                        f"{manifest_path.stem}-shard{lane.index}{manifest_path.suffix}"
+                    )
+                    out_dir = self.scratch / f"live-shard{lane.index}"
+                    suffix = f"-shard{lane.index}"
+                else:
+                    shard_manifest = manifest_path
+                    out_dir = self.scratch / "live"
+                    suffix = ""
+                plans.append(
+                    self._plan_shard(list(lane.clips), shard_manifest, out_dir, suffix, lane.index)
                 )
-                out_dir = self.scratch / f"live-shard{index}"
-                suffix = f"-shard{index}"
-            plans.append(self._plan_shard(shard, shard_manifest, out_dir, suffix))
+            else:
+                plans.append(self._plan_remote_shard(lane))
+        self._lane_by_clip.update({clip["clip"]: lane.index for lane in lanes for clip in lane.clips})
+        self.clip_hosts = {clip["clip"]: lane.label for lane in lanes for clip in lane.clips}
+        remote_clips = [clip for lane in lanes if lane.host is not None for clip in lane.clips]
+        if remote_clips:
+            self._push_remote_audio(remote_clips)
         self._execute(plans)
+        for plan in plans:
+            if plan.get("remote"):
+                rsync_pull(plan["host"], plan["remote_out_dir"], plan["out_dir"])
+        # The remote processes have exited: drop their pid files so cleanup never
+        # signals a pid the system has reused. A failed run keeps them for cleanup.
+        remote_hosts = {plan["host"] for plan in plans if plan.get("remote")}
+        for host in remote_hosts:
+            ssh_script(
+                host,
+                f"rm -f {quote(self._remote_root_required())}/out/*.pid",
+                check=False,
+            )
 
-        results: dict[str, tuple[list[Step], dict[str, Any]]] = {}
+        results_by_lane: dict[int, dict[str, tuple[list[Step], dict[str, Any]]]] = {}
         for plan in plans:
             # CohereBench writes step rows per clip and prints one summary row per
             # clip to stdout, which the run log holds.
             summaries = read_cohere_summaries(plan["run_log"])
+            lane_results: dict[str, tuple[list[Step], dict[str, Any]]] = {}
             for clip in plan["clips"]:
                 path = plan["out_dir"] / f"{clip['clip']}.jsonl"
                 if not path.exists():
-                    raise FileNotFoundError(f"CohereBench wrote no steps for {clip['clip']} ({path})")
+                    raise FileNotFoundError(
+                        f"CohereBench wrote no steps for {clip['clip']} ({path})"
+                    )
                 if clip["clip"] not in summaries:
                     raise RuntimeError(
                         f"CohereBench printed no summary for {clip['clip']} in {plan['run_log']}"
@@ -437,11 +518,199 @@ class OppiCohereEngine:
                 steps = read_cohere_steps(path)
                 if self.silero_probs is not None:
                     dictation_silero.attach(steps, self.silero_probs, clip["clip"])
-                results[clip["clip"]] = (steps, cohere_clip_meta(summaries[clip["clip"]]))
-        if jobs > 1:
+                lane_results[clip["clip"]] = (steps, cohere_clip_meta(summaries[clip["clip"]]))
+            results_by_lane[plan["lane"]] = lane_results
+        if len(plans) > 1:
             for plan in plans:
                 plan["manifest"].unlink(missing_ok=True)
-        return results
+        self.metadata["shards"] = self.metadata.get("shards") or [
+            {
+                "lane": plan["lane"],
+                "host": plan.get("host") or "local",
+                "clips": len(plan["clips"]),
+                "seconds": plan.get("seconds"),
+            }
+            for plan in plans
+        ]
+        return merge_lane_results(lanes, results_by_lane)
+
+    # MARK: - remote lane
+
+    def _prepare_remote(self) -> dict[str, Any]:
+        """Copy the built binary, metallib and converted model to the other Mac.
+
+        The build stays on this Mac when the remote macOS meets the binary's
+        minimum; a remote build from a `git archive` export is not done here.
+        """
+        if self.remote is None or self.binary is None or self.metallib is None:
+            raise RuntimeError("prepare() must build the local artifacts before the remote copy")
+        if self.model_dir is None:
+            raise RuntimeError("prepare() must convert the model before the remote copy")
+        if not re.fullmatch(r"[A-Za-z0-9._-]+", self.label):
+            raise SystemExit(
+                f"--label {self.label!r} is not a directory name; use letters, digits, dot, "
+                "dash or underscore for a remote run"
+            )
+        probe = ssh_script(
+            self.remote.host,
+            'printf "%s\\n" "$HOME"\nsw_vers -productVersion\nuname -m',
+            capture_output=True,
+        )
+        lines = probe.stdout.strip().splitlines()
+        if not lines:
+            raise RuntimeError(f"ssh {self.remote.host} printed no home directory")
+        home = lines[0]
+        macos = lines[1] if len(lines) > 1 else "unknown"
+        machine = lines[2] if len(lines) > 2 else "unknown"
+        minimum = binary_min_macos(self.binary)
+        if minimum is not None and macos != "unknown" and macos_version(macos) < macos_version(minimum):
+            raise SystemExit(
+                f"CohereBench needs macOS {minimum} but {self.remote.host} runs {macos}; "
+                "build CohereBench on that Mac instead of copying this one"
+            )
+        root = f"{home}/{REMOTE_SCRATCH_PARENT}/{self.label}"
+        self._remote_root = root
+        ssh_script(
+            self.remote.host,
+            "\n".join(
+                ["set -eu", f"rm -rf {quote(root)}"]
+                + [f"mkdir -p {quote(root + '/' + part)}" for part in ("bin", "model", "audio", "manifests", "out")]
+            ),
+        )
+        copy_start = time.monotonic()
+        rsync_push(self.remote.host, [self.binary, self.metallib], f"{root}/bin")
+        rsync_push(self.remote.host, [f"{self.model_dir}/"], f"{root}/model")
+        copied_bytes = (
+            self.binary.stat().st_size
+            + self.metallib.stat().st_size
+            + sum(path.stat().st_size for path in self.model_dir.rglob("*") if path.is_file())
+        )
+        eprint(
+            f"[dictation] {self.remote.host}: copied {copied_bytes / 1e6:.0f} MB to {root} "
+            f"in {time.monotonic() - copy_start:.1f}s"
+        )
+        return {
+            "host": self.remote.host,
+            "shards": self.remote.shards,
+            "scratch": root,
+            "macos": macos,
+            "machine": machine,
+            "binary_min_macos": minimum,
+            "copied_mb": round(copied_bytes / 1e6, 1),
+        }
+
+    def _remote_root_required(self) -> str:
+        if self._remote_root is None:
+            raise RuntimeError("the remote scratch is not prepared")
+        return self._remote_root
+
+    def _push_remote_audio(self, clips: Sequence[dict[str, Any]]) -> None:
+        """Copy only the WAVs these lanes need, never the whole clip set."""
+        if self.remote is None:
+            return
+        root = self._remote_root_required()
+        pending = [clip for clip in clips if clip["audio_path"].name not in self._remote_audio]
+        if not pending:
+            return
+        parents = {clip["audio_path"].parent for clip in pending}
+        if len(parents) != 1:
+            raise RuntimeError(
+                f"remote audio must share one directory, got {sorted(str(path) for path in parents)}"
+            )
+        listing = self.scratch / "remote-audio-files.txt"
+        listing.write_text("\n".join(sorted({clip["audio_path"].name for clip in pending})) + "\n")
+        rsync_push(self.remote.host, [parents.pop()], f"{root}/audio", files_from=listing)
+        self._remote_audio.update(clip["audio_path"].name for clip in pending)
+        self._remote_audio_bytes += sum(clip["audio_path"].stat().st_size for clip in pending)
+        self.metadata.setdefault("remote", {})["audio_mb"] = round(
+            self._remote_audio_bytes / 1e6, 1
+        )
+
+    def _plan_remote_shard(self, lane: Lane) -> dict[str, Any]:
+        if (
+            self.remote is None
+            or self.binary is None
+            or self.metallib is None
+            or self.model_dir is None
+        ):
+            raise RuntimeError("prepare() must run before run()")
+        root = self._remote_root_required()
+        clips = list(lane.clips)
+        local_manifest = self.scratch / f"remote-manifest-lane{lane.index}.jsonl"
+        rows = [
+            json.dumps(
+                {
+                    "id": clip["clip"],
+                    "audio": f"{root}/audio/{clip['audio_path'].name}",
+                    "language": None,
+                }
+            )
+            for clip in clips
+        ]
+        local_manifest.write_text("\n".join(rows) + "\n")
+        rsync_push(self.remote.host, [local_manifest], f"{root}/manifests")
+        remote_out = f"{root}/out/shard{lane.index}"
+        command = self._live_command(
+            binary=f"{root}/bin/CohereBench",
+            model=f"{root}/model",
+            manifest=f"{root}/manifests/{local_manifest.name}",
+            out_dir=remote_out,
+            metallib=f"{root}/bin/Cohere.metallib",
+        )
+        eprint(f"[dictation] {self.remote.host}: {' '.join(command)}")
+        return {
+            "remote": True,
+            "host": self.remote.host,
+            "lane": lane.index,
+            "clips": clips,
+            "manifest": local_manifest,
+            "out_dir": self.scratch / f"live-remote{lane.index}",
+            "remote_out_dir": remote_out,
+            "pid_file": f"{root}/out/shard{lane.index}.pid",
+            "run_log": self.scratch / f"live-remote{lane.index}.stdout.log",
+            "error_log": self.scratch / f"live-remote{lane.index}.stderr.log",
+            "command": command,
+        }
+
+    def _cleanup_remote(self) -> None:
+        if self.remote is None or self._remote_root is None:
+            return
+        root = self._remote_root
+        self._remote_root = None
+        script = "\n".join(
+            [
+                "set -u",
+                f"for pid_file in {quote(root)}/out/*.pid; do",
+                '  [ -f "$pid_file" ] || continue',
+                '  kill "$(cat "$pid_file")" 2>/dev/null || true',
+                "done",
+                f"rm -rf {quote(root)}",
+            ]
+        )
+        try:
+            ssh_script(self.remote.host, script, check=False)
+        except OSError as error:
+            eprint(f"[dictation] {self.remote.host}: could not remove {root}: {error}")
+
+    def _live_command(
+        self,
+        *,
+        binary: str | Path,
+        model: str | Path,
+        manifest: str | Path,
+        out_dir: str | Path,
+        metallib: str | Path,
+    ) -> list[str]:
+        command = [str(binary), "live", str(model), str(manifest), "--mode", "clean"]
+        if self.supports_preferred:
+            command += ["--preferred", "en,zh,ja"]
+        if self.supports_chunk_ms:
+            command += ["--chunk-ms", "100"]
+        if self.supports_evidence:
+            command += ["--evidence"]
+        command += self.bench_args
+        command += ["--out-dir", str(out_dir), "--metallib", str(metallib)]
+        return command
 
     def _plan_shard(
         self,
@@ -449,7 +718,10 @@ class OppiCohereEngine:
         manifest_path: Path,
         out_dir: Path,
         suffix: str,
+        lane: int,
     ) -> dict[str, Any]:
+        if self.binary is None or self.metallib is None or self.model_dir is None:
+            raise RuntimeError("prepare() must run before run()")
         rows = [
             json.dumps({"id": clip["clip"], "audio": str(clip["audio_path"]), "language": None})
             for clip in clips
@@ -461,20 +733,18 @@ class OppiCohereEngine:
         out_dir.mkdir(parents=True)
         run_log = self.scratch / f"live-{manifest_path.stem}{suffix}.stdout.log"
         error_log = self.scratch / f"live-{manifest_path.stem}{suffix}.stderr.log"
-        command = [
-            str(self.binary), "live", str(self.model_dir), str(manifest_path),
-            "--mode", "clean",
-        ]
-        if self.supports_preferred:
-            command += ["--preferred", "en,zh,ja"]
-        if self.supports_chunk_ms:
-            command += ["--chunk-ms", "100"]
-        if self.supports_evidence:
-            command += ["--evidence"]
-        command += self.bench_args
-        command += ["--out-dir", str(out_dir), "--metallib", str(self.metallib)]
+        command = self._live_command(
+            binary=self.binary,
+            model=self.model_dir,
+            manifest=manifest_path,
+            out_dir=out_dir,
+            metallib=self.metallib,
+        )
         eprint(f"[dictation] {' '.join(command)}")
         return {
+            "remote": False,
+            "host": None,
+            "lane": lane,
             "clips": clips,
             "manifest": manifest_path,
             "out_dir": out_dir,
@@ -494,16 +764,31 @@ class OppiCohereEngine:
                 # interleaves stderr mid-JSON and corrupts the summaries.
                 stdout = plan["run_log"].open("wb")
                 stderr = plan["error_log"].open("wb")
-                process = subprocess.Popen(plan["command"], stdout=stdout, stderr=stderr)
-                running.append((plan, process, stdout, stderr))
-            for plan, process, stdout, stderr in running:
+                started = time.monotonic()
+                if plan.get("remote"):
+                    # Write the pid before `exec`, so cleanup can stop a hung remote
+                    # process before it removes the scratch directory.
+                    script = "\n".join(
+                        [
+                            "set -eu",
+                            f"mkdir -p {quote(plan['remote_out_dir'])}",
+                            f"printf '%s\\n' $$ > {quote(plan['pid_file'])}",
+                            f"exec {shlex.join(plan['command'])}",
+                        ]
+                    )
+                    process = ssh_popen(plan["host"], script, stdout=stdout, stderr=stderr)
+                else:
+                    process = subprocess.Popen(plan["command"], stdout=stdout, stderr=stderr)
+                running.append((plan, process, stdout, stderr, started))
+            for plan, process, stdout, stderr, started in running:
                 code = process.wait()
+                plan["seconds"] = round(time.monotonic() - started, 1)
                 stdout.close()
                 stderr.close()
                 if code != 0:
                     failures.append((plan, code))
         finally:
-            for _plan, process, stdout, stderr in running:
+            for _plan, process, stdout, stderr, _started in running:
                 if process.poll() is None:
                     process.kill()
                     process.wait()

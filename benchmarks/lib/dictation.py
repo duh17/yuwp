@@ -22,6 +22,7 @@ import sys
 from pathlib import Path
 
 from . import dictation_evidence, dictation_replay, dictation_report, dictation_sets
+from .dictation_lanes import parse_remote
 
 SCENARIOS = {
     "prepare": "Fetch public assets, build the clip sets, write the committed manifest",
@@ -45,6 +46,8 @@ def print_usage() -> None:
         " --silero-probs <vad-probs.jsonl>\n"
         "  uv run benchmarks/cli.py dictation run --label oppi-veto-stepctc-0.9 --engine oppi-cohere"
         " --oppi-ref <ref> --bench-arg=--veto-step-ctc --bench-arg=0.9\n"
+        "  uv run benchmarks/cli.py dictation run --label oppi-quick-shared --engine oppi-cohere"
+        " --oppi-ref main --jobs 1 --remote mac-mini --set noise-only --limit-per-set 5\n"
         "  uv run benchmarks/cli.py dictation report --before oppi-main-abc1234 --after oppi-live-smooth-ecf484e1b\n"
         "  uv run benchmarks/cli.py dictation evidence --label oppi-live-smooth-ecf484e1b"
     )
@@ -63,6 +66,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                         help="run: take the first N clips of each selected set")
     parser.add_argument("--jobs", type=int, default=1, metavar="N",
                         help="run: split the clips across N engine processes (default 1)")
+    parser.add_argument("--remote", metavar="HOST[:N]",
+                        help="run: also run N engine processes on another Mac over ssh "
+                             "(default 1); clips interleave over local and remote lanes, and only "
+                             "the needed audio, the built CohereBench, its metallib and the "
+                             "converted model are copied there")
     parser.add_argument("--label", help="run label")
     parser.add_argument(
         "--engine", action="append",
@@ -117,6 +125,11 @@ def main() -> int:
         if not args.label or not args.engine:
             print("run needs --label and at least one --engine", file=sys.stderr)
             return 2
+        try:
+            remote = parse_remote(args.remote) if args.remote else None
+        except ValueError as error:
+            print(error, file=sys.stderr)
+            return 2
         return dictation_replay.run(
             label=args.label,
             engines=args.engine,
@@ -130,6 +143,7 @@ def main() -> int:
             bench_args=args.bench_args,
             limit_per_set=args.limit_per_set,
             jobs=args.jobs,
+            remote=remote,
         )
     if not args.before or not args.after:
         print("report needs --before and --after", file=sys.stderr)
