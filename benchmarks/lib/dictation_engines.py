@@ -44,7 +44,7 @@ from typing import Any, Iterable
 import numpy as np
 import requests
 
-from .dictation_metrics import SAMPLE_RATE, Step
+from .dictation_metrics import SAMPLE_RATE, STEP_ROW_FIELDS, Step
 
 OPPI_REPO = Path.home() / "workspace" / "oppi"
 YUWP_MODELS = Path.home() / "Library" / "Application Support" / "Yuwp" / "models"
@@ -424,7 +424,7 @@ def read_cohere_summaries(log_path: Path) -> dict[str, dict[str, Any]]:
 
 
 def read_cohere_steps(path: Path) -> list[Step]:
-    """CohereBench live step rows -> the shared step schema."""
+    """CohereBench live step rows -> the shared step schema, keeping its evidence fields."""
     steps: list[Step] = []
     for line in path.read_text().splitlines():
         if not line.strip():
@@ -443,6 +443,10 @@ def read_cohere_steps(path: Path) -> list[Step]:
                 at_cap=row.get("at_cap"),
                 forced=None,
                 step_ms=float(row.get("step_ms") or 0.0),
+                # CohereBench may add per-step evidence such as mean_logprob,
+                # blank_fraction, slice_rms or noise_floor_rms; keep whatever the
+                # ref emits without this adapter knowing the field names.
+                extra={key: value for key, value in row.items() if key not in STEP_ROW_FIELDS},
             )
         )
     steps.sort(key=lambda step: step.step)

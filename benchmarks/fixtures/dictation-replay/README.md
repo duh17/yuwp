@@ -8,7 +8,7 @@ scratch builds and raw per-step timelines stay in the git-ignored
 | --- | --- |
 | `plan.json` | Pinned public sources (URL, size, SHA-256, licence), the LibriSpeech-50 / FLEURS-28 ids, the pause recipe, set definitions |
 | `fleurs-samples.json` | The 28 FLEURS clips' per-file SHA-256 and reference text (from the Cohere snapshot's `tests/samples.json`) |
-| `clips.jsonl` | The committed clip manifest: every clip's set, language, reference text, reference unit times, speech onset, source ids, mix recipe and the SHA-256 of its rendered 16 kHz WAV. `zh-conversation` reference text is AliMeeting (CC BY-SA 4.0, Alibaba Group); its audio is downloaded locally and stays git-ignored |
+| `clips.jsonl` | The committed clip manifest: every clip's set, language, reference text, reference unit times, speech onset, source ids, mix recipe, active-speech and noise/pause level in dBFS, and the SHA-256 of its rendered 16 kHz WAV. `zh-conversation` reference text is AliMeeting (CC BY-SA 4.0, Alibaba Group); its audio is downloaded locally and stays git-ignored |
 | `runs/<label>.json` | One run: host load, engine settings, model conversion time, per-set metrics, determinism check |
 | `report.md` | `dictation report --before <label> --after <label>` output |
 

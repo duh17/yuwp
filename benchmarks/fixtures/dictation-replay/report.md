@@ -29,6 +29,24 @@
 - ⚠ `oppi-cohere` / `zh-conversation` / live lag at stop (after frontier / missing / audio behind p50): 63 / 293 / 0.78 s → 64 / 332 / 0.62 s
 - ⚠ `oppi-cohere` / `ja-pekopeko-podcast` / flicker tentative / committed (per ref unit): 9 / 0 (2.59% / 0.00%) → 18 / 0 (5.19% / 0.00%)
 
+## Speech level
+
+Active-speech level is the RMS of the clip audio over the reference unit spans (dBFS); the noise/pause level is the RMS over the pause span (`pause-36`), the 3 s noise lead-in (`noise-lead-in`) or the 8 s of noise after the 1 s silence (`noise-only`). Both are measured on the committed clip audio (`clips.jsonl`), so they describe the data both labels replay.
+
+| set | clips with level | speech dBFS min / median / max | noise or pause dBFS min / median / max |
+| --- | --- | --- | --- |
+| `librispeech-50` | 50 | -30.6 / -24.1 / -17.1 | — |
+| `librispeech-50-hfp` | 50 | -49.0 / -41.8 / -35.3 | — |
+| `fleurs-28` | 27 | -58.1 / -33.2 / -15.7 | — |
+| `fleurs-28-hfp` | 27 | -74.8 / -50.2 / -32.5 | — |
+| `noise-under-20db` | 8 | -28.4 / -26.1 / -21.8 | — |
+| `noise-under-10db` | 8 | -28.1 / -25.9 / -21.7 | — |
+| `noise-under-5db` | 8 | -27.4 / -25.1 / -21.3 | — |
+| `noise-lead-in` | 8 | -28.4 / -26.2 / -21.8 | -45.0 / -42.5 / -40.0 |
+| `noise-only` | 12 | — | -50.0 / -43.0 / -35.0 |
+| `pause-36` | 36 | -51.4 / -26.5 / -17.1 | -70.1 / -50.0 / -36.4 |
+| `zh-conversation` | 15 | -50.2 / -38.8 / -28.1 | — |
+
 ## What ran
 
 - `oppi-cohere`, before, oppi-main-404be4c71, oppi `404be4c71`, ref `404be4c71`, 160 ms chunks, preferred en,zh,ja, language auto, model conversion 1 s, determinism repeat 2: identical timelines, other GPU work: oMLX, omlx-server, python, yuwp-asr

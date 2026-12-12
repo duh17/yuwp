@@ -35,6 +35,7 @@ from .dictation_engines import (
     sha256_file,
 )
 from .dictation_metrics import (
+    STEP_ROW_FIELDS,
     ClipResult,
     PauseSpan,
     RefUnit,
@@ -101,6 +102,8 @@ def write_timeline(directory: Path, clip: str, steps: Sequence[Step]) -> None:
                 "at_cap": step.at_cap,
                 "forced": step.forced,
                 "step_ms": round(step.step_ms, 3),
+                # Per-step engine evidence (e.g. mean_logprob) passes through unchanged.
+                **{key: value for key, value in step.extra.items() if key not in STEP_ROW_FIELDS},
             },
             ensure_ascii=False,
             sort_keys=True,

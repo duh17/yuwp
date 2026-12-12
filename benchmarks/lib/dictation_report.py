@@ -3,7 +3,8 @@
 Reads the committed summaries (`benchmarks/fixtures/dictation-replay/runs/<label>.json`)
 and writes `benchmarks/fixtures/dictation-replay/report.md` (or `--out`) with one
 table per engine and clip set: live and final error rate, time to first word,
-commit latency, flicker, burst rate, phantom words, pause phantoms and runaways.
+commit latency, flicker, burst rate, phantom words, pause phantoms and runaways,
+plus a speech-level breakdown per set read from the committed clip manifest.
 A row is flagged as a regression when the after label is worse by more than the
 noise thresholds below; the thresholds are stated in the report so a reader can
 judge them.
@@ -15,10 +16,11 @@ repeats the short form.
 from __future__ import annotations
 
 import json
+import statistics
 from pathlib import Path
 from typing import Any, Iterable
 
-from .dictation_sets import FIXTURES_DIR
+from .dictation_sets import CLIPS_PATH, FIXTURES_DIR, read_clips
 
 RUNS_DIR = FIXTURES_DIR / "runs"
 DEFAULT_OUT = FIXTURES_DIR / "report.md"
@@ -297,7 +299,80 @@ def _set_order(set_names: Iterable[str]) -> list[str]:
     return ordered + [name for name in present if name not in ordered]
 
 
-def render(before_label: str, after_label: str, before: dict[str, Any], after: dict[str, Any]) -> str:
+LEVEL_COLUMNS = ("speech_dbfs", "noise_dbfs")
+
+
+def _level_range(values: Iterable[float]) -> str:
+    ordered = sorted(values)
+    if not ordered:
+        return "—"
+    return f"{ordered[0]:.1f} / {statistics.median(ordered):.1f} / {ordered[-1]:.1f}"
+
+
+def level_rows(
+    clips: Iterable[dict[str, Any]], sets: Iterable[str] | None = None
+) -> list[tuple[str, int, str, str]]:
+    """(set, clips, speech level, noise/pause level) ranges in dBFS from the clip manifest."""
+    wanted = set(sets or ())
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for row in clips:
+        if wanted and row.get("set") not in wanted:
+            continue
+        level = row.get("level") or {}
+        if not any(level.get(column) is not None for column in LEVEL_COLUMNS):
+            continue
+        grouped.setdefault(row["set"], []).append(level)
+    return [
+        (
+            set_name,
+            len(grouped[set_name]),
+            _level_range(
+                level["speech_dbfs"] for level in grouped[set_name] if level.get("speech_dbfs") is not None
+            ),
+            _level_range(
+                level["noise_dbfs"] for level in grouped[set_name] if level.get("noise_dbfs") is not None
+            ),
+        )
+        for set_name in _set_order(grouped)
+    ]
+
+
+def _level_section(clips: Iterable[dict[str, Any]], sets: Iterable[str] | None) -> list[str]:
+    rows = level_rows(clips, sets)
+    lines = ["## Speech level", ""]
+    if not rows:
+        lines.append(
+            "_The committed clip manifest carries no level data; run `dictation prepare` to add it._"
+        )
+        lines.append("")
+        return lines
+    lines.append(
+        "Active-speech level is the RMS of the clip audio over the reference unit spans (dBFS); "
+        "the noise/pause level is the RMS over the pause span (`pause-36`), the 3 s noise lead-in "
+        "(`noise-lead-in`) or the 8 s of noise after the 1 s silence (`noise-only`). Both are "
+        "measured on the committed clip audio (`clips.jsonl`), so they describe the data both "
+        "labels replay."
+    )
+    lines.append("")
+    lines.append("| set | clips with level | speech dBFS min / median / max | noise or pause dBFS min / median / max |")
+    lines.append("| --- | --- | --- | --- |")
+    for set_name, count, speech, noise in rows:
+        lines.append(f"| `{set_name}` | {count} | {speech} | {noise} |")
+    lines.append("")
+    return lines
+
+
+def _run_sets(run: dict[str, Any]) -> list[str]:
+    return list(run.get("inputs", {}).get("sets", []))
+
+
+def render(
+    before_label: str,
+    after_label: str,
+    before: dict[str, Any],
+    after: dict[str, Any],
+    clips: Iterable[dict[str, Any]] = (),
+) -> str:
     lines: list[str] = []
     lines.append(f"# Dictation replay: `{before_label}` → `{after_label}`")
     lines.append("")
@@ -337,6 +412,8 @@ def render(before_label: str, after_label: str, before: dict[str, Any], after: d
     for key in only_after:
         lines.append(f"- `{key}` ran only in `{after_label}`")
     lines.append("")
+
+    lines.extend(_level_section(clips, _run_sets(before) or _run_sets(after)))
 
     lines.append("## What ran")
     lines.append("")
@@ -466,11 +543,14 @@ def main(
     after_label: str,
     out: Path | None,
     runs_dir: Path | None = None,
+    clips_path: Path | None = None,
 ) -> int:
     directory = runs_dir or RUNS_DIR
     before = load_run(before_label, directory)
     after = load_run(after_label, directory)
-    text = render(before_label, after_label, before, after)
+    manifest = clips_path or CLIPS_PATH
+    clips = read_clips(manifest) if manifest.exists() else []
+    text = render(before_label, after_label, before, after, clips)
     destination = out or DEFAULT_OUT
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(text)

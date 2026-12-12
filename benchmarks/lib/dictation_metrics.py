@@ -6,6 +6,11 @@ Every engine writes one JSONL **step timeline** per clip in one shared schema:
      "committed_text": str, "active_text": str, "decoded": bool,
      "at_cap": bool | null, "forced": bool | null, "step_ms": float}
 
+An engine may add **per-step evidence** fields beyond the shared schema (e.g.
+`mean_logprob`, `slice_rms`); they are carried in `Step.extra` and written back
+to the timeline unchanged, so `dictation evidence` can analyse them without the
+metrics knowing them.
+
 `audio_end_sample` is the audio position at the end of the chunk that produced
 the step, so every latency below is expressed in **audio time** and does not
 depend on GPU speed. `step_ms` is recorded but used only as a side metric.
@@ -142,6 +147,23 @@ def error_metric(language: str | None) -> str:
 
 # MARK: - timeline schema
 
+# The shared step schema; every other timeline key is per-step engine evidence.
+STEP_ROW_FIELDS = frozenset(
+    {
+        "clip",
+        "type",
+        "step",
+        "audio_end_sample",
+        "audio_end_s",
+        "committed_text",
+        "active_text",
+        "decoded",
+        "at_cap",
+        "forced",
+        "step_ms",
+    }
+)
+
 
 @dataclass(frozen=True)
 class Step:
@@ -154,6 +176,7 @@ class Step:
     at_cap: bool | None = None
     forced: bool | None = None
     step_ms: float = 0.0
+    extra: dict[str, Any] = field(default_factory=dict)
 
     @property
     def committed_units(self) -> list[str]:
@@ -243,6 +266,7 @@ def read_steps(path: Path) -> list[Step]:
                 at_cap=row.get("at_cap"),
                 forced=row.get("forced"),
                 step_ms=float(row.get("step_ms") or 0.0),
+                extra={key: value for key, value in row.items() if key not in STEP_ROW_FIELDS},
             )
         )
     steps.sort(key=lambda step: step.step)
@@ -817,7 +841,11 @@ def summarize_engine(records: Sequence[dict[str, Any]]) -> dict[str, dict[str, A
 
 
 def timelines_equal(left: Sequence[Step], right: Sequence[Step]) -> tuple[bool, str | None]:
-    """True when two step timelines match exactly (audio position, text, flags)."""
+    """True when two step timelines match exactly (audio position, text, flags).
+
+    Per-step evidence (`Step.extra`) and `step_ms` are not compared: they are
+    engine-side measurements, not replay results.
+    """
     if len(left) != len(right):
         return False, f"step count {len(left)} != {len(right)}"
     for first, second in zip(left, right):

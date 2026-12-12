@@ -1,13 +1,16 @@
-"""Dictation replay front door: `benchmarks/cli.py dictation <prepare|run|report>`.
+"""Dictation replay front door: `benchmarks/cli.py dictation <prepare|run|report|evidence>`.
 
     uv run benchmarks/cli.py dictation prepare
     uv run benchmarks/cli.py dictation run --label yuwp-master --engine yuwp-stream:r2t2 --repeat 2
     uv run benchmarks/cli.py dictation run --label oppi-main-<sha> --engine oppi-cohere --oppi-ref main
     uv run benchmarks/cli.py dictation report --before oppi-main-<sha> --after oppi-live-smooth-ecf484e1b
+    uv run benchmarks/cli.py dictation evidence --label oppi-live-smooth-ecf484e1b --field mean_logprob
 
 `prepare` fetches the pinned public assets, builds the clip sets and writes the
 committed manifest; `run` replays them through the engine adapters and writes a
-run summary; `report` compares two labels and writes report.md.
+run summary; `report` compares two labels and writes report.md; `evidence`
+reads one run's raw step timelines and reports per-step field distributions and
+the best single threshold that separates noise-only from speech decode steps.
 """
 
 from __future__ import annotations
@@ -16,12 +19,13 @@ import argparse
 import sys
 from pathlib import Path
 
-from . import dictation_report, dictation_replay, dictation_sets
+from . import dictation_evidence, dictation_report, dictation_replay, dictation_sets
 
 SCENARIOS = {
     "prepare": "Fetch public assets, build the clip sets, write the committed manifest",
     "run": "Replay every clip through one or more engines and write a run summary",
     "report": "Compare two run labels per engine and per clip set",
+    "evidence": "Per-step field distributions and the best single noise-veto threshold",
 }
 
 
@@ -35,14 +39,19 @@ def print_usage() -> None:
         "  uv run benchmarks/cli.py dictation prepare\n"
         "  uv run benchmarks/cli.py dictation run --label yuwp-master --engine yuwp-stream:r2t2 --repeat 2\n"
         "  uv run benchmarks/cli.py dictation run --label oppi-main-abc1234 --engine oppi-cohere --oppi-ref main\n"
-        "  uv run benchmarks/cli.py dictation report --before oppi-main-abc1234 --after oppi-live-smooth-ecf484e1b"
+        "  uv run benchmarks/cli.py dictation report --before oppi-main-abc1234 --after oppi-live-smooth-ecf484e1b\n"
+        "  uv run benchmarks/cli.py dictation evidence --label oppi-live-smooth-ecf484e1b"
     )
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="benchmarks/cli.py dictation")
     parser.add_argument("scenario", choices=sorted(SCENARIOS))
-    parser.add_argument("--root", type=Path, help="benchmark data root (default benchmarks/data/dictation-replay)")
+    parser.add_argument(
+        "--root", type=Path,
+        help="benchmark data root (default: the main checkout's benchmarks/data/dictation-replay, "
+             "or $YUWP_DICTATION_DATA)",
+    )
     parser.add_argument("--set", action="append", dest="sets", help="limit to these clip sets")
     parser.add_argument("--label", help="run label")
     parser.add_argument(
@@ -58,7 +67,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--check-only", action="store_true", help="verify pinned assets without downloading")
     parser.add_argument("--before", help="report: before run label")
     parser.add_argument("--after", help="report: after run label")
-    parser.add_argument("--out", type=Path, help="report: output path")
+    parser.add_argument("--field", action="append", dest="fields",
+                        help="evidence: per-step field to analyse (default: every extra field)")
+    parser.add_argument("--out", type=Path, help="report/evidence: output path")
     return parser.parse_args(argv)
 
 
@@ -75,6 +86,17 @@ def main() -> int:
             check_only=args.check_only,
             binary=args.binary,
             root_arg=args.root,
+        )
+    if args.scenario == "evidence":
+        if not args.label:
+            print("evidence needs --label", file=sys.stderr)
+            return 2
+        return dictation_evidence.main(
+            label=args.label,
+            fields=args.fields,
+            engines=args.engine,
+            root_arg=args.root,
+            out=args.out,
         )
     if args.scenario == "run":
         if not args.label or not args.engine:

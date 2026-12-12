@@ -173,8 +173,13 @@ pipeline, scored on audio time instead of GPU speed.
 # 1. Public assets -> local audio + the committed clip manifest
 #    (LibriSpeech test-clean, FLEURS-28, DEMAND office/street/cafeteria noise,
 #    the AliMeeting near-field eval meetings, the public ja-pekopeko podcast;
-#    ~4.3 GB, benchmarks/data/dictation-replay/)
+#    ~4.3 GB)
+#    Audio, downloads and timelines live in the MAIN checkout's git-ignored
+#    benchmarks/data/dictation-replay/ (resolved with `git rev-parse
+#    --git-common-dir`), so removing a worktree does not delete them.
+#    Override with --root <dir> or YUWP_DICTATION_DATA.
 uv run benchmarks/cli.py dictation prepare
+uv run benchmarks/cli.py dictation prepare --check-only   # assets and clip audio hashes
 
 # 2. Replay Yuwp's own server route (R2T2 8-bit live + Cohere 2B stop pass) on a
 #    scratch `yuwp-asr serve` (a free port, never 7936), plus the experimental
@@ -188,17 +193,27 @@ uv run benchmarks/cli.py dictation run --label yuwp-master \
 uv run benchmarks/cli.py dictation run --label oppi-main-<sha> \
   --engine oppi-cohere --oppi-ref main --repeat 2
 
-# 4. Compare two labels per metric and per clip set
+# 4. Compare two labels per metric and per clip set, with the speech-level
+#    breakdown per set
 uv run benchmarks/cli.py dictation report \
   --before oppi-main-<sha> --after oppi-live-smooth-ecf484e1b
+
+# 5. Per-step evidence: distributions and the best single noise-veto threshold
+#    (fields the adapter carries beyond the shared step schema)
+uv run benchmarks/cli.py dictation evidence --label oppi-live-smooth-ecf484e1b \
+  --field mean_logprob --field slice_rms
 ```
 
 Each engine writes one JSONL step timeline per clip
 (`{clip, step, audio_end_sample, committed_text, active_text, decoded, at_cap,
-forced, step_ms}`) plus the live and final text, under the git-ignored
-`benchmarks/data/dictation-replay/runs/<label>/`. The committed artifact is
-`fixtures/dictation-replay/runs/<label>.json` (per-set metrics, run metadata and
-the determinism check) and `fixtures/dictation-replay/report.md`.
+forced, step_ms}` plus any per-step engine evidence the adapter emits, such as
+`mean_logprob` and `slice_rms`) plus the live and final text, under the
+git-ignored `benchmarks/data/dictation-replay/runs/<label>/`. The committed
+artifact is `fixtures/dictation-replay/runs/<label>.json` (per-set metrics, run
+metadata and the determinism check) and `fixtures/dictation-replay/report.md`.
+Each clip record in `fixtures/dictation-replay/clips.jsonl` also carries its
+active-speech level (dBFS RMS over the reference unit spans) and, where the take
+has one, its noise or pause level.
 
 Metric definitions live in `lib/dictation_metrics.py`: live vs final WER/CER,
 time to first word, per-word commit latency (audio time), flicker, burst rate,
@@ -207,7 +222,18 @@ an English one), live lag at stop (units not yet displayed and the audio the
 text is behind), final-pass regressions vs fixes (units live had right and the
 final pass broke, e.g. 身体→尸体), phantom words on noise-only takes and in
 mid-take pauses, and a runaway check.
-Clips: `lib/dictation_sets.py`; engine adapters: `lib/dictation_engines.py`.
+Clips: `lib/dictation_sets.py`; engine adapters: `lib/dictation_engines.py`;
+evidence and threshold search: `lib/dictation_evidence.py`.
+
+The `evidence` command groups the timelines of one run into `noise-only` decode
+steps versus the speech sets (`librispeech-50`, `librispeech-50-hfp`,
+`fleurs-28`, `fleurs-28-hfp`, `zh-conversation`). Per field it reports the
+distribution on both groups and the best single threshold that vetoes every
+noise-only decode step, with the share of speech decode steps it also vetoes;
+then the most aggressive threshold that vetoes at most 1% of the speech decode
+steps, and how many noise-only steps survive it. Steps without the field are
+skipped and counted. With no `--field`, every extra field in the timelines is
+analysed.
 
 Determinism is a check, not an assumption: audio is fed in fixed chunks and every
 latency uses the audio position of the step that first showed or committed a

@@ -52,14 +52,13 @@ import numpy as np
 from .external_benchmark_data import download_asset, verify_asset
 from .dictation_metrics import SAMPLE_RATE, normalize_units
 from .dictation_engines import ScratchServer, force_align, hf_snapshot, sha256_file
+from .dictation_paths import MAIN_CHECKOUT, REPO_ROOT, resolve_root
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
 FIXTURES_DIR = REPO_ROOT / "benchmarks" / "fixtures" / "dictation-replay"
 PLAN_PATH = FIXTURES_DIR / "plan.json"
 CLIPS_PATH = FIXTURES_DIR / "clips.jsonl"
-DATA_DIR = REPO_ROOT / "benchmarks" / "data" / "dictation-replay"
 WORD_TIMING_REFS = REPO_ROOT / "benchmarks" / "fixtures" / "word-timing" / "references" / "librispeech.json"
-YUWP_MAIN_DATA = Path.home() / "workspace" / "yuwp" / "benchmarks" / "data"
+YUWP_MAIN_DATA = MAIN_CHECKOUT / "benchmarks" / "data"
 
 HFP_FILTER = "highpass=f=300:poles=2,lowpass=f=3400:poles=2,volume=-15dB"
 TARGET_SPEECH_RMS = 0.10
@@ -101,6 +100,30 @@ def read_wav(path: Path) -> np.ndarray:
 
 def rms(samples: np.ndarray) -> float:
     return float(np.sqrt(np.mean(np.asarray(samples, dtype=np.float64) ** 2))) if len(samples) else 0.0
+
+
+def dbfs_level(samples: np.ndarray) -> float | None:
+    """RMS level in dBFS, or None for digital silence (a level of -inf dBFS)."""
+    level = rms(samples)
+    return None if level < 1e-9 else round(20.0 * math.log10(level), 1)
+
+
+def span_level(samples: np.ndarray, spans: Iterable[tuple[int, int]]) -> float | None:
+    """RMS level in dBFS over the union of sample spans; None when no span has audio."""
+    mask = np.zeros(len(samples), dtype=bool)
+    for start, end in spans:
+        mask[max(0, start):min(len(samples), max(0, end))] = True
+    return dbfs_level(samples[mask]) if mask.any() else None
+
+
+def speech_level(samples: np.ndarray, units: Iterable[dict[str, Any]]) -> float | None:
+    """Active-speech level: RMS over the reference unit spans that have times."""
+    spans = [
+        (int(round(float(unit["start"]) * SAMPLE_RATE)), int(round(float(unit["end"]) * SAMPLE_RATE)))
+        for unit in units
+        if unit.get("start") is not None and unit.get("end") is not None
+    ]
+    return span_level(samples, spans)
 
 
 def apply_edge_fade(samples: np.ndarray, fade_ms: float = 10.0) -> np.ndarray:
@@ -200,11 +223,6 @@ def load_plan(path: Path = PLAN_PATH) -> dict[str, Any]:
     if plan.get("schema_version") != 1:
         raise ValueError(f"unsupported dictation plan schema: {plan.get('schema_version')!r}")
     return plan
-
-
-def resolve_root(explicit: Path | None) -> Path:
-    root = (explicit or DATA_DIR).expanduser()
-    return root
 
 
 def asset_path(root: Path, asset: dict[str, Any]) -> Path:
@@ -621,10 +639,12 @@ def build_clips(
         source: dict[str, Any],
         mix: dict[str, Any] | None = None,
         pause: dict[str, Any] | None = None,
+        noise_span: tuple[int, int] | None = None,
     ) -> None:
         path = audio_dir / f"{clip}.wav"
         if force or not path.exists():
             write_wav(path, samples)
+        rendered = read_wav(path)
         duration = len(samples) / SAMPLE_RATE
         rows.append(
             {
@@ -639,6 +659,10 @@ def build_clips(
                 "source": source,
                 "mix": mix,
                 "pause": pause,
+                "level": {
+                    "speech_dbfs": speech_level(rendered, units),
+                    "noise_dbfs": span_level(rendered, [noise_span]) if noise_span else None,
+                },
             }
         )
 
@@ -729,23 +753,24 @@ def build_clips(
             ("cafeteria", "demand", -50.0), ("cafeteria", "demand", -43.0), ("cafeteria", "demand", -35.0),
             ("room", "pink", -50.0), ("room", "brown", -43.0), ("room", "pink", -35.0),
         ]
-        for index, (kind, family, dbfs) in enumerate(slots):
+        for index, (kind, family, level_dbfs) in enumerate(slots):
             count = 8 * SAMPLE_RATE
             seed = 4100 + index
             if family == "demand":
                 noise = slice_noise(
                     noise_sources[kind], offset=(index * 17 + 2) * SAMPLE_RATE, count=count
                 )
-                noise *= db_to_rms(dbfs) / max(1e-12, rms(noise))
+                noise *= db_to_rms(level_dbfs) / max(1e-12, rms(noise))
             else:
-                noise = synth_colored_noise(count, kind, dbfs, seed)
+                noise = synth_colored_noise(count, kind, level_dbfs, seed)
             samples = np.concatenate([np.zeros(SAMPLE_RATE, dtype=np.float32), noise.astype(np.float32)])
-            tag = f"{kind}-{family}-{int(abs(dbfs))}dbfs"
+            tag = f"{kind}-{family}-{int(abs(level_dbfs))}dbfs"
             add_row(
                 f"noise-only-{tag}", "noise-only", samples,
                 language="en", reference="", units=[], onset_s=None,
                 source={"asset": "demand" if family == "demand" else "synth", "kind": kind},
-                mix={"level_dbfs": dbfs, "seed": seed, "silence_s": 1.0, "noise_s": 8.0},
+                mix={"level_dbfs": level_dbfs, "seed": seed, "silence_s": 1.0, "noise_s": 8.0},
+                noise_span=(SAMPLE_RATE, len(samples)),
             )
 
     # (f) noise lead-in: three seconds of noise, then clean speech
@@ -753,12 +778,12 @@ def build_clips(
         for index, utterance in enumerate(plan["noise_under_librispeech"]):
             source = component(utterance)
             kind = "office" if index % 2 == 0 else "street"
-            dbfs = -40.0 if index % 2 == 0 else -45.0
+            level_dbfs = -40.0 if index % 2 == 0 else -45.0
             count = 3 * SAMPLE_RATE
             noise = slice_noise(
                 noise_sources[kind], offset=(index * 23 + 7) * SAMPLE_RATE, count=count
             )
-            noise *= db_to_rms(dbfs) / max(1e-12, rms(noise))
+            noise *= db_to_rms(level_dbfs) / max(1e-12, rms(noise))
             samples = np.concatenate([noise.astype(np.float32), source.samples])
             units = shifted_units(source.units, 3.0)
             add_row(
@@ -766,8 +791,9 @@ def build_clips(
                 language="en", reference=source.text, units=units,
                 onset_s=round(source.onset_s + 3.0, 3),
                 source={"asset": "librispeech", "utterance": utterance},
-                mix={"noise": f"demand-{kind}", "level_dbfs": dbfs,
+                mix={"noise": f"demand-{kind}", "level_dbfs": level_dbfs,
                      "noise_offset_samples": (index * 23 + 7) * SAMPLE_RATE, "lead_in_s": 3.0},
+                noise_span=(0, 3 * SAMPLE_RATE),
             )
 
     # (g) the 36 mid-take pause takes
@@ -825,6 +851,7 @@ def build_clips(
                         "a_reference": a.text,
                         "b_reference": b.text,
                     },
+                    noise_span=(a_end, pause_end),
                 )
                 take_index += 1
 
@@ -1001,6 +1028,10 @@ def prepare(
             )
 
     if check_only:
+        if CLIPS_PATH.exists():
+            manifest = read_clips(CLIPS_PATH)
+            verify_clips(manifest, root)
+            eprint(f"[dictation] clips: {len(manifest)} audio hashes match {CLIPS_PATH.name} in {root}")
         return 0
 
     server: ScratchServer | None = None
