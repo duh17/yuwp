@@ -1,0 +1,96 @@
+"""Dictation replay front door: `benchmarks/cli.py dictation <prepare|run|report>`.
+
+    uv run benchmarks/cli.py dictation prepare
+    uv run benchmarks/cli.py dictation run --label yuwp-master --engine yuwp-stream:r2t2 --repeat 2
+    uv run benchmarks/cli.py dictation run --label oppi-main-<sha> --engine oppi-cohere --oppi-ref main
+    uv run benchmarks/cli.py dictation report --before oppi-main-<sha> --after oppi-live-smooth-ecf484e1b
+
+`prepare` fetches the pinned public assets, builds the clip sets and writes the
+committed manifest; `run` replays them through the engine adapters and writes a
+run summary; `report` compares two labels and writes report.md.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from . import dictation_report, dictation_replay, dictation_sets
+
+SCENARIOS = {
+    "prepare": "Fetch public assets, build the clip sets, write the committed manifest",
+    "run": "Replay every clip through one or more engines and write a run summary",
+    "report": "Compare two run labels per engine and per clip set",
+}
+
+
+def print_usage() -> None:
+    print("Usage: benchmarks/cli.py dictation <scenario> [options]\n")
+    print("Scenarios:")
+    for name, summary in SCENARIOS.items():
+        print(f"  {name:<9} {summary}")
+    print(
+        "\nExamples:\n"
+        "  uv run benchmarks/cli.py dictation prepare\n"
+        "  uv run benchmarks/cli.py dictation run --label yuwp-master --engine yuwp-stream:r2t2 --repeat 2\n"
+        "  uv run benchmarks/cli.py dictation run --label oppi-main-abc1234 --engine oppi-cohere --oppi-ref main\n"
+        "  uv run benchmarks/cli.py dictation report --before oppi-main-abc1234 --after oppi-live-smooth-ecf484e1b"
+    )
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="benchmarks/cli.py dictation")
+    parser.add_argument("scenario", choices=sorted(SCENARIOS))
+    parser.add_argument("--root", type=Path, help="benchmark data root (default benchmarks/data/dictation-replay)")
+    parser.add_argument("--set", action="append", dest="sets", help="limit to these clip sets")
+    parser.add_argument("--label", help="run label")
+    parser.add_argument(
+        "--engine", action="append",
+        help="engine spec: oppi-cohere, yuwp-stream:r2t2, yuwp-stream:cohere-nano",
+    )
+    parser.add_argument("--oppi-ref", help="oppi git ref for oppi-cohere (exported to scratch, never checked out)")
+    parser.add_argument("--binary", type=Path, default=dictation_replay.DEFAULT_BINARY,
+                        help="yuwp-asr binary for yuwp-stream and the reference aligner")
+    parser.add_argument("--repeat", type=int, default=1, help="re-run a few clips and compare timelines")
+    parser.add_argument("--realtime", action="store_true", help="pace yuwp-stream sends at 1x real time")
+    parser.add_argument("--force", action="store_true", help="rebuild audio that already exists")
+    parser.add_argument("--check-only", action="store_true", help="verify pinned assets without downloading")
+    parser.add_argument("--before", help="report: before run label")
+    parser.add_argument("--after", help="report: after run label")
+    parser.add_argument("--out", type=Path, help="report: output path")
+    return parser.parse_args(argv)
+
+
+def main() -> int:
+    argv = sys.argv[1:]
+    if not argv or argv[0] in {"--help", "-h", "help"}:
+        print_usage()
+        return 0
+    args = parse_args(argv)
+    if args.scenario == "prepare":
+        return dictation_sets.prepare(
+            sets=args.sets,
+            force=args.force,
+            check_only=args.check_only,
+            binary=args.binary,
+            root_arg=args.root,
+        )
+    if args.scenario == "run":
+        if not args.label or not args.engine:
+            print("run needs --label and at least one --engine", file=sys.stderr)
+            return 2
+        return dictation_replay.run(
+            label=args.label,
+            engines=args.engine,
+            sets=args.sets,
+            binary=args.binary,
+            oppi_ref=args.oppi_ref,
+            repeat=args.repeat,
+            realtime=args.realtime,
+            root_arg=args.root,
+        )
+    if not args.before or not args.after:
+        print("report needs --before and --after", file=sys.stderr)
+        return 2
+    return dictation_report.main(before_label=args.before, after_label=args.after, out=args.out)

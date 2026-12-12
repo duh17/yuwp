@@ -1,0 +1,415 @@
+{
+  "schema_version": 1,
+  "description": "Dictation replay clip sets: public audio only, deterministic mixes, one committed clip manifest.",
+  "sample_rate": 16000,
+  "hfp_filter": "highpass=f=300:poles=2,lowpass=f=3400:poles=2,volume=-15dB",
+  "aligner_model": "~/Library/Application Support/Yuwp/models/mlx-community--Qwen3-ForcedAligner-0.6B-8bit",
+  "aligner_server_model": "~/Library/Application Support/Yuwp/models/mlx-community--Confucius4-R2T2-8bit",
+  "assets": {
+    "librispeech": {
+      "url": "https://www.openslr.org/resources/12/test-clean.tar.gz",
+      "file": "test-clean.tar.gz",
+      "size": 346663984,
+      "sha256": "39fde525e59672dc6d1551919b1478f724438a95aa55f874b576be21967e6c23",
+      "license": "CC BY 4.0 (Panayotov et al., LibriSpeech, OpenSLR 12)"
+    },
+    "demand_office": {
+      "url": "https://zenodo.org/api/records/1227121/files/OOFFICE_16k.zip/content",
+      "file": "OOFFICE_16k.zip",
+      "environment": "OOFFICE",
+      "size": 88995191,
+      "sha256": "7570c952f621990d0d71b8398107d9a78066254f883a5569abec9c233ffda358",
+      "md5": "7b61cc2d182d5a654cb9c3101ddd4041",
+      "license": "CC BY 4.0 (DEMAND, Zenodo 10.5281/zenodo.1227121)"
+    },
+    "demand_street": {
+      "url": "https://zenodo.org/api/records/1227121/files/STRAFFIC_16k.zip/content",
+      "file": "STRAFFIC_16k.zip",
+      "environment": "STRAFFIC",
+      "size": 118572691,
+      "sha256": "2df9b444afb3b789df92d96cb6f58a50653cdbbbe7e7e74fcd9de2af6385fbea",
+      "md5": "2efa87262f272bbf9ba578088e81939c",
+      "license": "CC BY 4.0 (DEMAND, Zenodo 10.5281/zenodo.1227121)"
+    },
+    "demand_cafeteria": {
+      "url": "https://zenodo.org/api/records/1227121/files/PCAFETER_16k.zip/content",
+      "file": "PCAFETER_16k.zip",
+      "environment": "PCAFETER",
+      "size": 107431494,
+      "sha256": "89be7194b83cd583c4b12f4bf7c19e9cf0e612b95312e9f4aedc968cd811bcd5",
+      "md5": "99927d148128254141a9417d051510bb",
+      "license": "CC BY 4.0 (DEMAND, Zenodo 10.5281/zenodo.1227121)"
+    },
+    "fleurs_28": {
+      "url": "https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/tree/5c711e69110b7a9759876fe2e1ad4d831ab7bdc8/tests/audio",
+      "file": "tests/audio/*.wav (28 files) + tests/samples.json",
+      "revision": "5c711e69110b7a9759876fe2e1ad4d831ab7bdc8",
+      "license": "CC BY 4.0 (google/fleurs, redistributed with the model's test samples; transcripts from tests/samples.json `reference`)",
+      "note": "read from the local Hugging Face cache; per-file sha256 recorded in tests/samples.json"
+    },
+    "ja_pekopeko_podcast": {
+      "url": "https://www.youtube.com/watch?v=dR-fYAYk5MI",
+      "file": "ja-pekopeko-podcast-24.m4a",
+      "size": 37178214,
+      "sha256": "2a27c66010b14072a5113560b574c4afb8c17862accc4fa4a2d73950b5bb2f6f",
+      "license": "CC BY 3.0 (\"【Japanese Podcast #24】心理テスト受けてみた / 自分についてよく知ろう\" by peko peko vlog)",
+      "note": "public clip whose first 60 s loops Yuwp's live committer (ja-pekopeko-podcast-24__s0); the m4a is seeded from the Yuwp main checkout's local-only subtitle-multilingual data, verified against the manifest SHA-256 (re-download with yt-dlp dR-fYAYk5MI if absent)",
+      "seed": "~/workspace/yuwp/benchmarks/data/subtitle-multilingual/ja-pekopeko-podcast-24/audio.m4a"
+    }
+  },
+  "librispeech_50": [
+    "1089-134686-0000",
+    "1089-134686-0012",
+    "1089-134686-0024",
+    "1089-134686-0036",
+    "1089-134691-0010",
+    "1188-133604-0000",
+    "1188-133604-0009",
+    "1188-133604-0018",
+    "1188-133604-0027",
+    "1188-133604-0036",
+    "121-121726-0000",
+    "121-121726-0012",
+    "121-123859-0004",
+    "121-127105-0011",
+    "121-127105-0023",
+    "1221-135766-0000",
+    "1221-135766-0008",
+    "1221-135767-0000",
+    "1221-135767-0008",
+    "1221-135767-0016",
+    "1284-1180-0000",
+    "1284-1180-0012",
+    "1284-1180-0024",
+    "1284-1181-0003",
+    "1284-1181-0015",
+    "1320-122612-0000",
+    "1320-122612-0011",
+    "1320-122617-0005",
+    "1320-122617-0016",
+    "1320-122617-0027",
+    "1580-141083-0000",
+    "1580-141083-0021",
+    "1580-141083-0042",
+    "1580-141084-0009",
+    "1580-141084-0030",
+    "1995-1826-0000",
+    "1995-1826-0014",
+    "1995-1836-0001",
+    "1995-1837-0000",
+    "1995-1837-0014",
+    "2094-142345-0000",
+    "2094-142345-0012",
+    "2094-142345-0024",
+    "2094-142345-0036",
+    "2094-142345-0048",
+    "2300-131720-0000",
+    "2300-131720-0008",
+    "2300-131720-0016",
+    "2300-131720-0024",
+    "2300-131720-0032"
+  ],
+  "pause_extra_librispeech": [],
+  "fleurs_28": [
+    "ar_eg-1672__row_000408",
+    "ar_eg-1795__row_000336",
+    "de_de-1756__row_000453",
+    "de_de-1919__row_000298",
+    "el_gr-1752__row_000511",
+    "el_gr-1716__row_000235",
+    "en_us-1671__row_000110",
+    "en_us-1852__row_000300",
+    "es_419-1664__row_000265",
+    "es_419-1729__row_000047",
+    "fr_fr-1765__row_000184",
+    "fr_fr-1735__row_000425",
+    "it_it-1694__row_000233",
+    "it_it-1842__row_000443",
+    "ja_jp-1744__row_000641",
+    "ja_jp-1961__row_000592",
+    "ko_kr-1679__row_000071",
+    "ko_kr-1670__row_000138",
+    "nl_nl-1689__row_000342",
+    "nl_nl-1937__row_000351",
+    "pl_pl-1769__row_000040",
+    "pl_pl-1735__row_000378",
+    "pt_br-1797__row_000323",
+    "pt_br-1829__row_000739",
+    "vi_vn-1675__row_000005",
+    "vi_vn-1813__row_000347",
+    "cmn_hans_cn-1972__row_000562",
+    "cmn_hans_cn-1759__row_000709"
+  ],
+  "noise_under_librispeech": [
+    "1089-134686-0000",
+    "1089-134686-0012",
+    "1089-134686-0024",
+    "1089-134686-0036",
+    "1089-134691-0010",
+    "1188-133604-0000",
+    "1188-133604-0009",
+    "1188-133604-0018"
+  ],
+  "pause": {
+    "pairs": {
+      "en": [
+        [
+          "1089-134686-0000",
+          "1089-134686-0036"
+        ],
+        [
+          "1188-133604-0000",
+          "1188-133604-0036"
+        ],
+        [
+          "en_us-1671__row_000110",
+          "en_us-1852__row_000300"
+        ],
+        [
+          "en_us-1852__row_000300",
+          "en_us-1671__row_000110"
+        ],
+        [
+          "121-121726-0000",
+          "121-127105-0011"
+        ],
+        [
+          "1221-135766-0000",
+          "1221-135767-0008"
+        ],
+        [
+          "1284-1180-0000",
+          "1284-1180-0012"
+        ],
+        [
+          "en_us-1671__row_000110",
+          "en_us-1852__row_000300"
+        ],
+        [
+          "1284-1180-0024",
+          "1284-1181-0015"
+        ],
+        [
+          "1320-122617-0005",
+          "1320-122617-0027"
+        ],
+        [
+          "1580-141083-0021",
+          "1580-141083-0042"
+        ],
+        [
+          "en_us-1852__row_000300",
+          "en_us-1671__row_000110"
+        ]
+      ],
+      "en+zh": [
+        [
+          "en_us-1671__row_000110",
+          "cmn_hans_cn-1972__row_000562"
+        ],
+        [
+          "cmn_hans_cn-1972__row_000562",
+          "en_us-1671__row_000110"
+        ],
+        [
+          "en_us-1671__row_000110",
+          "cmn_hans_cn-1759__row_000709"
+        ],
+        [
+          "cmn_hans_cn-1759__row_000709",
+          "en_us-1671__row_000110"
+        ],
+        [
+          "en_us-1852__row_000300",
+          "cmn_hans_cn-1972__row_000562"
+        ],
+        [
+          "cmn_hans_cn-1972__row_000562",
+          "en_us-1852__row_000300"
+        ],
+        [
+          "en_us-1671__row_000110",
+          "cmn_hans_cn-1972__row_000562"
+        ],
+        [
+          "cmn_hans_cn-1759__row_000709",
+          "en_us-1671__row_000110"
+        ],
+        [
+          "en_us-1852__row_000300",
+          "cmn_hans_cn-1759__row_000709"
+        ],
+        [
+          "cmn_hans_cn-1972__row_000562",
+          "en_us-1671__row_000110"
+        ],
+        [
+          "en_us-1671__row_000110",
+          "cmn_hans_cn-1759__row_000709"
+        ],
+        [
+          "cmn_hans_cn-1759__row_000709",
+          "en_us-1852__row_000300"
+        ]
+      ],
+      "en+ja": [
+        [
+          "en_us-1671__row_000110",
+          "ja_jp-1744__row_000641"
+        ],
+        [
+          "ja_jp-1744__row_000641",
+          "en_us-1671__row_000110"
+        ],
+        [
+          "en_us-1671__row_000110",
+          "ja_jp-1961__row_000592"
+        ],
+        [
+          "ja_jp-1961__row_000592",
+          "en_us-1671__row_000110"
+        ],
+        [
+          "en_us-1852__row_000300",
+          "ja_jp-1744__row_000641"
+        ],
+        [
+          "ja_jp-1744__row_000641",
+          "en_us-1852__row_000300"
+        ],
+        [
+          "en_us-1671__row_000110",
+          "ja_jp-1744__row_000641"
+        ],
+        [
+          "ja_jp-1961__row_000592",
+          "en_us-1671__row_000110"
+        ],
+        [
+          "en_us-1852__row_000300",
+          "ja_jp-1961__row_000592"
+        ],
+        [
+          "ja_jp-1744__row_000641",
+          "en_us-1671__row_000110"
+        ],
+        [
+          "en_us-1671__row_000110",
+          "ja_jp-1961__row_000592"
+        ],
+        [
+          "ja_jp-1961__row_000592",
+          "en_us-1852__row_000300"
+        ]
+      ]
+    },
+    "slots": [
+      [
+        "silence",
+        2.0,
+        "digital_silence",
+        {}
+      ],
+      [
+        "silence",
+        3.0,
+        "digital_silence",
+        {}
+      ],
+      [
+        "silence",
+        4.0,
+        "digital_silence",
+        {}
+      ],
+      [
+        "room_tone",
+        2.0,
+        "pink_-60dBFS",
+        {
+          "color": "pink",
+          "dbfs": -60.0
+        }
+      ],
+      [
+        "room_tone",
+        3.0,
+        "brown_-50dBFS",
+        {
+          "color": "brown",
+          "dbfs": -50.0
+        }
+      ],
+      [
+        "room_tone",
+        4.0,
+        "pink_-50dBFS",
+        {
+          "color": "pink",
+          "dbfs": -50.0
+        }
+      ],
+      [
+        "real_noise",
+        2.0,
+        "demand_-50dBFS",
+        {
+          "dbfs": -50.0
+        }
+      ],
+      [
+        "real_noise",
+        3.0,
+        "demand_-45dBFS",
+        {
+          "dbfs": -45.0
+        }
+      ],
+      [
+        "real_noise",
+        4.0,
+        "demand_-40dBFS",
+        {
+          "dbfs": -40.0
+        }
+      ],
+      [
+        "noise_under",
+        2.0,
+        "demand_snr20dB",
+        {
+          "snr_db": 20.0
+        }
+      ],
+      [
+        "noise_under",
+        3.0,
+        "demand_snr17.5dB",
+        {
+          "snr_db": 17.5
+        }
+      ],
+      [
+        "noise_under",
+        4.0,
+        "demand_snr15dB",
+        {
+          "snr_db": 15.0
+        }
+      ]
+    ]
+  },
+  "sets": {
+    "librispeech-50": "50 LibriSpeech test-clean utterances previously used by the Oppi Cohere harnesses",
+    "librispeech-50-hfp": "the same 50 through the quiet headset filter",
+    "fleurs-28": "2 FLEURS clips per Cohere language (the snapshot's test audio)",
+    "fleurs-28-hfp": "the same 28 through the quiet headset filter",
+    "noise-under-20db": "8 LibriSpeech clips + DEMAND office noise at 20 dB SNR",
+    "noise-under-10db": "the same 8 at 10 dB SNR",
+    "noise-under-5db": "the same 8 at 5 dB SNR",
+    "noise-only": "1 s silence + 8 s DEMAND/synth noise, -50/-43/-35 dBFS",
+    "noise-lead-in": "3 s noise then a clean LibriSpeech clip",
+    "pause-36": "the 36-take mid-take pause recipe from the Cohere pause-phantom harness",
+    "ja-pekopeko-podcast": "ja-pekopeko-podcast-24, first 60 s (the live-committer loop)"
+  }
+}

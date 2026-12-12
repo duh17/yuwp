@@ -1,0 +1,36 @@
+# Dictation replay artifacts
+
+Small, committed artifacts of `benchmarks/cli.py dictation`. Audio, downloads,
+scratch builds and raw per-step timelines stay in the git-ignored
+`benchmarks/data/dictation-replay/`.
+
+| Path | What it holds |
+| --- | --- |
+| `plan.json` | Pinned public sources (URL, size, SHA-256, licence), the LibriSpeech-50 / FLEURS-28 ids, the pause recipe, set definitions |
+| `fleurs-samples.json` | The 28 FLEURS clips' per-file SHA-256 and reference text (from the Cohere snapshot's `tests/samples.json`) |
+| `clips.jsonl` | The committed clip manifest: every clip's set, language, reference text, reference unit times, speech onset, source ids, mix recipe and the SHA-256 of its rendered 16 kHz WAV |
+| `runs/<label>.json` | One run: host load, engine settings, model conversion time, per-set metrics, determinism check |
+| `report.md` | `dictation report --before <label> --after <label>` output |
+
+Metric definitions: `benchmarks/lib/dictation_metrics.py`.
+
+## Baseline labels
+
+- `yuwp-master`: this checkout's release `yuwp-asr serve`, replayed through its
+  own HTTP stream dictation route. `yuwp-stream/r2t2` is R2T2 8-bit live with the
+  Cohere 2B stop pass; `yuwp-stream/cohere-nano` is the experimental Cohere live
+  role (`YUWP_EXPERIMENTAL_LIVE_COHERE=1`) with the same stop pass.
+- `oppi-main-404be4c71`: Oppi's phone pipeline (CohereBench `live`, clean mode,
+  default speech gate) at oppi `main`.
+- `oppi-live-smooth-ecf484e1b`: the unlanded `cohere-live-smooth` candidate
+  (voice detector + one-word anchor). A candidate, not a baseline; that ref's
+  CohereBench has no `--preferred` flag and no language-split final pass.
+
+All four engine runs produced identical step timelines on `--repeat 2`
+(one LibriSpeech clip, one noise-only take, one pause take, one FLEURS clip).
+
+`ja-pekopeko-podcast` is included to measure the reported live
+`StablePrefixCommitter` loop. On this route it did not reproduce: feeding the
+first 60 s at 200 ms and at 100 ms chunks, and with Silero VAD disabled, peaked
+at 363 committed characters (393 live and final characters). The clip's live
+and final error rates are in the `yuwp-master` summary.

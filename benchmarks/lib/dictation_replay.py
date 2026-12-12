@@ -1,0 +1,320 @@
+"""`dictation run`: feed every prepared clip through the engine adapters and score it.
+
+One run is one label (`--label`) with one or more engine configs. Each engine
+writes, under the git-ignored `benchmarks/data/dictation-replay/runs/<label>/engines/<key>/`:
+
+- `timeline/<clip>.jsonl`: the shared step timeline (one JSON object per step)
+- `clips.jsonl`: per-clip live text at stop, final text, stop time and references
+
+The committed artifact is `benchmarks/fixtures/dictation-replay/runs/<label>.json`:
+run metadata (host load, engine settings, model conversion time, chunk size), the
+per-set metric summaries and the determinism check. `--repeat 2` re-runs a few
+clips and compares their step timelines exactly: audio positions, committed and
+active text and the decoded/cap flags must match, because results are expressed
+in audio time and must not depend on GPU speed.
+"""
+
+from __future__ import annotations
+
+import json
+import platform
+import shutil
+import sys
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Sequence
+
+from .dictation_engines import (
+    EngineSpec,
+    OppiCohereEngine,
+    YuwpStreamEngine,
+    eprint,
+    host_load,
+    parse_engine,
+    sha256_file,
+)
+from .dictation_metrics import (
+    ClipResult,
+    PauseSpan,
+    RefUnit,
+    Step,
+    score_clip,
+    summarize_engine,
+    timelines_equal,
+)
+from .dictation_sets import CLIPS_PATH, FIXTURES_DIR, PLAN_PATH, read_clips, resolve_root, verify_clips
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_BINARY = REPO_ROOT / ".build" / "out" / "Products" / "Release" / "yuwp-asr"
+RUNS_DIR = FIXTURES_DIR / "runs"
+DETERMINISM_CLIPS = ("librispeech-50", "noise-only", "pause-36")
+
+
+def clip_result(
+    row: dict[str, Any], steps: Sequence[Step], meta: dict[str, Any], engine: str
+) -> ClipResult:
+    pause = None
+    if row.get("pause"):
+        span = row["pause"]
+        pause = PauseSpan(
+            a_start_sample=int(span["a_start_sample"]),
+            a_end_sample=int(span["a_end_sample"]),
+            pause_end_sample=int(span["pause_end_sample"]),
+            b_end_sample=int(span["b_end_sample"]),
+            a_reference=span["a_reference"],
+            b_reference=span["b_reference"],
+        )
+    units = tuple(
+        RefUnit(text=unit["text"], start=unit.get("start"), end=unit.get("end"))
+        for unit in row.get("units", [])
+    )
+    return ClipResult(
+        clip=row["clip"],
+        set_name=row["set"],
+        engine=engine,
+        language=row.get("language"),
+        steps=tuple(steps),
+        live_text=meta.get("live_text") or "",
+        final_text=meta.get("final_text") or "",
+        reference=row.get("reference") or "",
+        ref_units=units,
+        onset_s=row.get("onset_s"),
+        pause=pause,
+        audio_samples=int(round(row["duration_s"] * 16000)),
+        stop_ms=float(meta.get("stop_ms") or 0.0),
+    )
+
+
+def write_timeline(directory: Path, clip: str, steps: Sequence[Step]) -> None:
+    lines = [
+        json.dumps(
+            {
+                "clip": clip,
+                "type": "step",
+                "step": step.step,
+                "audio_end_sample": step.audio_end_sample,
+                "audio_end_s": round(step.audio_end_s, 4),
+                "committed_text": step.committed_text,
+                "active_text": step.active_text,
+                "decoded": step.decoded,
+                "at_cap": step.at_cap,
+                "forced": step.forced,
+                "step_ms": round(step.step_ms, 3),
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+        for step in steps
+    ]
+    (directory / f"{clip}.jsonl").write_text("\n".join(lines) + ("\n" if lines else ""))
+
+
+def scrub_home(value: Any) -> Any:
+    """Replace the home directory in recorded paths with `~` (no private paths in commits)."""
+    home = str(Path.home())
+    if isinstance(value, str):
+        return value.replace(home, "~")
+    if isinstance(value, list):
+        return [scrub_home(item) for item in value]
+    if isinstance(value, dict):
+        return {key: scrub_home(item) for key, item in value.items()}
+    return value
+
+
+def determinism_subset(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A few clips across the sets that exercise text, silence and pauses."""
+    chosen: list[dict[str, Any]] = []
+    for set_name in DETERMINISM_CLIPS:
+        for row in rows:
+            if row["set"] == set_name:
+                chosen.append(row)
+                break
+    for row in rows:
+        if len(chosen) >= 4:
+            break
+        if row not in chosen:
+            chosen.append(row)
+    return chosen[:4]
+
+
+def build_engine(
+    spec: EngineSpec, *, root: Path, binary: Path, oppi_ref: str | None, realtime: bool
+) -> Any:
+    if spec.kind == "oppi-cohere":
+        if not oppi_ref:
+            raise SystemExit("--oppi-ref is required for the oppi-cohere engine")
+        return OppiCohereEngine(scratch=root / "work" / spec.key, oppi_ref=oppi_ref, live_root=root)
+    return YuwpStreamEngine(spec=spec, binary=binary, scratch=root / "work" / spec.key, realtime=realtime)
+
+
+def run_engine(
+    spec: EngineSpec,
+    *,
+    label: str,
+    root: Path,
+    rows: Sequence[dict[str, Any]],
+    binary: Path,
+    oppi_ref: str | None,
+    repeat: int,
+    realtime: bool,
+    load_before: dict[str, Any],
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    engine_dir = root / "runs" / label / "engines" / spec.key
+    if engine_dir.exists():
+        shutil.rmtree(engine_dir)
+    timeline_dir = engine_dir / "timeline"
+    timeline_dir.mkdir(parents=True)
+    clips = [{"clip": row["clip"], "audio_path": root / row["audio"], "row": row} for row in rows]
+    engine = build_engine(spec, root=root, binary=binary, oppi_ref=oppi_ref, realtime=realtime)
+
+    started = time.monotonic()
+    try:
+        metadata = engine.prepare()
+        eprint(f"[dictation] {spec.key}: prepared in {time.monotonic() - started:.1f}s")
+        run_started = time.monotonic()
+        results = engine.run(clips, manifest_path=engine_dir / "manifest.jsonl")
+        run_seconds = time.monotonic() - run_started
+
+        records: list[dict[str, Any]] = []
+        clip_meta_lines: list[str] = []
+        for clip in clips:
+            steps, meta = results[clip["clip"]]
+            row = clip["row"]
+            write_timeline(timeline_dir, clip["clip"], steps)
+            result = clip_result(row, steps, meta, spec.key)
+            records.append(score_clip(result))
+            clip_meta_lines.append(
+                json.dumps(
+                    {
+                        "clip": clip["clip"],
+                        "set": row["set"],
+                        "engine": spec.key,
+                        "live_text": result.live_text,
+                        "final_text": result.final_text,
+                        "stop_ms": round(result.stop_ms, 1),
+                        "steps": len(steps),
+                        "reference": result.reference,
+                        **{key: value for key, value in meta.items() if key != "raw_summary"},
+                    },
+                    ensure_ascii=False,
+                    sort_keys=True,
+                )
+            )
+        (engine_dir / "clips.jsonl").write_text("\n".join(clip_meta_lines) + "\n")
+
+        determinism: dict[str, Any] = {"repeat": repeat, "clips": [], "identical": None}
+        if repeat > 1:
+            subset = determinism_subset(rows)
+            rerun_clips = [
+                {"clip": row["clip"], "audio_path": root / row["audio"], "row": row} for row in subset
+            ]
+            rerun = engine.run(rerun_clips, manifest_path=engine_dir / "manifest-repeat.jsonl")
+            identical = True
+            for clip in rerun_clips:
+                same, difference = timelines_equal(results[clip["clip"]][0], rerun[clip["clip"]][0])
+                identical = identical and same
+                determinism["clips"].append(
+                    {"clip": clip["clip"], "identical": same, "difference": difference}
+                )
+            determinism["identical"] = identical
+
+        sets = summarize_engine(records)
+        for summary in sets.values():
+            for detail in summary.get("clips_detail", []):
+                detail.pop("commit_latency_s", None)
+        summary = {
+            "schema_version": 1,
+            "label": label,
+            "engine": spec.key,
+            "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
+            "metadata": metadata,
+            "params": {
+                "repeat": repeat,
+                "realtime": realtime,
+                "sets": sorted(sets),
+                "clips": len(records),
+                "reference_units": sum(value["reference_units"] for value in sets.values()),
+                "run_seconds": round(run_seconds, 1),
+            },
+            "load": {"before": load_before, "after": host_load()},
+            "determinism": determinism,
+            "sets": sets,
+        }
+        return summary, records
+    finally:
+        engine.cleanup()
+
+
+def run(
+    *,
+    label: str,
+    engines: Sequence[str],
+    sets: list[str] | None,
+    binary: Path,
+    oppi_ref: str | None,
+    repeat: int,
+    realtime: bool,
+    root_arg: Path | None,
+) -> int:
+    root = resolve_root(root_arg)
+    rows = read_clips(CLIPS_PATH)
+    if sets:
+        rows = [row for row in rows if row["set"] in sets]
+    if not rows:
+        raise SystemExit("no clips selected; run `dictation prepare` first")
+    verify_clips(rows, root)
+
+    load_before = host_load()
+    eprint(f"[dictation] other GPU work: {json.dumps(load_before['gpu_processes'])}")
+
+    summary_path = RUNS_DIR / f"{label}.json"
+    existing: dict[str, Any] = json.loads(summary_path.read_text()) if summary_path.exists() else {}
+    engines_summary = dict(existing.get("engines", {}))
+    for spec_string in engines:
+        spec = parse_engine(spec_string)
+        eprint(f"[dictation] {label}: running {spec.key} on {len(rows)} clips")
+        engine_summary, _records = run_engine(
+            spec,
+            label=label,
+            root=root,
+            rows=rows,
+            binary=binary,
+            oppi_ref=oppi_ref,
+            repeat=repeat,
+            realtime=realtime,
+            load_before=load_before,
+        )
+        engines_summary[spec.key] = engine_summary
+
+    summary = {
+        "schema_version": 1,
+        "label": label,
+        "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "host": {
+            "platform": platform.platform(),
+            "machine": platform.machine(),
+            "python": platform.python_version(),
+        },
+        "inputs": {
+            "plan": {"path": str(PLAN_PATH.relative_to(REPO_ROOT)), "sha256": sha256_file(PLAN_PATH)},
+            "clips": {"path": str(CLIPS_PATH.relative_to(REPO_ROOT)), "sha256": sha256_file(CLIPS_PATH)},
+            "clip_count": len(rows),
+            "sets": sorted({row["set"] for row in rows}),
+        },
+        "engines": engines_summary,
+    }
+    RUNS_DIR.mkdir(parents=True, exist_ok=True)
+    summary_path.write_text(
+        json.dumps(scrub_home(summary), indent=2, ensure_ascii=False, sort_keys=True) + "\n"
+    )
+    eprint(f"[dictation] wrote {summary_path}")
+    for key, engine_summary in engines_summary.items():
+        for set_name, summary_set in engine_summary["sets"].items():
+            eprint(
+                f"[dictation] {key:24s} {set_name:22s} "
+                f"live {summary_set['live_error_rate'] * 100:6.2f}% "
+                f"final {summary_set['final_error_rate'] * 100:6.2f}% "
+                f"({summary_set['metric']}) clips {summary_set['clips']}"
+            )
+    return 0

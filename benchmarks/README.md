@@ -164,6 +164,50 @@ last voiced sample s) minus that sample's send-schedule time (s + 1) / 24 kHz
 `transcription.completed`. Fast and simulated runs score audio-time commit points
 (`speech_stopped.audio_end_ms`) instead of arrival times.
 
+## Dictation replay
+
+One deterministic replay of recorded audio through the exact live dictation
+pipeline, scored on audio time instead of GPU speed.
+
+```bash
+# 1. Public assets -> local audio + the committed clip manifest
+#    (LibriSpeech test-clean, FLEURS-28, DEMAND office/street/cafeteria noise,
+#    the public ja-pekopeko podcast; ~660 MB, benchmarks/data/dictation-replay/)
+uv run benchmarks/cli.py dictation prepare
+
+# 2. Replay Yuwp's own server route (R2T2 8-bit live + Cohere 2B stop pass) on a
+#    scratch `yuwp-asr serve` (a free port, never 7936), plus the experimental
+#    Cohere live role
+uv run benchmarks/cli.py dictation run --label yuwp-master \
+  --engine yuwp-stream:r2t2 --engine yuwp-stream:cohere-nano --repeat 2
+
+# 3. Replay Oppi's phone pipeline at an oppi ref (exported to a scratch dir, its
+#    Xcode project generated and built with its own derived data; a packed Nano
+#    model is converted from the official snapshot at run start and deleted after)
+uv run benchmarks/cli.py dictation run --label oppi-main-<sha> \
+  --engine oppi-cohere --oppi-ref main --repeat 2
+
+# 4. Compare two labels per metric and per clip set
+uv run benchmarks/cli.py dictation report \
+  --before oppi-main-<sha> --after oppi-live-smooth-ecf484e1b
+```
+
+Each engine writes one JSONL step timeline per clip
+(`{clip, step, audio_end_sample, committed_text, active_text, decoded, at_cap,
+forced, step_ms}`) plus the live and final text, under the git-ignored
+`benchmarks/data/dictation-replay/runs/<label>/`. The committed artifact is
+`fixtures/dictation-replay/runs/<label>.json` (per-set metrics, run metadata and
+the determinism check) and `fixtures/dictation-replay/report.md`.
+
+Metric definitions live in `lib/dictation_metrics.py`: live vs final WER/CER,
+time to first word, per-word commit latency (audio time), flicker, burst rate,
+phantom words on noise-only takes and in mid-take pauses, and a runaway check.
+Clips: `lib/dictation_sets.py`; engine adapters: `lib/dictation_engines.py`.
+
+Determinism is a check, not an assumption: audio is fed in fixed chunks and every
+latency uses the audio position of the step that first showed or committed a
+word, so `--repeat 2` must reproduce identical timelines on the same clips.
+
 ## YuE2 music
 
 `yuwp-music` is compared with [mlx-Yue](https://github.com/vanch007/mlx-Yue) (Python MLX) and [mlx-serve](https://github.com/ddalcu/mlx-serve) (Zig on mlx-c) on one request: the same style, section-only lyrics, supplied ABC score, seed and 32 flow-matching steps. Numbers: [`fixtures/yue2-tvb-m3u.json`](fixtures/yue2-tvb-m3u.json).

@@ -24,6 +24,7 @@ COMMANDS = {
     "plot": ("lib.plot_native", "Plot benchmark JSON from `asr load --json`"),
     "timing": ("lib.timing", "Word-timing reference set (en/ja): fetch, align, build, score, qwen3, spotcheck"),
     "turn": ("lib.turn", "Realtime turn-detection eval: sources, build-set, replay, sim, report"),
+    "dictation": ("lib.dictation", "Dictation replay: prepare clip sets, run engines, compare labels"),
 }
 
 def print_usage() -> None:
