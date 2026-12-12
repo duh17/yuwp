@@ -59,6 +59,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
              "or $YUWP_DICTATION_DATA)",
     )
     parser.add_argument("--set", action="append", dest="sets", help="limit to these clip sets")
+    parser.add_argument("--limit-per-set", type=int, metavar="N",
+                        help="run: take the first N clips of each selected set")
+    parser.add_argument("--jobs", type=int, default=1, metavar="N",
+                        help="run: split the clips across N engine processes (default 1)")
     parser.add_argument("--label", help="run label")
     parser.add_argument(
         "--engine", action="append",
@@ -124,6 +128,8 @@ def main() -> int:
             root_arg=args.root,
             silero_probs=args.silero_probs,
             bench_args=args.bench_args,
+            limit_per_set=args.limit_per_set,
+            jobs=args.jobs,
         )
     if not args.before or not args.after:
         print("report needs --before and --after", file=sys.stderr)

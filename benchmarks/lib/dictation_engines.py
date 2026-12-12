@@ -382,24 +382,85 @@ class OppiCohereEngine:
         """
         if self._converted and self.model_dir is not None and self.model_dir.exists():
             shutil.rmtree(self.model_dir)
-        for pattern in ("src-*", "derived-*"):
+        for pattern in ("src-*", "derived-*", "live-shard*"):
             for path in self.scratch.glob(pattern):
                 shutil.rmtree(path, ignore_errors=True)
 
-    def run(self, clips: Iterable[dict[str, Any]], *, manifest_path: Path) -> dict[str, tuple[list[Step], dict[str, Any]]]:
+    def run(
+        self,
+        clips: Iterable[dict[str, Any]],
+        *,
+        manifest_path: Path,
+        jobs: int = 1,
+    ) -> dict[str, tuple[list[Step], dict[str, Any]]]:
+        """Run every clip through CohereBench, optionally split across `jobs` processes.
+
+        Each shard is a normal CohereBench process on the same binary and converted
+        model, with its own manifest, output directory and logs. Results are merged
+        per clip, so callers see exactly what one solo process would return.
+        """
         if self.binary is None or self.model_dir is None:
             raise RuntimeError("prepare() must run before run()")
-        rows = []
-        for clip in clips:
-            rows.append(json.dumps({"id": clip["clip"], "audio": str(clip["audio_path"]), "language": None}))
+        clip_list = list(clips)
+        jobs = max(1, min(jobs, len(clip_list) or 1))
+        shards = [clip_list[index::jobs] for index in range(jobs)]
+        plans = []
+        for index, shard in enumerate(shards):
+            if not shard:
+                continue
+            if jobs == 1:
+                shard_manifest = manifest_path
+                out_dir = self.scratch / "live"
+                suffix = ""
+            else:
+                shard_manifest = manifest_path.with_name(
+                    f"{manifest_path.stem}-shard{index}{manifest_path.suffix}"
+                )
+                out_dir = self.scratch / f"live-shard{index}"
+                suffix = f"-shard{index}"
+            plans.append(self._plan_shard(shard, shard_manifest, out_dir, suffix))
+        self._execute(plans)
+
+        results: dict[str, tuple[list[Step], dict[str, Any]]] = {}
+        for plan in plans:
+            # CohereBench writes step rows per clip and prints one summary row per
+            # clip to stdout, which the run log holds.
+            summaries = read_cohere_summaries(plan["run_log"])
+            for clip in plan["clips"]:
+                path = plan["out_dir"] / f"{clip['clip']}.jsonl"
+                if not path.exists():
+                    raise FileNotFoundError(f"CohereBench wrote no steps for {clip['clip']} ({path})")
+                if clip["clip"] not in summaries:
+                    raise RuntimeError(
+                        f"CohereBench printed no summary for {clip['clip']} in {plan['run_log']}"
+                    )
+                steps = read_cohere_steps(path)
+                if self.silero_probs is not None:
+                    dictation_silero.attach(steps, self.silero_probs, clip["clip"])
+                results[clip["clip"]] = (steps, cohere_clip_meta(summaries[clip["clip"]]))
+        if jobs > 1:
+            for plan in plans:
+                plan["manifest"].unlink(missing_ok=True)
+        return results
+
+    def _plan_shard(
+        self,
+        clips: list[dict[str, Any]],
+        manifest_path: Path,
+        out_dir: Path,
+        suffix: str,
+    ) -> dict[str, Any]:
+        rows = [
+            json.dumps({"id": clip["clip"], "audio": str(clip["audio_path"]), "language": None})
+            for clip in clips
+        ]
         manifest_path.parent.mkdir(parents=True, exist_ok=True)
         manifest_path.write_text("\n".join(rows) + "\n")
-        out_dir = self.scratch / "live"
         if out_dir.exists():
             shutil.rmtree(out_dir)
         out_dir.mkdir(parents=True)
-        run_log = self.scratch / f"live-{manifest_path.stem}.stdout.log"
-        error_log = self.scratch / f"live-{manifest_path.stem}.stderr.log"
+        run_log = self.scratch / f"live-{manifest_path.stem}{suffix}.stdout.log"
+        error_log = self.scratch / f"live-{manifest_path.stem}{suffix}.stderr.log"
         command = [
             str(self.binary), "live", str(self.model_dir), str(manifest_path),
             "--mode", "clean",
@@ -413,26 +474,44 @@ class OppiCohereEngine:
         command += self.bench_args
         command += ["--out-dir", str(out_dir), "--metallib", str(self.metallib)]
         eprint(f"[dictation] {' '.join(command)}")
-        # CohereBench prints one summary row per clip to stdout and progress and
-        # errors to stderr. They must stay in separate files: sharing one stream
-        # interleaves stderr mid-JSON and corrupts the summaries.
-        with run_log.open("wb") as stdout_log, error_log.open("wb") as stderr_log:
-            subprocess.run(command, check=True, stdout=stdout_log, stderr=stderr_log)
-        # CohereBench writes step rows per clip and prints one summary row per
-        # clip to stdout, which the run log holds.
-        summaries = read_cohere_summaries(run_log)
-        results: dict[str, tuple[list[Step], dict[str, Any]]] = {}
-        for clip in clips:
-            path = out_dir / f"{clip['clip']}.jsonl"
-            if not path.exists():
-                raise FileNotFoundError(f"CohereBench wrote no steps for {clip['clip']} ({path})")
-            if clip["clip"] not in summaries:
-                raise RuntimeError(f"CohereBench printed no summary for {clip['clip']} in {run_log}")
-            steps = read_cohere_steps(path)
-            if self.silero_probs is not None:
-                dictation_silero.attach(steps, self.silero_probs, clip["clip"])
-            results[clip["clip"]] = (steps, cohere_clip_meta(summaries[clip["clip"]]))
-        return results
+        return {
+            "clips": clips,
+            "manifest": manifest_path,
+            "out_dir": out_dir,
+            "run_log": run_log,
+            "error_log": error_log,
+            "command": command,
+        }
+
+    @staticmethod
+    def _execute(plans: list[dict[str, Any]]) -> None:
+        running = []
+        failures: list[tuple[dict[str, Any], int]] = []
+        try:
+            for plan in plans:
+                # CohereBench prints one summary row per clip to stdout and progress and
+                # errors to stderr. They must stay in separate files: sharing one stream
+                # interleaves stderr mid-JSON and corrupts the summaries.
+                stdout = plan["run_log"].open("wb")
+                stderr = plan["error_log"].open("wb")
+                process = subprocess.Popen(plan["command"], stdout=stdout, stderr=stderr)
+                running.append((plan, process, stdout, stderr))
+            for plan, process, stdout, stderr in running:
+                code = process.wait()
+                stdout.close()
+                stderr.close()
+                if code != 0:
+                    failures.append((plan, code))
+        finally:
+            for _plan, process, stdout, stderr in running:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+                stdout.close()
+                stderr.close()
+        if failures:
+            plan, code = failures[0]
+            raise subprocess.CalledProcessError(code, plan["command"])
 
 
 def read_cohere_summaries(log_path: Path) -> dict[str, dict[str, Any]]:

@@ -158,12 +158,13 @@ def build_engine(
     realtime: bool,
     silero_probs: Path | None = None,
     bench_args: Sequence[str] = (),
+    scratch_name: str | None = None,
 ) -> Any:
     if spec.kind == "oppi-cohere":
         if not oppi_ref:
             raise SystemExit("--oppi-ref is required for the oppi-cohere engine")
         engine = OppiCohereEngine(
-            scratch=root / "work" / spec.key, oppi_ref=oppi_ref, live_root=root
+            scratch=root / "work" / (scratch_name or spec.key), oppi_ref=oppi_ref, live_root=root
         )
         if silero_probs is not None:
             engine.silero_probs = dictation_silero.load_probs(silero_probs)
@@ -186,6 +187,7 @@ def run_engine(
     load_before: dict[str, Any],
     silero_probs: Path | None = None,
     bench_args: Sequence[str] = (),
+    jobs: int = 1,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     engine_dir = root / "runs" / label / "engines" / spec.key
     if engine_dir.exists():
@@ -201,6 +203,8 @@ def run_engine(
         realtime=realtime,
         silero_probs=silero_probs,
         bench_args=bench_args,
+        # One scratch dir per label: concurrent runs never share a binary, model or output dir.
+        scratch_name=f"{spec.key}-{label}",
     )
     if isinstance(engine, OppiCohereEngine) and engine.silero_probs is not None:
         missing = dictation_silero.missing_clips(engine.silero_probs, [row["clip"] for row in rows])
@@ -215,7 +219,10 @@ def run_engine(
         metadata = engine.prepare()
         eprint(f"[dictation] {spec.key}: prepared in {time.monotonic() - started:.1f}s")
         run_started = time.monotonic()
-        results = engine.run(clips, manifest_path=engine_dir / "manifest.jsonl")
+        run_kwargs = {"manifest_path": engine_dir / "manifest.jsonl"}
+        if isinstance(engine, OppiCohereEngine):
+            run_kwargs["jobs"] = jobs
+        results = engine.run(clips, **run_kwargs)
         run_seconds = time.monotonic() - run_started
 
         records: list[dict[str, Any]] = []
@@ -251,7 +258,10 @@ def run_engine(
             rerun_clips = [
                 {"clip": row["clip"], "audio_path": root / row["audio"], "row": row} for row in subset
             ]
-            rerun = engine.run(rerun_clips, manifest_path=engine_dir / "manifest-repeat.jsonl")
+            repeat_kwargs = {"manifest_path": engine_dir / "manifest-repeat.jsonl"}
+            if isinstance(engine, OppiCohereEngine):
+                repeat_kwargs["jobs"] = jobs
+            rerun = engine.run(rerun_clips, **repeat_kwargs)
             identical = True
             for clip in rerun_clips:
                 same, difference = timelines_equal(results[clip["clip"]][0], rerun[clip["clip"]][0])
@@ -278,6 +288,7 @@ def run_engine(
                 "clips": len(records),
                 "reference_units": sum(value["reference_units"] for value in sets.values()),
                 "run_seconds": round(run_seconds, 1),
+                "jobs": jobs,
             },
             "load": {"before": load_before, "after": host_load()},
             "determinism": determinism,
@@ -300,11 +311,23 @@ def run(
     root_arg: Path | None,
     silero_probs: Path | None = None,
     bench_args: Sequence[str] | None = None,
+    limit_per_set: int | None = None,
+    jobs: int = 1,
 ) -> int:
     root = resolve_root(root_arg)
     rows = read_clips(CLIPS_PATH)
     if sets:
         rows = [row for row in rows if row["set"] in sets]
+    if limit_per_set and limit_per_set > 0:
+        seen: dict[str, int] = {}
+        limited: list[dict[str, Any]] = []
+        for row in rows:
+            count = seen.get(row["set"], 0)
+            if count >= limit_per_set:
+                continue
+            seen[row["set"]] = count + 1
+            limited.append(row)
+        rows = limited
     if not rows:
         raise SystemExit("no clips selected; run `dictation prepare` first")
     verify_clips(rows, root)
@@ -330,6 +353,7 @@ def run(
             load_before=load_before,
             silero_probs=silero_probs,
             bench_args=bench_args or (),
+            jobs=max(1, jobs),
         )
         engines_summary[spec.key] = engine_summary
 
