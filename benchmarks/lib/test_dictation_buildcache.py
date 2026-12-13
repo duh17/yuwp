@@ -163,15 +163,20 @@ def test_a_run_that_has_to_wait_for_another_build_says_so_and_then_goes_ahead(tm
     assert messages == ["waiting"]
 
 
+@pytest.mark.parametrize("step", ["files", "touch"])
 def test_an_entry_a_prune_removed_during_the_lookup_is_a_miss(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, step: str
 ) -> None:
     cache = BuildCache(tmp_path / "cache")
     key = build_key(SHA, TOOLCHAIN)
     cache.publish(key, products(tmp_path / "out"), RECORD)
 
-    def gone(path: object, *args: object, **kwargs: object) -> None:
-        raise FileNotFoundError(path)
+    def gone(*args: object, **kwargs: object) -> None:
+        raise FileNotFoundError("removed by another run's prune")
 
-    monkeypatch.setattr(os, "utime", gone)
+    # The prune can land while the entry's files are listed or when its use is recorded.
+    if step == "files":
+        monkeypatch.setattr(buildcache, "file_sizes", gone)
+    else:
+        monkeypatch.setattr(os, "utime", gone)
     assert cache.lookup(key) is None

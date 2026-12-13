@@ -121,16 +121,13 @@ class BuildCache:
         path = self.root / key
         try:
             manifest = json.loads((path / MANIFEST).read_text())
-        except (OSError, ValueError):
-            return None
-        if manifest.get("schema") != SCHEMA or manifest.get("key") != key:
-            return None
-        if file_sizes(path) != manifest.get("files"):
-            return None
-        try:
+            if manifest.get("schema") != SCHEMA or manifest.get("key") != key:
+                return None
+            if file_sizes(path) != manifest.get("files"):
+                return None
             os.utime(path / MANIFEST)
-        except OSError:
-            # A prune in another run removed the entry between the check and now.
+        except (OSError, ValueError):
+            # Absent, unreadable, or removed by another run's prune while it was being checked.
             return None
         return CachedBuild(path=path, manifest=manifest)
 
