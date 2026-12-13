@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from . import dictation_silero
+from .dictation_fast import fast_subset
 from .dictation_engines import (
     EngineSpec,
     OppiCohereEngine,
@@ -392,14 +393,19 @@ def run(
     silero_probs: Path | None = None,
     bench_args: Sequence[str] | None = None,
     limit_per_set: int | None = None,
+    fast: bool = False,
     jobs: int = 1,
     remote: Remote | None = None,
 ) -> int:
+    if fast and limit_per_set:
+        raise SystemExit("--fast and --limit-per-set each pick a subset; use one of them")
     root = resolve_root(root_arg)
     rows = read_clips(CLIPS_PATH)
     if sets:
         rows = [row for row in rows if row["set"] in sets]
-    if limit_per_set and limit_per_set > 0:
+    if fast:
+        rows = fast_subset(rows)
+    elif limit_per_set and limit_per_set > 0:
         seen: dict[str, int] = {}
         limited: list[dict[str, Any]] = []
         for row in rows:
@@ -457,6 +463,7 @@ def run(
             "plan": {"path": str(PLAN_PATH.relative_to(REPO_ROOT)), "sha256": sha256_file(PLAN_PATH)},
             "clips": {"path": str(CLIPS_PATH.relative_to(REPO_ROOT)), "sha256": sha256_file(CLIPS_PATH)},
             "clip_count": len(rows),
+            "fast": fast,
             "sets": sorted({row["set"] for row in rows}),
             "silero_probs": (
                 {

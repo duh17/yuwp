@@ -206,6 +206,17 @@ uv run benchmarks/cli.py dictation run --label oppi-main-<sha>-shared \
   --engine oppi-cohere --oppi-ref main --jobs 1 --remote mac-mini \
   --set librispeech-50 --set noise-only --limit-per-set 20
 
+# 3c. Screen first: `--fast` replays a fixed, stratified fifth of every clip set
+#     (53 of the 252 clips, about a fifth of the audio): sorted by language and
+#     recipe category (noise environment, noise source, pause kind, code
+#     switching) then duration, evenly spaced ranks, so every set, language
+#     group and pause kind is in it, the code-switching Mandarin takes too, and
+#     an HFP set samples the same utterances as its clean set. It is a pure
+#     function of `clips.jsonl` (`lib/dictation_fast.py`). Give a fast run its
+#     own label: its per-set metrics are over fewer clips than a full run's.
+uv run benchmarks/cli.py dictation run --label oppi-screen-<sha> \
+  --engine oppi-cohere --oppi-ref main --fast
+
 # 4. Compare two labels per metric and per clip set, with the speech-level
 #    breakdown per set
 uv run benchmarks/cli.py dictation report \
@@ -253,7 +264,9 @@ Personal clips never leave this Mac: `--remote` is refused.
 swift build -c release -Xcc -DNDEBUG -Xcxx -DNDEBUG --product cohere-bench
 uv run benchmarks/cli.py dictation prepare --personal
 
-# Replay at an oppi ref (add --bench-arg=--pause-pass --bench-arg=on on refs that have it)
+# Replay at an oppi ref (add --bench-arg=--pause-pass --bench-arg=on on refs that have it);
+# `--fast` takes a fixed fifth of the takes, stratified by language and level
+# subset, from the manifest's tags and durations alone
 uv run benchmarks/cli.py dictation run --personal --label personal-main-<sha> \
   --engine oppi-cohere --oppi-ref main --repeat 2 --jobs 3
 uv run benchmarks/cli.py dictation report --personal \
@@ -272,8 +285,9 @@ transcript never uses (and kana in Mandarin takes).
 These are Mac microphone captures saved by Yuwp, not iPhone audio: the lane
 does not cover iPhone voice processing or Voice Isolation.
 
-Clips: `lib/dictation_sets.py`; engine adapters: `lib/dictation_engines.py`;
-lanes and their merge: `lib/dictation_lanes.py`; evidence and threshold search:
+Clips: `lib/dictation_sets.py`; fast subset: `lib/dictation_fast.py`; engine
+adapters: `lib/dictation_engines.py`; lanes and their merge:
+`lib/dictation_lanes.py`; evidence and threshold search:
 `lib/dictation_evidence.py`; personal lane: `lib/dictation_personal.py`.
 
 The `evidence` command groups the timelines of one run into `noise-only` decode

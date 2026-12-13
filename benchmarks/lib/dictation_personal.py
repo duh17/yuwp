@@ -70,6 +70,7 @@ import numpy as np
 
 from . import turn_personal
 from .dictation_engines import eprint, host_load, parse_engine, sha256_file
+from .dictation_fast import fast_subset
 from .dictation_metrics import (
     SAMPLE_RATE,
     ClipResult,
@@ -472,6 +473,7 @@ def run(
     jobs: int,
     remote: Any,
     limit: int | None = None,
+    fast: bool = False,
 ) -> int:
     if remote is not None:
         raise SystemExit("personal recordings stay on this Mac: --remote is refused with --personal")
@@ -480,10 +482,12 @@ def run(
     root = resolve_root(root_arg)
     personal = personal_dir(root)
     rows = read_manifest(personal)
-    if limit:
-        rows = rows[:limit]
+    if fast and limit:
+        raise SystemExit("--fast and --limit-per-set each pick a subset; use one of them")
+    if limit or fast:
+        rows = fast_subset(rows) if fast else rows[:limit]
         if (RUNS_DIR / f"{label}.json").exists():
-            raise SystemExit(f"a limited run would overwrite the full-run artifact {label}.json; pick another label")
+            raise SystemExit(f"a subset run would overwrite the full-run artifact {label}.json; pick another label")
     for row in rows:
         if sha256_file(personal / row["audio"]) != row["audio_sha256"]:
             raise SystemExit(f"personal audio changed since prepare: {row['clip']}")
@@ -550,6 +554,7 @@ def run(
             "manifest_sha256": manifest_sha,
             "clip_count": len(rows),
             "limit": limit,
+            "fast": fast,
             "reference_source": "sidecar transcript: the Yuwp server model's output at recording time",
             "selection": thresholds(),
             "composition": composition(rows),

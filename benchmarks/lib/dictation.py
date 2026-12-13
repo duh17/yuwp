@@ -59,6 +59,8 @@ def print_usage() -> None:
         " --oppi-ref <ref> --bench-arg=--veto-step-ctc --bench-arg=0.9\n"
         "  uv run benchmarks/cli.py dictation run --label oppi-quick-shared --engine oppi-cohere"
         " --oppi-ref main --jobs 1 --remote mac-mini --set noise-only --limit-per-set 5\n"
+        "  uv run benchmarks/cli.py dictation run --label oppi-screen-main --engine oppi-cohere"
+        " --oppi-ref main --fast\n"
         "  uv run benchmarks/cli.py dictation report --before oppi-main-abc1234 --after oppi-live-smooth-ecf484e1b\n"
         "  uv run benchmarks/cli.py dictation evidence --label oppi-live-smooth-ecf484e1b\n"
         "  uv run benchmarks/cli.py dictation prepare --personal\n"
@@ -79,6 +81,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--set", action="append", dest="sets", help="limit to these clip sets")
     parser.add_argument("--limit-per-set", type=int, metavar="N",
                         help="run: take the first N clips of each selected set")
+    parser.add_argument("--fast", action="store_true",
+                        help="run: replay only the fast subset, a fixed stratified fifth of each clip set "
+                             "(of the personal takes with --personal), to screen a change before a full run")
     parser.add_argument("--jobs", type=int, default=1, metavar="N",
                         help="run: split the clips across N engine processes (default 1)")
     parser.add_argument("--remote", metavar="HOST[:N]",
@@ -163,6 +168,7 @@ def main() -> int:
             silero_probs=args.silero_probs,
             bench_args=args.bench_args,
             limit_per_set=args.limit_per_set,
+            fast=args.fast,
             jobs=args.jobs,
             remote=remote,
         )
@@ -190,6 +196,7 @@ def personal(args: argparse.Namespace) -> int:
             jobs=args.jobs,
             remote=args.remote,
             limit=args.limit_per_set,
+            fast=args.fast,
         )
     if args.scenario == "report":
         if not args.before or not args.after:
