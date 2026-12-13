@@ -125,3 +125,53 @@ def test_tree_digest_follows_content_not_timestamps(tmp_path: Path) -> None:
     assert tree_digest(third) != tree_digest(first)
     (second / "sub" / "weights.bin").rename(second / "sub" / "other.bin")
     assert tree_digest(second) != tree_digest(first)
+
+
+def test_a_staging_directory_a_killed_build_left_behind_is_pruned_once_it_is_old(tmp_path: Path) -> None:
+    cache = BuildCache(tmp_path / "cache")
+    cache.root.mkdir()
+    old = cache.root / ".a-0123456789ab.4242.staging"
+    recent = cache.root / ".a-0123456789ab.4343.staging"
+    other = cache.root / ".not-a-build"
+    for directory in (old, recent, other):
+        directory.mkdir()
+        (directory / "CohereBench").write_bytes(b"x" * 100)
+    for directory in (old, other):
+        os.utime(directory, (time.time() - 2 * 3600, time.time() - 2 * 3600))
+    cache.prune(keep_key="none")
+    assert old.exists() is False
+    # A staging directory that may still be filling, and a hidden directory that is not one, stay.
+    assert recent.exists() and other.exists()
+
+
+def test_a_run_that_has_to_wait_for_another_build_says_so_and_then_goes_ahead(tmp_path: Path) -> None:
+    import fcntl
+    import threading
+
+    cache = BuildCache(tmp_path / "cache")
+    cache.root.mkdir()
+    messages: list[str] = []
+    other_build = (cache.root / ".build.lock").open("w")
+    fcntl.flock(other_build, fcntl.LOCK_EX)
+    threading.Timer(0.3, lambda: (fcntl.flock(other_build, fcntl.LOCK_UN), other_build.close())).start()
+    with cache.building(on_wait=lambda: messages.append("waiting")):
+        pass
+    assert messages == ["waiting"]
+    # With nobody building there is nothing to say.
+    with cache.building(on_wait=lambda: messages.append("again")):
+        pass
+    assert messages == ["waiting"]
+
+
+def test_an_entry_a_prune_removed_during_the_lookup_is_a_miss(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    cache = BuildCache(tmp_path / "cache")
+    key = build_key(SHA, TOOLCHAIN)
+    cache.publish(key, products(tmp_path / "out"), RECORD)
+
+    def gone(path: object, *args: object, **kwargs: object) -> None:
+        raise FileNotFoundError(path)
+
+    monkeypatch.setattr(os, "utime", gone)
+    assert cache.lookup(key) is None

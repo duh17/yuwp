@@ -204,7 +204,10 @@ uv run benchmarks/cli.py dictation run --label oppi-main-<sha> \
 #     clips interleave over all lanes. Without `--remote`, an oppi-cohere run of the public sets
 #     takes one lane on mac-mini when `ssh mac-mini` works without a prompt and
 #     the remote macOS meets the build's minimum, and runs on this Mac alone
-#     otherwise; `--remote none` stays here, and a host you name is never dropped.
+#     otherwise (and when a `--bench-arg` or `--variant` flag names a file on
+#     this Mac, `--silero-probs` or `--silero-model`, which the mini lacks);
+#     `--remote none` stays here, and a host you name is never dropped. The
+#     fallback is made while preparing: a lane that dies mid-run fails the run.
 #     `--personal` refuses `--remote` and never gets the default. Only that
 #     lane's WAVs, the built CohereBench and its metallib are copied to
 #     ~/yuwp-bench/dictation-lane/<label>/ there, and the scratch is removed when
@@ -235,12 +238,14 @@ uv run benchmarks/cli.py dictation run --label oppi-screen-<sha> \
 # 3d. Sweep settings in one process: each `--variant NAME=FLAGS` is a setting of
 #     CohereBench (`--bench-arg`s before them are shared), run over the same
 #     clips in one CohereBench process per lane that loads the model once and
-#     makes one pass per variant. Variant NAME is scored and written as the run
+#     makes one pass per variant. Variant NAME (letters, digits, `.`, `-`, `_`,
+#     starting with a letter or digit) is scored and written as the run
 #     `<label>-NAME`, the same as `--label <label>-NAME --bench-arg ...` alone
-#     would have written (its metadata carries `variant` and `sweep`), so
-#     `report` and `evidence` take it as is. A ref whose CohereBench has no
-#     `--variant` runs one process per setting on the same build instead.
-#     The build and the model conversion happen once for the whole sweep.
+#     would have written (its metadata carries `variant` and `sweep`, and its
+#     `run_seconds` is its share of the sweep's wall time), so `report` and
+#     `evidence` take it as is. A ref whose CohereBench has no `--variant` runs
+#     one process per setting on the same build instead. The build and the model
+#     conversion happen once for the whole sweep.
 uv run benchmarks/cli.py dictation run --label oppi-veto-<sha> \
   --engine oppi-cohere --oppi-ref main --fast \
   --variant off='--veto-step-ctc-window off' \

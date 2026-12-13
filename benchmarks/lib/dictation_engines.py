@@ -289,7 +289,10 @@ def parse_engine(spec: str) -> EngineSpec:
 
 # MARK: - variants
 
-VARIANT_NAME = re.compile(r"[A-Za-z0-9._-]+")
+# Starts with a letter or digit, so a name is never `.` or `..` (CohereBench writes a directory by it).
+VARIANT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+# CohereBench flags whose value is a file on the Mac that runs the harness, which another Mac lacks.
+LOCAL_FILE_FLAGS = frozenset({"--silero-probs", "--silero-model"})
 
 
 @dataclass(frozen=True)
@@ -305,9 +308,16 @@ def parse_variant(value: str) -> Variant:
     name, separator, flags = value.partition("=")
     if not separator or not VARIANT_NAME.fullmatch(name):
         raise ValueError(
-            f"--variant {value!r}: use NAME=FLAGS with a name of letters, digits, dot, dash or underscore"
+            f"--variant {value!r}: use NAME=FLAGS with a name of letters, digits, dot, dash or "
+            "underscore that starts with a letter or digit"
         )
     return Variant(name=name, args=tuple(shlex.split(flags)))
+
+
+def names_local_files(bench_args: Sequence[str], variants: Sequence[Variant]) -> bool:
+    """Whether a setting points CohereBench at a file that exists on this Mac only."""
+    flags = [*bench_args, *(arg for variant in variants for arg in variant.args)]
+    return any(flag in LOCAL_FILE_FLAGS for flag in flags)
 
 
 def parse_variants(values: Sequence[str] | None) -> list[Variant]:
@@ -371,7 +381,9 @@ class OppiCohereEngine:
         hit = build is not None
         export_seconds = build_seconds = 0.0
         if build is None:
-            with cache.building():
+            with cache.building(
+                on_wait=lambda: eprint(f"[dictation] oppi-cohere: another run is building {key}; waiting for it")
+            ):
                 # A run that missed first may have finished the build while this one waited.
                 build = cache.lookup(key)
                 hit = build is not None

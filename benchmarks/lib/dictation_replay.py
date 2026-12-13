@@ -34,6 +34,7 @@ from .dictation_engines import (
     YuwpStreamEngine,
     eprint,
     host_load,
+    names_local_files,
     parse_engine,
     sha256_file,
 )
@@ -204,11 +205,6 @@ def label_of(label: str, variant: str | None) -> str:
     return label if variant is None else f"{label}-{variant}"
 
 
-def replay(spec: EngineSpec, *, engine_dir: Path, **kwargs: Any) -> Replay:
-    """One setting through one engine: `replay_sweep` without variants."""
-    return replay_sweep(spec, engine_dirs={None: engine_dir}, **kwargs)[None]
-
-
 def replay_sweep(
     spec: EngineSpec,
     *,
@@ -306,7 +302,9 @@ def replay_sweep(
                 metadata=variant_metadata(metadata, variants, name, bench_args, run_seconds),
                 results=per_clip,
                 hosts=hosts,
-                run_seconds=run_seconds,
+                # The settings of a sweep share one run: each is charged its share, so the
+                # `run_seconds` of a sweep's artifacts add up to the time it took.
+                run_seconds=run_seconds / len(results),
                 determinism=determinism[name],
             )
             for name, per_clip in results.items()
@@ -524,6 +522,12 @@ def run(
         raise SystemExit(f"--variant sweeps the oppi-cohere engine only, not {other.key}")
     if remote is not None and other is not None and not remote_optional:
         raise SystemExit(f"--remote runs the oppi-cohere engine only, not {other.key}")
+    if remote is not None and remote_optional and names_local_files(bench_args or (), variants):
+        eprint(
+            f"[dictation] not using {remote.host}: a setting names a file on this Mac "
+            "(--silero-probs or --silero-model)"
+        )
+        remote = None
 
     load_before = host_load()
     eprint(f"[dictation] other GPU work: {json.dumps(load_before['gpu_processes'])}")

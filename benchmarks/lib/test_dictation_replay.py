@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 from pathlib import Path
 from typing import Any
@@ -109,6 +110,19 @@ def test_each_variant_gets_its_own_timelines_metadata_and_determinism(
     assert engine.runs == 2
 
 
+def test_the_settings_of_a_sweep_share_its_run_time_so_the_artifacts_add_up(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    ticks = itertools.count(0, 10)
+    monkeypatch.setattr(dictation_replay.time, "monotonic", lambda: float(next(ticks)))
+    variants = [Variant("a", ()), Variant("b", ()), Variant("c", ())]
+    done = sweep(monkeypatch, tmp_path, FakeEngine(), variants, repeat=1)
+    assert [replay.run_seconds for replay in done.values()] == [10 / 3] * 3
+    assert done["a"].metadata["sweep"]["run_s"] == 10.0
+    alone = sweep(monkeypatch, tmp_path / "alone", FakeEngine(), [], repeat=1)
+    assert alone[None].run_seconds == 10.0
+
+
 def test_a_run_without_variants_is_one_replay(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     engine = FakeEngine()
     done = sweep(monkeypatch, tmp_path, engine, [])
@@ -211,6 +225,25 @@ def test_the_default_remote_applies_to_oppi_cohere_runs_and_gives_way_for_other_
     assert selection.engine_calls[-1]["remote"] is None
     selection.run(["oppi-cohere", "yuwp-stream:r2t2"], remote=DEFAULT_REMOTE, remote_optional=True)
     assert [call["remote"] for call in selection.engine_calls[-2:]] == [DEFAULT_REMOTE, None]
+
+
+def test_the_default_remote_gives_way_to_a_setting_that_names_a_file_on_this_mac(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    selection = Selection(monkeypatch, tmp_path)
+    selection.run(["oppi-cohere"], remote=DEFAULT_REMOTE, remote_optional=True, bench_args=["--silero-model", "/m"])
+    assert selection.engine_calls[-1]["remote"] is None
+    selection.run(
+        ["oppi-cohere"], remote=DEFAULT_REMOTE, remote_optional=True,
+        variants=[Variant("a", ()), Variant("b", ("--silero-probs", "/p.jsonl"))],
+    )
+    assert selection.engine_calls[-1]["remote"] is None
+    # A host the caller named keeps the run, and the failure is theirs to see.
+    selection.run(["oppi-cohere"], remote=DEFAULT_REMOTE, remote_optional=False, bench_args=["--silero-model", "/m"])
+    assert selection.engine_calls[-1]["remote"] == DEFAULT_REMOTE
+    # Settings that name no file leave the default lane alone.
+    selection.run(["oppi-cohere"], remote=DEFAULT_REMOTE, remote_optional=True, bench_args=["--pause-pass", "on"])
+    assert selection.engine_calls[-1]["remote"] == DEFAULT_REMOTE
 
 
 def test_a_named_remote_is_refused_for_other_engines(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

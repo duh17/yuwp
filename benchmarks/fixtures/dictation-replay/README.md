@@ -20,8 +20,9 @@ metrics are over fewer clips than a full run's). An oppi-cohere run's `metadata`
 records `build_cache` (`hit` when the products came from the build cache, with
 `build_s` near zero) and the `build_key` that cache entry is under. A run that was
 one setting of a sweep (`--variant`) carries `variant` and `sweep` (the settings
-swept, and the wall time they shared); it is otherwise the artifact a run of that
-setting alone would have written, under the label `<label>-<variant>`.
+swept, and the wall time they shared); its `params.run_seconds` is its share of that
+time, so a sweep's artifacts add up to the time it took. It is otherwise the artifact
+a run of that setting alone would have written, under the label `<label>-<variant>`.
 
 ## Baseline labels
 

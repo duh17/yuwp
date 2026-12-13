@@ -97,10 +97,22 @@ def test_a_variant_is_a_name_and_its_flags() -> None:
     assert quoted.args == ("--silero-model", "/models/with space/silero.mlmodelc")
 
 
-@pytest.mark.parametrize("value", ["no-flags", "bad name=--evidence", "=--evidence", "a/b=--evidence"])
+@pytest.mark.parametrize(
+    "value",
+    ["no-flags", "bad name=--evidence", "=--evidence", "a/b=--evidence", "..=--evidence", ".=--evidence", "-x=--evidence"],
+)
 def test_a_variant_name_must_be_a_label_and_directory_name(value: str) -> None:
     with pytest.raises(ValueError, match="NAME=FLAGS"):
         parse_variant(value)
+
+
+def test_settings_that_name_files_on_this_mac_are_recognised() -> None:
+    from benchmarks.lib.dictation_engines import names_local_files
+
+    assert not names_local_files([], [])
+    assert not names_local_files(["--pause-pass", "on"], [Variant("a", ("--veto-step-ctc-window", "0.8"))])
+    assert names_local_files(["--silero-model", "/Users/me/silero.mlmodelc"], [])
+    assert names_local_files([], [Variant("a", ()), Variant("b", ("--silero-probs", "/tmp/probs.jsonl"))])
 
 
 def test_variant_names_are_distinct() -> None:
