@@ -9,15 +9,21 @@ returns the shared step timeline from `dictation_metrics`:
   `git -C <oppi> archive <ref>` into a scratch dir under the benchmark data
   root (the oppi checkout is never touched), its Xcode project is generated with
   `clients/apple/scripts/generate-project.sh`, and `xcodebuild -scheme
-  CohereBench` writes into a private `-derivedDataPath`. Oppi needs a converted
-  packed model, so `CohereBench convert` builds one from the official
-  full-precision snapshot inside the run's scratch dir; it is deleted when the
-  run ends and its conversion time is recorded. When `--silero-probs` names
+  CohereBench` writes into a private `-derivedDataPath`. The products are kept in
+  the build cache (`dictation_buildcache`), keyed by the commit, the xcodebuild
+  flags and the toolchain, so a second run at the same commit does none of that.
+  Oppi needs a converted packed model, so `CohereBench convert` builds one from the
+  official full-precision snapshot inside the run's scratch dir; it is deleted when
+  the run ends and its conversion time is recorded. When `--silero-probs` names
   `cohere-bench vad-probs` output (`dictation_silero`), each decoded step also
   carries the Silero speech probability of its newest 0.5 s and of its window.
-  `--remote host[:N]` copies that binary, metallib, converted model and the
-  lane's audio to the other Mac and runs lanes there over ssh; its step rows
-  and summaries come back as JSON and merge with the local lanes per clip.
+  `--remote host[:N]` copies that binary, metallib and the lane's audio to the other
+  Mac and runs lanes there over ssh; the converted model goes to a content-named
+  directory there that later runs reuse. Its step rows and summaries come back as
+  JSON and merge with the local lanes per clip.
+  A sweep (`run_variants`) runs several settings over the same clips in one
+  CohereBench process per lane, loading the model once, when the ref's CohereBench
+  has `--variant`, and one process per setting otherwise.
 - `yuwp-stream`: Yuwp's own server dictation route (`POST
   /v1/audio/transcriptions/stream` -> feed -> `DELETE`) on a scratch
   `yuwp-asr serve --transport http` on a free port (never 7936). One config per
@@ -51,13 +57,17 @@ from typing import Any
 import numpy as np
 import requests
 
-from . import dictation_silero
+from . import dictation_buildcache, dictation_silero
+from .dictation_buildcache import BuildCache, CachedBuild
 from .dictation_lanes import (
     Lane,
     Remote,
+    RemoteUnavailable,
+    ensure_remote_dir,
     merge_lane_results,
     plan_lanes,
     quote,
+    remote_reachable,
     rsync_pull,
     rsync_push,
     ssh_popen,
@@ -74,9 +84,12 @@ COHERE_2B = "models--CohereLabs--cohere-transcribe-2.0"
 COHERE_NANO = "models--CohereLabs--cohere-transcribe-2.0-nano"
 FORBIDDEN_PORT = 7936
 CHUNK_MS = 100
-# One scratch directory per run label on the remote Mac: binary, metallib, model
-# and the audio that run needs. Removed when the run ends, success or failure.
+# One scratch directory per run label on the remote Mac: binary, metallib and the
+# audio that run needs. Removed when the run ends, success or failure.
 REMOTE_SCRATCH_PARENT = "yuwp-bench/dictation-lane"
+# Converted models on the remote Mac, one directory per content digest, kept across
+# runs (the newest few; see `ensure_remote_dir`).
+REMOTE_MODEL_CACHE = "yuwp-bench/dictation-cache"
 
 
 def macos_version(value: str) -> tuple[int, ...]:
@@ -274,18 +287,52 @@ def parse_engine(spec: str) -> EngineSpec:
     raise ValueError(f"unknown engine: {spec}")
 
 
+# MARK: - variants
+
+VARIANT_NAME = re.compile(r"[A-Za-z0-9._-]+")
+
+
+@dataclass(frozen=True)
+class Variant:
+    """One setting of a sweep: a name (it ends up in a label and a directory) and CohereBench flags."""
+
+    name: str
+    args: tuple[str, ...] = ()
+
+
+def parse_variant(value: str) -> Variant:
+    """`NAME=FLAGS`, e.g. `w08=--veto-step-ctc-window 0.8`; `NAME=` is the shared settings alone."""
+    name, separator, flags = value.partition("=")
+    if not separator or not VARIANT_NAME.fullmatch(name):
+        raise ValueError(
+            f"--variant {value!r}: use NAME=FLAGS with a name of letters, digits, dot, dash or underscore"
+        )
+    return Variant(name=name, args=tuple(shlex.split(flags)))
+
+
+def parse_variants(values: Sequence[str] | None) -> list[Variant]:
+    variants = [parse_variant(value) for value in values or ()]
+    names = [variant.name for variant in variants]
+    if len(set(names)) != len(names):
+        raise ValueError(f"--variant names must be distinct, got {', '.join(names)}")
+    return variants
+
+
 # MARK: - oppi-cohere
 
 
 @dataclass
 class OppiCohereEngine:
-    """Oppi's `CohereBench live` at a git ref, in a scratch export."""
+    """Oppi's `CohereBench live` at a git ref, built once per commit and toolchain."""
 
     scratch: Path
     oppi_ref: str
     live_root: Path
     label: str
     remote: Remote | None = None
+    # A default remote gives way when the second Mac cannot take the run; one the caller
+    # named does not.
+    remote_optional: bool = False
     silero_probs: dict[str, list[float]] | None = None
     silero_path: Path | None = None
     bench_args: list[str] = field(default_factory=list)
@@ -299,76 +346,50 @@ class OppiCohereEngine:
     summary_has_final_text: bool = False
     supports_evidence: bool = False
     supports_chunk_ms: bool = False
+    supports_variants: bool = False
     # Clip id -> host label ("local" or the remote host), for run rows and
     # so a determinism rerun keeps each clip on the Mac that ran it.
     clip_hosts: dict[str, str] = field(default_factory=dict)
     _lane_by_clip: dict[str, int] = field(default_factory=dict)
     _remote_root: str | None = None
+    _remote_model: str | None = None
     _remote_audio: set[str] = field(default_factory=set)
     _remote_audio_bytes: int = 0
     _converted: bool = False
 
     def prepare(self) -> dict[str, Any]:
-        start = time.monotonic()
         sha = subprocess.run(
             ["git", "-C", str(OPPI_REPO), "rev-parse", f"{self.oppi_ref}^{{commit}}"],
             check=True, capture_output=True, text=True,
         ).stdout.strip()
-        export_dir = self.scratch / f"src-{sha[:9]}"
-        if not (export_dir / "clients" / "apple" / "project.yml").exists():
-            export_dir.mkdir(parents=True, exist_ok=True)
-            archive = subprocess.Popen(
-                ["git", "-C", str(OPPI_REPO), "archive", sha], stdout=subprocess.PIPE
-            )
-            assert archive.stdout is not None
-            subprocess.run(["tar", "-x", "-C", str(export_dir)], stdin=archive.stdout, check=True)
-            archive.wait()
-            if archive.returncode:
-                raise RuntimeError(f"git archive {sha} failed")
-        export_seconds = time.monotonic() - start
-
+        self.scratch.mkdir(parents=True, exist_ok=True)
+        self._drop_unreachable_remote()
+        toolchain = dictation_buildcache.toolchain()
+        key = dictation_buildcache.build_key(sha, toolchain)
+        cache = BuildCache(self.live_root / "cache" / "oppi-cohere")
+        build = cache.lookup(key)
+        hit = build is not None
+        export_seconds = build_seconds = 0.0
+        if build is None:
+            with cache.building():
+                # A run that missed first may have finished the build while this one waited.
+                build = cache.lookup(key)
+                hit = build is not None
+                if build is None:
+                    build, export_seconds, build_seconds = self._build(sha, key, toolchain, cache)
+        eprint(f"[dictation] oppi-cohere: build {key} {'cached' if hit else 'built'}")
+        self.binary = build.binary
+        self.metallib = build.metallib
+        self.resource_bundles = build.bundles
         # The CLI changes between refs: `--preferred en,zh,ja` (the language-split
         # final pass) lands after some candidate branches, so drive only what the
         # ref actually parses.
-        bench_source = (export_dir / "clients" / "apple" / "CohereBench" / "main.swift").read_text()
-        self.supports_preferred = '"--preferred"' in bench_source
-        self.summary_has_final_text = "let final_text: String" in bench_source
-        self.supports_evidence = '"--evidence"' in bench_source
-        self.supports_chunk_ms = '"--chunk-ms"' in bench_source
-        build_start = time.monotonic()
-        log_path = self.scratch / "build.log"
-        with log_path.open("wb") as log:
-            subprocess.run(
-                ["bash", "scripts/generate-project.sh"],
-                cwd=export_dir / "clients" / "apple", check=True, stdout=log, stderr=subprocess.STDOUT,
-            )
-            subprocess.run(
-                [
-                    "xcodebuild", "-project", str(export_dir / "clients" / "apple" / "Oppi.xcodeproj"),
-                    "-scheme", "CohereBench", "-configuration", "Release",
-                    # One derived-data directory per ref: `git archive` restores the
-                    # commit's (older) mtimes, so a shared directory lets Xcode keep a
-                    # stale binary and Metal library from another ref.
-                    "-derivedDataPath", str(self.scratch / f"derived-{sha[:9]}"), "build",
-                ],
-                check=True, stdout=log, stderr=subprocess.STDOUT,
-            )
-        products = self.scratch / f"derived-{sha[:9]}" / "Build" / "Products" / "Release"
-        bin_dir = self.scratch / "bin"
-        bin_dir.mkdir(parents=True, exist_ok=True)
-        self.binary = bin_dir / "CohereBench"
-        shutil.copy2(products / "CohereBench", self.binary)
-        self.metallib = bin_dir / "Cohere.metallib"
-        shutil.copy2(products / "Cohere.metallib", self.metallib)
-        # SwiftPM resource bundles (CohereKit's Silero model since aa6c95328) load from
-        # next to the executable.
-        self.resource_bundles = []
-        for bundle in sorted(products.glob("*.bundle")):
-            target = bin_dir / bundle.name
-            shutil.rmtree(target, ignore_errors=True)
-            shutil.copytree(bundle, target, symlinks=True)
-            self.resource_bundles.append(target)
-        build_seconds = time.monotonic() - build_start
+        capabilities = build.capabilities
+        self.supports_preferred = capabilities["preferred"]
+        self.summary_has_final_text = capabilities["final_text"]
+        self.supports_evidence = capabilities["evidence"]
+        self.supports_chunk_ms = capabilities["chunk_ms"]
+        self.supports_variants = capabilities["variants"]
 
         conversion_start = time.monotonic()
         self.model_dir = self.scratch / f"model-{sha[:9]}"
@@ -399,6 +420,9 @@ class OppiCohereEngine:
             "engine": "oppi-cohere",
             "ref": self.oppi_ref,
             "sha": sha,
+            "build_cache": "hit" if hit else "miss",
+            "build_key": key,
+            "toolchain": toolchain,
             "export_s": round(export_seconds, 1),
             "build_s": round(build_seconds, 1),
             "conversion_s": round(conversion_seconds, 1),
@@ -425,16 +449,91 @@ class OppiCohereEngine:
                 if self.silero_probs is not None and self.silero_path is not None else None
             ),
         }
-        if self.remote is not None:
-            self.metadata["remote"] = self._prepare_remote()
+        self._attach_remote()
         return self.metadata
+
+    def _drop_unreachable_remote(self) -> None:
+        """A default remote that does not answer ssh is dropped before anything is built."""
+        if self.remote is not None and self.remote_optional and not remote_reachable(self.remote.host):
+            eprint(f"[dictation] {self.remote.host} is not reachable over ssh; running on this Mac only")
+            self.remote = None
+
+    def _attach_remote(self) -> None:
+        """Copy what the other Mac needs. A default remote that cannot take the run gives way to
+        this Mac alone; one the caller named fails the run."""
+        if self.remote is None:
+            return
+        try:
+            self.metadata["remote"] = self._prepare_remote()
+        except (RemoteUnavailable, subprocess.CalledProcessError) as error:
+            if not self.remote_optional:
+                if isinstance(error, RemoteUnavailable):
+                    raise SystemExit(str(error)) from error
+                raise
+            eprint(f"[dictation] {self.remote.host}: {error}; running on this Mac only")
+            self._cleanup_remote()
+            self.remote = None
+
+    def _build(
+        self, sha: str, key: str, toolchain: str, cache: BuildCache
+    ) -> tuple[CachedBuild, float, float]:
+        """Export the commit, generate its project, build CohereBench and cache the products."""
+        start = time.monotonic()
+        export_dir = self.scratch / f"src-{sha[:9]}"
+        apple_dir = export_dir / "clients" / "apple"
+        if not (apple_dir / "project.yml").exists():
+            export_dir.mkdir(parents=True, exist_ok=True)
+            archive = subprocess.Popen(
+                ["git", "-C", str(OPPI_REPO), "archive", sha], stdout=subprocess.PIPE
+            )
+            assert archive.stdout is not None
+            subprocess.run(["tar", "-x", "-C", str(export_dir)], stdin=archive.stdout, check=True)
+            archive.wait()
+            if archive.returncode:
+                raise RuntimeError(f"git archive {sha} failed")
+        export_seconds = time.monotonic() - start
+
+        bench_source = (apple_dir / "CohereBench" / "main.swift").read_text()
+        capabilities = {
+            "preferred": '"--preferred"' in bench_source,
+            "final_text": "let final_text: String" in bench_source,
+            "evidence": '"--evidence"' in bench_source,
+            "chunk_ms": '"--chunk-ms"' in bench_source,
+            "variants": '"--variant"' in bench_source,
+        }
+        build_start = time.monotonic()
+        derived = self.scratch / f"derived-{sha[:9]}"
+        with (self.scratch / "build.log").open("wb") as log:
+            subprocess.run(
+                ["bash", "scripts/generate-project.sh"],
+                cwd=apple_dir, check=True, stdout=log, stderr=subprocess.STDOUT,
+            )
+            subprocess.run(
+                dictation_buildcache.xcodebuild_command(apple_dir / "Oppi.xcodeproj", derived),
+                check=True, stdout=log, stderr=subprocess.STDOUT,
+            )
+        build_seconds = time.monotonic() - build_start
+        build = cache.publish(
+            key,
+            derived / "Build" / "Products" / "Release",
+            {
+                "sha": sha,
+                "ref": self.oppi_ref,
+                "toolchain": toolchain,
+                "capabilities": capabilities,
+                "export_s": round(export_seconds, 1),
+                "build_s": round(build_seconds, 1),
+            },
+        )
+        return build, export_seconds, time.monotonic() - build_start
 
     def cleanup(self) -> None:
         """Delete the converted model, the scratch export and the remote scratch.
 
-        Only the official full-precision snapshot stays on disk; the packed model
-        and the exported checkout are rebuilt on the next run. The remote scratch
-        goes away on success and failure alike.
+        Only the official full-precision snapshot and the build cache stay on disk;
+        the packed model and the exported checkout are rebuilt when a run needs them.
+        The remote scratch goes away on success and failure alike; the remote copy of
+        the converted model stays for the next run.
         """
         self._cleanup_remote()
         if self._converted and self.model_dir is not None and self.model_dir.exists():
@@ -458,6 +557,43 @@ class OppiCohereEngine:
         JSON, then results merge per clip, so callers see exactly what one solo
         process would return.
         """
+        return self._run(clips, manifest_path=manifest_path, jobs=jobs)[None]
+
+    def run_variants(
+        self,
+        clips: Iterable[dict[str, Any]],
+        *,
+        manifest_path: Path,
+        jobs: int = 1,
+        variants: Sequence[Variant],
+    ) -> dict[str, dict[str, tuple[list[Step], dict[str, Any]]]]:
+        """Run every clip once per variant: variant name -> what `run` returns for that setting.
+
+        With a CohereBench that has `--variant`, each lane loads the model once and
+        makes one pass per variant. An older ref's CohereBench takes one setting per
+        process, so each variant gets its own run on the same build and model.
+        """
+        clip_list = list(clips)
+        if self.supports_variants:
+            return self._run(clip_list, manifest_path=manifest_path, jobs=jobs, variants=variants)
+        eprint("[dictation] this ref's CohereBench has no --variant flag: one process per setting")
+        return {
+            variant.name: self._run(
+                clip_list, manifest_path=manifest_path, jobs=jobs, extra_args=variant.args
+            )[None]
+            for variant in variants
+        }
+
+    def _run(
+        self,
+        clips: Iterable[dict[str, Any]],
+        *,
+        manifest_path: Path,
+        jobs: int,
+        variants: Sequence[Variant] = (),
+        extra_args: Sequence[str] = (),
+    ) -> dict[str | None, dict[str, tuple[list[Step], dict[str, Any]]]]:
+        """One pass over the lanes: results per variant name (None without variants)."""
         if self.binary is None or self.model_dir is None:
             raise RuntimeError("prepare() must run before run()")
         clip_list = list(clips)
@@ -485,10 +621,12 @@ class OppiCohereEngine:
                     out_dir = self.scratch / "live"
                     suffix = ""
                 plans.append(
-                    self._plan_shard(list(lane.clips), shard_manifest, out_dir, suffix, lane.index)
+                    self._plan_shard(
+                        list(lane.clips), shard_manifest, out_dir, suffix, lane.index, variants, extra_args
+                    )
                 )
             else:
-                plans.append(self._plan_remote_shard(lane))
+                plans.append(self._plan_remote_shard(lane, variants, extra_args))
         self._lane_by_clip.update({clip["clip"]: lane.index for lane in lanes for clip in lane.clips})
         self.clip_hosts = {clip["clip"]: lane.label for lane in lanes for clip in lane.clips}
         remote_clips = [clip for lane in lanes if lane.host is not None for clip in lane.clips]
@@ -508,27 +646,31 @@ class OppiCohereEngine:
                 check=False,
             )
 
-        results_by_lane: dict[int, dict[str, tuple[list[Step], dict[str, Any]]]] = {}
-        for plan in plans:
-            # CohereBench writes step rows per clip and prints one summary row per
-            # clip to stdout, which the run log holds.
-            summaries = read_cohere_summaries(plan["run_log"])
-            lane_results: dict[str, tuple[list[Step], dict[str, Any]]] = {}
-            for clip in plan["clips"]:
-                path = plan["out_dir"] / f"{clip['clip']}.jsonl"
-                if not path.exists():
-                    raise FileNotFoundError(
-                        f"CohereBench wrote no steps for {clip['clip']} ({path})"
-                    )
-                if clip["clip"] not in summaries:
-                    raise RuntimeError(
-                        f"CohereBench printed no summary for {clip['clip']} in {plan['run_log']}"
-                    )
-                steps = read_cohere_steps(path)
-                if self.silero_probs is not None:
-                    dictation_silero.attach(steps, self.silero_probs, clip["clip"])
-                lane_results[clip["clip"]] = (steps, cohere_clip_meta(summaries[clip["clip"]]))
-            results_by_lane[plan["lane"]] = lane_results
+        results: dict[str | None, dict[str, tuple[list[Step], dict[str, Any]]]] = {}
+        for name in [variant.name for variant in variants] or [None]:
+            results_by_lane: dict[int, dict[str, tuple[list[Step], dict[str, Any]]]] = {}
+            for plan in plans:
+                # CohereBench writes step rows per clip and prints one summary row per
+                # clip (and variant) to stdout, which the run log holds.
+                summaries = read_cohere_summaries(plan["run_log"], name)
+                steps_dir = plan["out_dir"] if name is None else plan["out_dir"] / name
+                lane_results: dict[str, tuple[list[Step], dict[str, Any]]] = {}
+                for clip in plan["clips"]:
+                    path = steps_dir / f"{clip['clip']}.jsonl"
+                    if not path.exists():
+                        raise FileNotFoundError(
+                            f"CohereBench wrote no steps for {clip['clip']} ({path})"
+                        )
+                    if clip["clip"] not in summaries:
+                        raise RuntimeError(
+                            f"CohereBench printed no summary for {clip['clip']} in {plan['run_log']}"
+                        )
+                    steps = read_cohere_steps(path)
+                    if self.silero_probs is not None:
+                        dictation_silero.attach(steps, self.silero_probs, clip["clip"])
+                    lane_results[clip["clip"]] = (steps, cohere_clip_meta(summaries[clip["clip"]]))
+                results_by_lane[plan["lane"]] = lane_results
+            results[name] = merge_lane_results(lanes, results_by_lane)
         if len(plans) > 1:
             for plan in plans:
                 plan["manifest"].unlink(missing_ok=True)
@@ -541,22 +683,24 @@ class OppiCohereEngine:
             }
             for plan in plans
         ]
-        return merge_lane_results(lanes, results_by_lane)
+        return results
 
     # MARK: - remote lane
 
     def _prepare_remote(self) -> dict[str, Any]:
-        """Copy the built binary, metallib and converted model to the other Mac.
+        """Copy the built binary and metallib to the other Mac and make sure it has the model.
 
         The build stays on this Mac when the remote macOS meets the binary's
-        minimum; a remote build from a `git archive` export is not done here.
+        minimum; a remote build from a `git archive` export is not done here. The
+        converted model lives in a directory named by its content digest, copied only
+        when the remote does not have that one yet.
         """
         if self.remote is None or self.binary is None or self.metallib is None:
             raise RuntimeError("prepare() must build the local artifacts before the remote copy")
         if self.model_dir is None:
             raise RuntimeError("prepare() must convert the model before the remote copy")
         if not re.fullmatch(r"[A-Za-z0-9._-]+", self.label):
-            raise SystemExit(
+            raise RemoteUnavailable(
                 f"--label {self.label!r} is not a directory name; use letters, digits, dot, "
                 "dash or underscore for a remote run"
             )
@@ -573,7 +717,7 @@ class OppiCohereEngine:
         machine = lines[2] if len(lines) > 2 else "unknown"
         minimum = binary_min_macos(self.binary)
         if minimum is not None and macos != "unknown" and macos_version(macos) < macos_version(minimum):
-            raise SystemExit(
+            raise RemoteUnavailable(
                 f"CohereBench needs macOS {minimum} but {self.remote.host} runs {macos}; "
                 "build CohereBench on that Mac instead of copying this one"
             )
@@ -583,22 +727,25 @@ class OppiCohereEngine:
             self.remote.host,
             "\n".join(
                 ["set -eu", f"rm -rf {quote(root)}"]
-                + [f"mkdir -p {quote(root + '/' + part)}" for part in ("bin", "model", "audio", "manifests", "out")]
+                + [f"mkdir -p {quote(root + '/' + part)}" for part in ("bin", "audio", "manifests", "out")]
             ),
         )
         copy_start = time.monotonic()
         rsync_push(self.remote.host, [self.binary, self.metallib, *self.resource_bundles], f"{root}/bin")
-        rsync_push(self.remote.host, [f"{self.model_dir}/"], f"{root}/model")
         copied_bytes = (
             self.binary.stat().st_size
             + self.metallib.stat().st_size
             + sum(path.stat().st_size for bundle in self.resource_bundles
                   for path in bundle.rglob("*") if path.is_file())
-            + sum(path.stat().st_size for path in self.model_dir.rglob("*") if path.is_file())
         )
+        digest = dictation_buildcache.tree_digest(self.model_dir)
+        self._remote_model = f"{home}/{REMOTE_MODEL_CACHE}/model-{digest[:16]}"
+        model_cached = ensure_remote_dir(self.remote.host, self.model_dir, self._remote_model)
+        if not model_cached:
+            copied_bytes += sum(path.stat().st_size for path in self.model_dir.rglob("*") if path.is_file())
         eprint(
             f"[dictation] {self.remote.host}: copied {copied_bytes / 1e6:.0f} MB to {root} "
-            f"in {time.monotonic() - copy_start:.1f}s"
+            f"in {time.monotonic() - copy_start:.1f}s (model {'cached' if model_cached else 'copied'})"
         )
         return {
             "host": self.remote.host,
@@ -608,6 +755,7 @@ class OppiCohereEngine:
             "machine": machine,
             "binary_min_macos": minimum,
             "copied_mb": round(copied_bytes / 1e6, 1),
+            "model_cache": "hit" if model_cached else "miss",
         }
 
     def _remote_root_required(self) -> str:
@@ -637,12 +785,14 @@ class OppiCohereEngine:
             self._remote_audio_bytes / 1e6, 1
         )
 
-    def _plan_remote_shard(self, lane: Lane) -> dict[str, Any]:
+    def _plan_remote_shard(
+        self, lane: Lane, variants: Sequence[Variant], extra_args: Sequence[str]
+    ) -> dict[str, Any]:
         if (
             self.remote is None
             or self.binary is None
             or self.metallib is None
-            or self.model_dir is None
+            or self._remote_model is None
         ):
             raise RuntimeError("prepare() must run before run()")
         root = self._remote_root_required()
@@ -663,10 +813,12 @@ class OppiCohereEngine:
         remote_out = f"{root}/out/shard{lane.index}"
         command = self._live_command(
             binary=f"{root}/bin/CohereBench",
-            model=f"{root}/model",
+            model=self._remote_model,
             manifest=f"{root}/manifests/{local_manifest.name}",
             out_dir=remote_out,
             metallib=f"{root}/bin/Cohere.metallib",
+            variants=variants,
+            extra_args=extra_args,
         )
         eprint(f"[dictation] {self.remote.host}: {' '.join(command)}")
         return {
@@ -711,6 +863,8 @@ class OppiCohereEngine:
         manifest: str | Path,
         out_dir: str | Path,
         metallib: str | Path,
+        variants: Sequence[Variant] = (),
+        extra_args: Sequence[str] = (),
     ) -> list[str]:
         command = [str(binary), "live", str(model), str(manifest), "--mode", "clean"]
         if self.supports_preferred:
@@ -719,7 +873,10 @@ class OppiCohereEngine:
             command += ["--chunk-ms", "100"]
         if self.supports_evidence:
             command += ["--evidence"]
-        command += self.bench_args
+        # The setting flags before the first --variant are every variant's base.
+        command += [*self.bench_args, *extra_args]
+        for variant in variants:
+            command += ["--variant", variant.name, *variant.args]
         command += ["--out-dir", str(out_dir), "--metallib", str(metallib)]
         return command
 
@@ -730,6 +887,8 @@ class OppiCohereEngine:
         out_dir: Path,
         suffix: str,
         lane: int,
+        variants: Sequence[Variant],
+        extra_args: Sequence[str],
     ) -> dict[str, Any]:
         if self.binary is None or self.metallib is None or self.model_dir is None:
             raise RuntimeError("prepare() must run before run()")
@@ -750,6 +909,8 @@ class OppiCohereEngine:
             manifest=manifest_path,
             out_dir=out_dir,
             metallib=self.metallib,
+            variants=variants,
+            extra_args=extra_args,
         )
         eprint(f"[dictation] {' '.join(command)}")
         return {
@@ -810,8 +971,8 @@ class OppiCohereEngine:
             raise subprocess.CalledProcessError(code, plan["command"])
 
 
-def read_cohere_summaries(log_path: Path) -> dict[str, dict[str, Any]]:
-    """The per-clip summary rows CohereBench prints to stdout."""
+def read_cohere_summaries(log_path: Path, variant: str | None = None) -> dict[str, dict[str, Any]]:
+    """The per-clip summary rows CohereBench prints to stdout, for one variant (None: a run without)."""
     summaries: dict[str, dict[str, Any]] = {}
     for line in log_path.read_text(errors="replace").splitlines():
         if not line.startswith("{"):
@@ -820,7 +981,7 @@ def read_cohere_summaries(log_path: Path) -> dict[str, dict[str, Any]]:
             row = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if row.get("type") == "summary" and row.get("id"):
+        if row.get("type") == "summary" and row.get("id") and row.get("variant") == variant:
             summaries[row["id"]] = row
     return summaries
 

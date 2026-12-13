@@ -187,21 +187,36 @@ uv run benchmarks/cli.py dictation prepare --check-only   # assets and clip audi
 uv run benchmarks/cli.py dictation run --label yuwp-master \
   --engine yuwp-stream:r2t2 --engine yuwp-stream:cohere-nano --repeat 2
 
-# 3. Replay Oppi's phone pipeline at an oppi ref (exported to a scratch dir, its
-#    Xcode project generated and built with its own derived data; a packed Nano
-#    model is converted from the official snapshot at run start and deleted after)
+# 3. Replay Oppi's phone pipeline at an oppi ref. The ref's commit is exported to a
+#    scratch dir, its Xcode project generated and CohereBench built with its own
+#    derived data, once: the products are kept in the build cache
+#    (<data root>/cache/oppi-cohere/<sha9>-<digest>/), keyed by the commit, the
+#    xcodebuild flags and the toolchain (Xcode and Metal compiler versions), so a
+#    second run at the same commit builds nothing and a moved branch, a changed
+#    flag or a new Xcode builds again. A cached entry that does not match its
+#    record is rebuilt; the newest 6 stay. A packed Nano model is converted from
+#    the official snapshot at run start and deleted after.
 uv run benchmarks/cli.py dictation run --label oppi-main-<sha> \
   --engine oppi-cohere --oppi-ref main --repeat 2
 
-# 3b. Same, with a share of the clips on a second Mac over ssh: `--jobs J`
-#     lanes stay here and `--remote host[:N]` adds N there (default 1), clips
-#     interleave over all lanes. Only that lane's WAVs, the built CohereBench,
-#     its metallib and the converted model are copied to
-#     ~/yuwp-bench/dictation-lane/<label>/ there; per-clip step rows come back
-#     as JSON and the scratch is removed when the run ends, on failure too.
+# 3b. The Mac mini is the second lane by default: `--jobs J` lanes stay here
+#     (default 2) and `--remote host[:N]` adds N there (default `mac-mini:1`),
+#     clips interleave over all lanes. Without `--remote`, an oppi-cohere run of the public sets
+#     takes one lane on mac-mini when `ssh mac-mini` works without a prompt and
+#     the remote macOS meets the build's minimum, and runs on this Mac alone
+#     otherwise; `--remote none` stays here, and a host you name is never dropped.
+#     `--personal` refuses `--remote` and never gets the default. Only that
+#     lane's WAVs, the built CohereBench and its metallib are copied to
+#     ~/yuwp-bench/dictation-lane/<label>/ there, and the scratch is removed when
+#     the run ends, on failure too. The converted model goes to
+#     ~/yuwp-bench/dictation-cache/model-<content digest>/ and stays, so later
+#     runs copy nothing (the newest 3 stay; one unused for two hours may go).
+#     Per-clip step rows come back as JSON.
 #     A Studio build is copied when the remote macOS meets its minimum version.
 #     Quality is machine-independent; timing metrics are not, and each clip row
 #     records the host that ran it.
+uv run benchmarks/cli.py dictation run --label oppi-main-<sha>-local \
+  --engine oppi-cohere --oppi-ref main --remote none
 uv run benchmarks/cli.py dictation run --label oppi-main-<sha>-shared \
   --engine oppi-cohere --oppi-ref main --jobs 1 --remote mac-mini \
   --set librispeech-50 --set noise-only --limit-per-set 20
@@ -216,6 +231,21 @@ uv run benchmarks/cli.py dictation run --label oppi-main-<sha>-shared \
 #     own label: its per-set metrics are over fewer clips than a full run's.
 uv run benchmarks/cli.py dictation run --label oppi-screen-<sha> \
   --engine oppi-cohere --oppi-ref main --fast
+
+# 3d. Sweep settings in one process: each `--variant NAME=FLAGS` is a setting of
+#     CohereBench (`--bench-arg`s before them are shared), run over the same
+#     clips in one CohereBench process per lane that loads the model once and
+#     makes one pass per variant. Variant NAME is scored and written as the run
+#     `<label>-NAME`, the same as `--label <label>-NAME --bench-arg ...` alone
+#     would have written (its metadata carries `variant` and `sweep`), so
+#     `report` and `evidence` take it as is. A ref whose CohereBench has no
+#     `--variant` runs one process per setting on the same build instead.
+#     The build and the model conversion happen once for the whole sweep.
+uv run benchmarks/cli.py dictation run --label oppi-veto-<sha> \
+  --engine oppi-cohere --oppi-ref main --fast \
+  --variant off='--veto-step-ctc-window off' \
+  --variant w08='--veto-step-ctc-window 0.8' \
+  --variant w09='--veto-step-ctc-window 0.9'
 
 # 4. Compare two labels per metric and per clip set, with the speech-level
 #    breakdown per set
@@ -255,7 +285,10 @@ CohereBench live pipeline. Recordings, transcripts, the clip manifest, timelines
 and per-clip text stay in the git-ignored `<data root>/personal/`; the committed
 `fixtures/dictation-replay/runs/personal-<label>.json` holds aggregate metrics
 only (the run refuses to write one with any per-clip value or text field).
-Personal clips never leave this Mac: `--remote` is refused.
+Personal clips never leave this Mac: `--remote` is refused and the Mac mini
+default does not apply. It shares the build cache, `--fast` and `--variant`
+sweeps with the public lane (a sweep writes `personal-<label>-NAME.json` per
+variant).
 
 ```bash
 # Build Yuwp's Silero VAD dump next to yuwp-asr, then pick and label the set:

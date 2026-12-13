@@ -5,6 +5,8 @@
     uv run benchmarks/cli.py dictation run --label oppi-main-<sha> --engine oppi-cohere --oppi-ref main
     uv run benchmarks/cli.py dictation run --label oppi-s0b-evidence --engine oppi-cohere --oppi-ref <ref> \
         --silero-probs <vad-probs.jsonl>
+    uv run benchmarks/cli.py dictation run --label oppi-veto-<sha> --engine oppi-cohere --oppi-ref <ref> --fast \
+        --variant off='--veto-step-ctc-window off' --variant w08='--veto-step-ctc-window 0.8'
     uv run benchmarks/cli.py dictation report --before oppi-main-<sha> --after oppi-live-smooth-ecf484e1b
     uv run benchmarks/cli.py dictation evidence --label oppi-live-smooth-ecf484e1b --field mean_logprob
     uv run benchmarks/cli.py dictation prepare --personal
@@ -18,6 +20,11 @@ reads one run's raw step timelines and reports per-step field distributions and
 the best single threshold that separates noise-only from speech decode steps.
 `--personal` swaps the public clip sets for the owner's saved Yuwp recordings
 (`dictation_personal`: local-only data, aggregate-only committed artifact).
+
+`run` of the public sets with the oppi-cohere engine uses the Mac mini as a second lane
+unless `--remote none`; `--fast` replays a fixed stratified fifth of every set; each
+`--variant NAME=FLAGS` is one setting of a sweep that shares one build, one model
+conversion and one engine process per lane (`dictation_replay`, `dictation_engines`).
 """
 
 from __future__ import annotations
@@ -33,7 +40,8 @@ from . import (
     dictation_report,
     dictation_sets,
 )
-from .dictation_lanes import parse_remote
+from .dictation_engines import parse_variants
+from .dictation_lanes import resolve_remote
 
 SCENARIOS = {
     "prepare": "Fetch public assets, build the clip sets, write the committed manifest",
@@ -61,6 +69,10 @@ def print_usage() -> None:
         " --oppi-ref main --jobs 1 --remote mac-mini --set noise-only --limit-per-set 5\n"
         "  uv run benchmarks/cli.py dictation run --label oppi-screen-main --engine oppi-cohere"
         " --oppi-ref main --fast\n"
+        "  uv run benchmarks/cli.py dictation run --label oppi-veto-main --engine oppi-cohere --oppi-ref main"
+        " --fast --variant off='--veto-step-ctc-window off' --variant w08='--veto-step-ctc-window 0.8'\n"
+        "  uv run benchmarks/cli.py dictation run --label oppi-local-main --engine oppi-cohere"
+        " --oppi-ref main --remote none\n"
         "  uv run benchmarks/cli.py dictation report --before oppi-main-abc1234 --after oppi-live-smooth-ecf484e1b\n"
         "  uv run benchmarks/cli.py dictation evidence --label oppi-live-smooth-ecf484e1b\n"
         "  uv run benchmarks/cli.py dictation prepare --personal\n"
@@ -84,13 +96,19 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--fast", action="store_true",
                         help="run: replay only the fast subset, a fixed stratified fifth of each clip set "
                              "(of the personal takes with --personal), to screen a change before a full run")
-    parser.add_argument("--jobs", type=int, default=1, metavar="N",
-                        help="run: split the clips across N engine processes (default 1)")
-    parser.add_argument("--remote", metavar="HOST[:N]",
+    parser.add_argument("--jobs", type=int, default=2, metavar="N",
+                        help="run: split the clips across N engine processes on this Mac (default 2)")
+    parser.add_argument("--remote", metavar="HOST[:N]|none",
                         help="run: also run N engine processes on another Mac over ssh "
                              "(default 1); clips interleave over local and remote lanes, and only "
                              "the needed audio, the built CohereBench, its metallib and the "
-                             "converted model are copied there")
+                             "converted model are copied there. Without the flag, oppi-cohere runs "
+                             "of the public clip sets use one lane on mac-mini when it is reachable; "
+                             "`none` stays on this Mac. --personal refuses the flag")
+    parser.add_argument("--variant", action="append", dest="variants", metavar="NAME=FLAGS",
+                        help="run: sweep this setting of the oppi-cohere engine over the same clips in "
+                             "one engine process, scored as the run <label>-NAME (repeatable; e.g. "
+                             "--variant 'w08=--veto-step-ctc-window 0.8' --variant w09='--veto-step-ctc-window 0.9')")
     parser.add_argument("--label", help="run label")
     parser.add_argument(
         "--engine", action="append",
@@ -152,7 +170,8 @@ def main() -> int:
             print("run needs --label and at least one --engine", file=sys.stderr)
             return 2
         try:
-            remote = parse_remote(args.remote) if args.remote else None
+            remote, explicit = resolve_remote(args.remote)
+            variants = parse_variants(args.variants)
         except ValueError as error:
             print(error, file=sys.stderr)
             return 2
@@ -171,6 +190,8 @@ def main() -> int:
             fast=args.fast,
             jobs=args.jobs,
             remote=remote,
+            remote_optional=not explicit,
+            variants=variants,
         )
     if not args.before or not args.after or len(args.after) != 1:
         print("report needs --before and one --after", file=sys.stderr)
@@ -185,6 +206,11 @@ def personal(args: argparse.Namespace) -> int:
         if not args.label or not args.engine:
             print("run needs --label and --engine oppi-cohere", file=sys.stderr)
             return 2
+        try:
+            variants = parse_variants(args.variants)
+        except ValueError as error:
+            print(error, file=sys.stderr)
+            return 2
         return dictation_personal.run(
             label=args.label,
             engines=args.engine,
@@ -197,6 +223,7 @@ def personal(args: argparse.Namespace) -> int:
             remote=args.remote,
             limit=args.limit_per_set,
             fast=args.fast,
+            variants=variants,
         )
     if args.scenario == "report":
         if not args.before or not args.after:

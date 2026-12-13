@@ -69,7 +69,14 @@ from typing import Any
 import numpy as np
 
 from . import turn_personal
-from .dictation_engines import eprint, host_load, parse_engine, sha256_file
+from .dictation_engines import (
+    EngineSpec,
+    Variant,
+    eprint,
+    host_load,
+    parse_engine,
+    sha256_file,
+)
 from .dictation_fast import fast_subset
 from .dictation_metrics import (
     SAMPLE_RATE,
@@ -84,7 +91,7 @@ from .dictation_metrics import (
     script_of,
 )
 from .dictation_paths import REPO_ROOT, resolve_root
-from .dictation_replay import RUNS_DIR, replay, scrub_home
+from .dictation_replay import RUNS_DIR, Replay, label_of, replay_sweep, scrub_home
 from .dictation_sets import write_wav
 from .transcript_metrics import ErrorRateAccumulator
 from .turn_common import read_wav, resample
@@ -417,7 +424,7 @@ STRING_KEYS = frozenset({
     "label", "kind", "created_at", "engine", "ref", "sha", "model", "snapshot", "mode", "preferred",
     "preferred_note", "summary_final_source", "speech_gate", "chunk_ms_note", "bench_args", "host",
     "platform", "machine", "python", "command", "captured_at", "metric", "set", "manifest_sha256",
-    "reference_source", "limits",
+    "reference_source", "limits", "build_cache", "build_key", "toolchain", "variant", "variants",
 })
 KEY_PATTERN = re.compile(r"^[A-Za-z0-9_.:/+-]{1,64}$")
 MAX_STRING = 400
@@ -474,7 +481,9 @@ def run(
     remote: Any,
     limit: int | None = None,
     fast: bool = False,
+    variants: Sequence[Variant] = (),
 ) -> int:
+    """Replay the saved takes; `variants` sweep settings in one engine process, one artifact each."""
     if remote is not None:
         raise SystemExit("personal recordings stay on this Mac: --remote is refused with --personal")
     if not label.startswith(LABEL_PREFIX):
@@ -486,62 +495,104 @@ def run(
         raise SystemExit("--fast and --limit-per-set each pick a subset; use one of them")
     if limit or fast:
         rows = fast_subset(rows) if fast else rows[:limit]
-        if (RUNS_DIR / f"{label}.json").exists():
-            raise SystemExit(f"a subset run would overwrite the full-run artifact {label}.json; pick another label")
+        for run_label in [label_of(label, variant.name) for variant in variants] or [label]:
+            if (RUNS_DIR / f"{run_label}.json").exists():
+                raise SystemExit(
+                    f"a subset run would overwrite the full-run artifact {run_label}.json; pick another label"
+                )
     for row in rows:
         if sha256_file(personal / row["audio"]) != row["audio_sha256"]:
             raise SystemExit(f"personal audio changed since prepare: {row['clip']}")
     manifest_sha = sha256_file(personal / "manifest.jsonl")
 
     load_before = host_load()
-    summary_path = RUNS_DIR / f"{label}.json"
-    existing = json.loads(summary_path.read_text()) if summary_path.exists() else {}
-    engines_summary = dict(existing.get("engines", {}))
+    engines_by_label: dict[str, dict[str, Any]] = {}
     for spec_string in engines:
         spec = parse_engine(spec_string)
         if spec.kind != "oppi-cohere":
             raise SystemExit("the personal lane replays through oppi-cohere only")
-        eprint(f"[dictation] {label}: running {spec.key} on {len(rows)} personal clips")
+        eprint(
+            f"[dictation] {label}: running {spec.key} on {len(rows)} personal clips"
+            + (f" under {len(variants)} settings" if variants else "")
+        )
         as_clip = lambda row: {"clip": row["clip"], "audio_path": personal / row["audio"], "row": row}
         clips = [as_clip(row) for row in rows]
-        engine_dir = personal / "runs" / label / "engines" / spec.key
-        done = replay(
-            spec, label=label, root=root, engine_dir=engine_dir, clips=clips,
+        names = [variant.name for variant in variants] or [None]
+        engine_dirs = {
+            name: personal / "runs" / label_of(label, name) / "engines" / spec.key for name in names
+        }
+        done = replay_sweep(
+            spec, label=label, root=root, engine_dirs=engine_dirs, variants=variants, clips=clips,
             determinism_clips=[as_clip(row) for row in determinism_rows(rows)],
             binary=binary, oppi_ref=oppi_ref, repeat=repeat, realtime=False,
             bench_args=bench_args or (), jobs=max(1, jobs), work_root=personal / "work",
         )
-        records = []
-        lines = []
-        for row in rows:
-            steps, meta = done.results[row["clip"]]
-            record = score_personal(row, steps, meta)
-            records.append(record)
-            lines.append(json.dumps(
-                {"clip": row["clip"], "live_text": meta.get("live_text") or "",
-                 "final_text": meta.get("final_text") or "", "reference": row["reference"],
-                 **record,
-                 **{k: v for k, v in meta.items() if k not in {"raw_summary", "live_text", "final_text"}}},
-                ensure_ascii=False, sort_keys=True,
-            ))
-        (engine_dir / "clips.jsonl").write_text("\n".join(lines) + "\n")
-        determinism = done.determinism
-        metadata = {k: v for k, v in done.metadata.items() if k != "silero_probs"}
-        engines_summary[spec.key] = {
-            "engine": spec.key,
-            "metadata": metadata,
-            "params": {"repeat": repeat, "clips": len(records), "jobs": max(1, jobs),
-                       "run_seconds": round(done.run_seconds, 1)},
-            "load": {"before": load_before, "after": host_load()},
-            "determinism": {
-                "repeat": determinism["repeat"],
-                "clips": len(determinism["clips"]),
-                "identical_clips": sum(1 for clip in determinism["clips"] if clip["identical"]),
-                "identical": determinism["identical"],
-            },
-            "groups": summarize(records),
-        }
+        for name in names:
+            engines_by_label.setdefault(label_of(label, name), {})[spec.key] = score_engine(
+                spec, rows, done[name], engine_dirs[name], repeat=repeat, jobs=max(1, jobs),
+                load_before=load_before,
+            )
+    for run_label, engines_run in engines_by_label.items():
+        write_artifact(run_label, engines_run, rows, manifest_sha=manifest_sha, limit=limit, fast=fast)
+    return 0
 
+
+def score_engine(
+    spec: EngineSpec,
+    rows: Sequence[dict],
+    done: Replay,
+    engine_dir: Path,
+    *,
+    repeat: int,
+    jobs: int,
+    load_before: dict[str, Any],
+) -> dict[str, Any]:
+    """Score every take of one run, write its local-only `clips.jsonl`, return the aggregate summary."""
+    records = []
+    lines = []
+    for row in rows:
+        steps, meta = done.results[row["clip"]]
+        record = score_personal(row, steps, meta)
+        records.append(record)
+        lines.append(json.dumps(
+            {"clip": row["clip"], "live_text": meta.get("live_text") or "",
+             "final_text": meta.get("final_text") or "", "reference": row["reference"],
+             **record,
+             **{k: v for k, v in meta.items() if k not in {"raw_summary", "live_text", "final_text"}}},
+            ensure_ascii=False, sort_keys=True,
+        ))
+    (engine_dir / "clips.jsonl").write_text("\n".join(lines) + "\n")
+    determinism = done.determinism
+    metadata = {k: v for k, v in done.metadata.items() if k != "silero_probs"}
+    return {
+        "engine": spec.key,
+        "metadata": metadata,
+        "params": {"repeat": repeat, "clips": len(records), "jobs": jobs,
+                   "run_seconds": round(done.run_seconds, 1)},
+        "load": {"before": load_before, "after": host_load()},
+        "determinism": {
+            "repeat": determinism["repeat"],
+            "clips": len(determinism["clips"]),
+            "identical_clips": sum(1 for clip in determinism["clips"] if clip["identical"]),
+            "identical": determinism["identical"],
+        },
+        "groups": summarize(records),
+    }
+
+
+def write_artifact(
+    label: str,
+    engines_run: dict[str, Any],
+    rows: Sequence[dict],
+    *,
+    manifest_sha: str,
+    limit: int | None,
+    fast: bool,
+) -> None:
+    """Write the committed aggregate-only artifact of one label (engines already there stay)."""
+    summary_path = RUNS_DIR / f"{label}.json"
+    existing = json.loads(summary_path.read_text()) if summary_path.exists() else {}
+    engines_summary = {**existing.get("engines", {}), **engines_run}
     summary = scrub_home({
         "schema_version": 1,
         "kind": "personal",
@@ -569,9 +620,8 @@ def run(
         for name in ("all", "en", "zh"):
             group = engine["groups"].get(name)
             if group:
-                eprint(f"[dictation] {key} {name:4s} live {group['live_error_rate']} final "
+                eprint(f"[dictation] {label} {key} {name:4s} live {group['live_error_rate']} final "
                        f"{group['final_error_rate']} drift {group['drift_rate']} clips {group['clips']}")
-    return 0
 
 
 # MARK: - report

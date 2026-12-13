@@ -14,6 +14,15 @@ scratch builds and raw per-step timelines stay in the git-ignored
 
 Metric definitions: `benchmarks/lib/dictation_metrics.py`.
 
+A run's `inputs` say which clips it replayed: `clip_count`, `sets` and `fast`, true
+for `dictation run --fast` (a fixed, stratified fifth of every set; its per-set
+metrics are over fewer clips than a full run's). An oppi-cohere run's `metadata`
+records `build_cache` (`hit` when the products came from the build cache, with
+`build_s` near zero) and the `build_key` that cache entry is under. A run that was
+one setting of a sweep (`--variant`) carries `variant` and `sweep` (the settings
+swept, and the wall time they shared); it is otherwise the artifact a run of that
+setting alone would have written, under the label `<label>-<variant>`.
+
 ## Baseline labels
 
 - `yuwp-master`: this checkout's release `yuwp-asr serve`, replayed through its

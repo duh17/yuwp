@@ -5,6 +5,11 @@
 interleave over all J+N lanes (`clips[i::J+N]`): every clip runs exactly once,
 and a run with one lane per Mac splits the clips in half.
 
+A run of the public clip sets uses the Mac mini as its second lane by default
+(`resolve_remote`; `--remote none` turns it off). The default gives way when the
+mini cannot be reached, an explicit `--remote` host never does, and a personal run
+never gets one: its recordings stay on this Mac.
+
 Lane assignment stays pure and testable: no ssh happens in it, and the remote
 transport (`ssh`, `rsync`) sits at the bottom of this module, driven by
 `dictation_engines`. Determinism reruns pass the first run's assignment back
@@ -15,6 +20,7 @@ from __future__ import annotations
 
 import shlex
 import subprocess
+import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,6 +37,27 @@ class Remote:
 
     host: str
     shards: int = 1
+
+
+DEFAULT_REMOTE = Remote(host="mac-mini", shards=1)
+
+
+class RemoteUnavailable(RuntimeError):
+    """The second Mac cannot take lanes of this run (not reachable, or too old for the build)."""
+
+
+def resolve_remote(value: str | None) -> tuple[Remote | None, bool]:
+    """The `--remote` flag of a public run as (remote, explicit).
+
+    Without the flag the run gets the default Mac mini lane, which the engine drops
+    when the mini is unreachable; `none` is local only; anything else is `HOST[:N]`
+    and is never dropped.
+    """
+    if value is None:
+        return DEFAULT_REMOTE, False
+    if value == "none":
+        return None, True
+    return parse_remote(value), True
 
 
 def parse_remote(value: str) -> Remote:
@@ -129,6 +156,16 @@ def remote_target(host: str, path: str | Path) -> str:
     return f"{host}:{quote(path)}"
 
 
+def remote_reachable(host: str) -> bool:
+    """Whether `ssh <host>` logs in without a prompt within a few seconds."""
+    probe = subprocess.run(
+        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", host, "true"],
+        capture_output=True,
+        check=False,
+    )
+    return probe.returncode == 0
+
+
 def ssh_script(
     host: str,
     script: str,
@@ -182,6 +219,58 @@ def rsync_push(
     command += [str(source) for source in sources]
     command.append(remote_target(host, remote_dir))
     subprocess.run(command, check=True)
+
+
+def ensure_remote_dir(host: str, local_dir: Path, remote_dir: str, *, keep: int = 3) -> bool:
+    """Make `remote_dir` hold `local_dir`, copying only when it is not there. True when it was.
+
+    `remote_dir` names its content (the caller puts a digest in the name), so a directory
+    that is there is the right one. A copy lands in a hidden sibling and moves into place
+    with one rename after its `.complete` marker is written, so a copy that died never
+    looks finished, and one that failed is removed. Each use refreshes the directory's
+    mtime; of the siblings that share its name prefix, all but the newest `keep` go once
+    unused for two hours, and so does a hidden partial copy that was left behind.
+    """
+    parent, _, name = remote_dir.rpartition("/")
+    prefix = name.rsplit("-", 1)[0]
+    present = ssh_script(host, f"test -e {quote(remote_dir)}/.complete", check=False).returncode == 0
+    if not present:
+        partial = f"{parent}/.partial-{name}-{uuid.uuid4().hex[:8]}"
+        ssh_script(host, f"set -eu\nrm -rf {quote(partial)}\nmkdir -p {quote(partial)}")
+        try:
+            rsync_push(host, [f"{local_dir}/"], partial)
+        except BaseException:
+            ssh_script(host, f"rm -rf {quote(partial)}", check=False)
+            raise
+        ssh_script(
+            host,
+            "\n".join(
+                [
+                    "set -eu",
+                    f"touch {quote(partial)}/.complete",
+                    (
+                        f"if [ -e {quote(remote_dir)}/.complete ]; then rm -rf {quote(partial)};"
+                        f" else rm -rf {quote(remote_dir)}; mv {quote(partial)} {quote(remote_dir)}; fi"
+                    ),
+                ]
+            ),
+        )
+    ssh_script(
+        host,
+        "\n".join(
+            [
+                "set -u",
+                f"touch {quote(remote_dir)}",
+                f"cd {quote(parent)} || exit 0",
+                "find . -maxdepth 1 -name '.partial-*' -mmin +120 -exec rm -rf {} +",
+                f"ls -dt {quote(prefix)}-*/ 2>/dev/null | tail -n +{keep + 1} | while read -r old; do",
+                '  [ -n "$(find "$old" -maxdepth 0 -mmin -120)" ] || rm -rf "$old"',
+                "done",
+            ]
+        ),
+        check=False,
+    )
+    return present
 
 
 def rsync_pull(host: str, remote_dir: str, local_dir: Path) -> None:

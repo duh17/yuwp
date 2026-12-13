@@ -2,14 +2,23 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import time
+from pathlib import Path
+
 import pytest
 
+from benchmarks.lib import dictation_lanes
 from benchmarks.lib.dictation_lanes import (
+    DEFAULT_REMOTE,
     Lane,
     Remote,
+    ensure_remote_dir,
     merge_lane_results,
     parse_remote,
     plan_lanes,
+    resolve_remote,
 )
 
 
@@ -114,3 +123,98 @@ def test_parse_remote_reads_the_lane_count() -> None:
         parse_remote(":2")
     with pytest.raises(ValueError, match="not a lane count"):
         parse_remote("mac-mini:two")
+
+
+def test_a_public_run_takes_the_mac_mini_unless_told_otherwise() -> None:
+    assert DEFAULT_REMOTE == Remote("mac-mini", 1)
+    assert resolve_remote(None) == (DEFAULT_REMOTE, False)
+    assert resolve_remote("none") == (None, True)
+    assert resolve_remote("mac-mini") == (Remote("mac-mini", 1), True)
+    assert resolve_remote("studio-2:2") == (Remote("studio-2", 2), True)
+    with pytest.raises(ValueError, match="lane count"):
+        resolve_remote("mac-mini:0")
+
+
+class FakeRemote:
+    """`ssh` and `rsync` against a directory on this machine: the same scripts, run by local bash."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.rsyncs = 0
+        self.failing = False
+
+        def ssh_script(host: str, script: str, *, check: bool = True, capture_output: bool = False) -> object:
+            return subprocess.run(["bash", "-s"], input=script, text=True, check=check, capture_output=capture_output)
+
+        def rsync_push(host: str, sources: object, remote_dir: str, files_from: object = None) -> None:
+            self.rsyncs += 1
+            if self.failing:
+                raise subprocess.CalledProcessError(23, ["rsync"])
+            Path(remote_dir).mkdir(parents=True, exist_ok=True)
+            subprocess.run(["rsync", "-a", *map(str, sources), remote_dir + "/"], check=True)  # type: ignore[attr-defined]
+
+        monkeypatch.setattr(dictation_lanes, "ssh_script", ssh_script)
+        monkeypatch.setattr(dictation_lanes, "rsync_push", rsync_push)
+
+
+def age(path: Path, minutes: float) -> None:
+    stamp = time.time() - minutes * 60
+    os.utime(path, (stamp, stamp))
+
+
+def test_a_remote_directory_is_copied_once_and_only_complete_copies_count(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    remote = FakeRemote(monkeypatch)
+    local = tmp_path / "model"
+    local.mkdir()
+    (local / "weights.bin").write_bytes(b"w" * 100)
+    # A path with a space: quoting must hold up through the remote shell.
+    target = str(tmp_path / "remote home" / "cache" / "model-0123456789abcdef")
+
+    remote.failing = True
+    with pytest.raises(subprocess.CalledProcessError):
+        ensure_remote_dir("mini", local, target)
+    # A copy that died is not there, and leaves nothing behind: the next call copies again
+    # instead of trusting half a model.
+    assert not Path(target).exists()
+    assert [path.name for path in Path(target).parent.iterdir()] == []
+    remote.failing = False
+    assert ensure_remote_dir("mini", local, target) is False
+    assert (Path(target) / "weights.bin").read_bytes() == b"w" * 100
+    assert (Path(target) / ".complete").exists()
+    copies = remote.rsyncs
+
+    (local / "weights.bin").write_bytes(b"changed")  # the name is the content: a present directory is trusted
+    assert ensure_remote_dir("mini", local, target) is True
+    assert remote.rsyncs == copies
+    assert (Path(target) / "weights.bin").read_bytes() == b"w" * 100
+    assert [path.name for path in Path(target).parent.iterdir()] == [Path(target).name]
+
+
+def test_old_unused_copies_are_pruned_but_the_newest_and_any_recent_one_stay(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    FakeRemote(monkeypatch)
+    cache = tmp_path / "cache"
+    for name, minutes in (("model-a", 1), ("model-b", 30), ("model-c", 90), ("model-d", 3 * 24 * 60)):
+        (cache / name).mkdir(parents=True)
+        (cache / name / ".complete").touch()
+        age(cache / name, minutes)
+    (cache / "other-1").mkdir()
+    age(cache / "other-1", 5 * 24 * 60)
+    local = tmp_path / "model"
+    local.mkdir()
+    (local / "weights.bin").write_bytes(b"w")
+
+    (cache / ".partial-model-x-1234").mkdir()
+    age(cache / ".partial-model-x-1234", 3 * 60)
+    (cache / ".partial-model-y-5678").mkdir()
+    age(cache / ".partial-model-y-5678", 2)
+
+    ensure_remote_dir("mini", local, str(cache / "model-new"))
+    # model-new, -a and -b are the newest three; -c is beyond them but was used 90 minutes ago;
+    # -d is old and unused; a sibling with another name prefix is none of the prune's business.
+    # A hidden partial copy goes once it is hours old, not while a copy may still be running.
+    assert sorted(path.name for path in cache.iterdir()) == [
+        ".partial-model-y-5678", "model-a", "model-b", "model-c", "model-new", "other-1",
+    ]

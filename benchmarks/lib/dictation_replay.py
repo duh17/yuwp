@@ -20,23 +20,24 @@ import json
 import platform
 import shutil
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from . import dictation_silero
-from .dictation_fast import fast_subset
 from .dictation_engines import (
     EngineSpec,
     OppiCohereEngine,
+    Variant,
     YuwpStreamEngine,
     eprint,
     host_load,
     parse_engine,
     sha256_file,
 )
+from .dictation_fast import fast_subset
 from .dictation_lanes import Remote
 from .dictation_metrics import (
     STEP_ROW_FIELDS,
@@ -161,6 +162,7 @@ def build_engine(
     realtime: bool,
     label: str,
     remote: Remote | None = None,
+    remote_optional: bool = False,
     silero_probs: Path | None = None,
     bench_args: Sequence[str] = (),
     scratch_name: str | None = None,
@@ -176,6 +178,7 @@ def build_engine(
             live_root=root,
             label=label,
             remote=remote,
+            remote_optional=remote_optional,
         )
         if silero_probs is not None:
             engine.silero_probs = dictation_silero.load_probs(silero_probs)
@@ -196,12 +199,23 @@ class Replay:
     determinism: dict[str, Any]
 
 
-def replay(
+def label_of(label: str, variant: str | None) -> str:
+    """The run label a sweep's variant is scored and written under."""
+    return label if variant is None else f"{label}-{variant}"
+
+
+def replay(spec: EngineSpec, *, engine_dir: Path, **kwargs: Any) -> Replay:
+    """One setting through one engine: `replay_sweep` without variants."""
+    return replay_sweep(spec, engine_dirs={None: engine_dir}, **kwargs)[None]
+
+
+def replay_sweep(
     spec: EngineSpec,
     *,
     label: str,
     root: Path,
-    engine_dir: Path,
+    engine_dirs: Mapping[str | None, Path],
+    variants: Sequence[Variant] = (),
     clips: Sequence[dict[str, Any]],
     determinism_clips: Sequence[dict[str, Any]],
     binary: Path,
@@ -212,16 +226,22 @@ def replay(
     bench_args: Sequence[str] = (),
     jobs: int = 1,
     remote: Remote | None = None,
+    remote_optional: bool = False,
     work_root: Path | None = None,
-) -> Replay:
+) -> dict[str | None, Replay]:
     """Run the clips (`{clip, audio_path, row}`) through one engine and write their timelines.
 
+    Without `variants` that is one run, keyed None. With them the engine prepares once (one
+    build, one model conversion, one copy to the other Mac) and runs every clip under each
+    variant's settings; the result is one `Replay` per variant, each written to its own
+    `engine_dirs` entry and carrying the settings it would have had as a run of its own.
     `repeat > 1` re-runs `determinism_clips` and compares their step timelines exactly.
     """
-    if engine_dir.exists():
-        shutil.rmtree(engine_dir)
-    timeline_dir = engine_dir / "timeline"
-    timeline_dir.mkdir(parents=True)
+    for engine_dir in engine_dirs.values():
+        if engine_dir.exists():
+            shutil.rmtree(engine_dir)
+        (engine_dir / "timeline").mkdir(parents=True)
+    first_dir = next(iter(engine_dirs.values()))
     engine = build_engine(
         spec,
         root=root,
@@ -230,6 +250,7 @@ def replay(
         realtime=realtime,
         label=label,
         remote=remote,
+        remote_optional=remote_optional,
         silero_probs=silero_probs,
         bench_args=bench_args,
         # One scratch dir per label: concurrent runs never share a binary, model or output dir.
@@ -248,39 +269,69 @@ def replay(
     try:
         metadata = engine.prepare()
         eprint(f"[dictation] {spec.key}: prepared in {time.monotonic() - started:.1f}s")
+
+        def execute(selected: Sequence[dict[str, Any]], manifest: str) -> dict[str | None, Any]:
+            manifest_path = first_dir / manifest
+            if variants:
+                return engine.run_variants(selected, manifest_path=manifest_path, jobs=jobs, variants=variants)
+            kwargs = {"jobs": jobs} if isinstance(engine, OppiCohereEngine) else {}
+            return {None: engine.run(selected, manifest_path=manifest_path, **kwargs)}
+
         run_started = time.monotonic()
-        run_kwargs = {"manifest_path": engine_dir / "manifest.jsonl"}
-        if isinstance(engine, OppiCohereEngine):
-            run_kwargs["jobs"] = jobs
-        results = engine.run(clips, **run_kwargs)
+        results = execute(clips, "manifest.jsonl")
         run_seconds = time.monotonic() - run_started
         hosts = dict(getattr(engine, "clip_hosts", {}))
-        for clip in clips:
-            write_timeline(timeline_dir, clip["clip"], results[clip["clip"]][0])
+        for name, per_clip in results.items():
+            for clip in clips:
+                write_timeline(engine_dirs[name] / "timeline", clip["clip"], per_clip[clip["clip"]][0])
 
-        determinism: dict[str, Any] = {"repeat": repeat, "clips": [], "identical": None}
+        determinism: dict[str | None, dict[str, Any]] = {
+            name: {"repeat": repeat, "clips": [], "identical": None} for name in results
+        }
         if repeat > 1:
-            repeat_kwargs = {"manifest_path": engine_dir / "manifest-repeat.jsonl"}
-            if isinstance(engine, OppiCohereEngine):
-                repeat_kwargs["jobs"] = jobs
-            rerun = engine.run(list(determinism_clips), **repeat_kwargs)
-            identical = True
-            for clip in determinism_clips:
-                same, difference = timelines_equal(results[clip["clip"]][0], rerun[clip["clip"]][0])
-                identical = identical and same
-                determinism["clips"].append(
-                    {"clip": clip["clip"], "identical": same, "difference": difference}
-                )
-            determinism["identical"] = identical
-        return Replay(
-            metadata=metadata,
-            results=results,
-            hosts=hosts,
-            run_seconds=run_seconds,
-            determinism=determinism,
-        )
+            rerun = execute(list(determinism_clips), "manifest-repeat.jsonl")
+            for name, check in determinism.items():
+                identical = True
+                for clip in determinism_clips:
+                    same, difference = timelines_equal(
+                        results[name][clip["clip"]][0], rerun[name][clip["clip"]][0]
+                    )
+                    identical = identical and same
+                    check["clips"].append(
+                        {"clip": clip["clip"], "identical": same, "difference": difference}
+                    )
+                check["identical"] = identical
+        return {
+            name: Replay(
+                metadata=variant_metadata(metadata, variants, name, bench_args, run_seconds),
+                results=per_clip,
+                hosts=hosts,
+                run_seconds=run_seconds,
+                determinism=determinism[name],
+            )
+            for name, per_clip in results.items()
+        }
     finally:
         engine.cleanup()
+
+
+def variant_metadata(
+    metadata: dict[str, Any],
+    variants: Sequence[Variant],
+    name: str | None,
+    bench_args: Sequence[str],
+    run_seconds: float,
+) -> dict[str, Any]:
+    """One variant's metadata: the engine's, with the flags a run of that setting alone would carry."""
+    if name is None:
+        return metadata
+    variant = next(variant for variant in variants if variant.name == name)
+    return {
+        **metadata,
+        "bench_args": [*bench_args, *variant.args],
+        "variant": name,
+        "sweep": {"variants": [variant.name for variant in variants], "run_s": round(run_seconds, 1)},
+    }
 
 
 def run_engine(
@@ -298,18 +349,27 @@ def run_engine(
     bench_args: Sequence[str] = (),
     jobs: int = 1,
     remote: Remote | None = None,
-) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    engine_dir = root / "runs" / label / "engines" / spec.key
+    remote_optional: bool = False,
+    variants: Sequence[Variant] = (),
+) -> dict[str | None, tuple[dict[str, Any], list[dict[str, Any]]]]:
+    """Replay and score the rows: variant name (None without variants) -> (engine summary, records).
+
+    A sweep's variant is scored and written under the label `<label>-<name>`, as the run
+    it would have been alone.
+    """
+    names = [variant.name for variant in variants] or [None]
+    engine_dirs = {name: root / "runs" / label_of(label, name) / "engines" / spec.key for name in names}
 
     def as_clip(row: dict[str, Any]) -> dict[str, Any]:
         return {"clip": row["clip"], "audio_path": root / row["audio"], "row": row}
 
     clips = [as_clip(row) for row in rows]
-    done = replay(
+    done = replay_sweep(
         spec,
         label=label,
         root=root,
-        engine_dir=engine_dir,
+        engine_dirs=engine_dirs,
+        variants=variants,
         clips=clips,
         determinism_clips=[as_clip(row) for row in determinism_subset(rows)],
         binary=binary,
@@ -320,7 +380,36 @@ def run_engine(
         bench_args=bench_args,
         jobs=jobs,
         remote=remote,
+        remote_optional=remote_optional,
     )
+    return {
+        name: score_replay(
+            spec,
+            label=label_of(label, name),
+            engine_dir=engine_dirs[name],
+            clips=clips,
+            done=done[name],
+            repeat=repeat,
+            realtime=realtime,
+            load_before=load_before,
+            jobs=jobs,
+        )
+        for name in names
+    }
+
+
+def score_replay(
+    spec: EngineSpec,
+    *,
+    label: str,
+    engine_dir: Path,
+    clips: Sequence[dict[str, Any]],
+    done: Replay,
+    repeat: int,
+    realtime: bool,
+    load_before: dict[str, Any],
+    jobs: int,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     records: list[dict[str, Any]] = []
     clip_meta_lines: list[str] = []
     for clip in clips:
@@ -369,8 +458,10 @@ def run_engine(
             "reference_units": sum(value["reference_units"] for value in sets.values()),
             "run_seconds": round(done.run_seconds, 1),
             "jobs": jobs,
+            # What the run used: a default remote that was not reachable is not recorded.
             "remote": (
-                {"host": remote.host, "shards": remote.shards} if remote is not None else None
+                {"host": used["host"], "shards": used["shards"]}
+                if (used := done.metadata.get("remote")) else None
             ),
         },
         "load": {"before": load_before, "after": host_load()},
@@ -396,7 +487,16 @@ def run(
     fast: bool = False,
     jobs: int = 1,
     remote: Remote | None = None,
+    remote_optional: bool = False,
+    variants: Sequence[Variant] = (),
 ) -> int:
+    """Replay the selected clips through each engine and write one run summary per label.
+
+    `variants` sweep the oppi-cohere engine over the same clips in one engine process,
+    each written as the run `<label>-<name>`. A `remote_optional` remote (the default one)
+    is for the oppi-cohere engine only, and gives way to a local-only run when its Mac
+    cannot take the run.
+    """
     if fast and limit_per_set:
         raise SystemExit("--fast and --limit-per-set each pick a subset; use one of them")
     root = resolve_root(root_arg)
@@ -418,22 +518,23 @@ def run(
     if not rows:
         raise SystemExit("no clips selected; run `dictation prepare` first")
     verify_clips(rows, root)
-    if remote is not None:
-        for spec_string in engines:
-            spec = parse_engine(spec_string)
-            if spec.kind != "oppi-cohere":
-                raise SystemExit(f"--remote runs the oppi-cohere engine only, not {spec.key}")
+    specs = [parse_engine(spec_string) for spec_string in engines]
+    other = next((spec for spec in specs if spec.kind != "oppi-cohere"), None)
+    if variants and other is not None:
+        raise SystemExit(f"--variant sweeps the oppi-cohere engine only, not {other.key}")
+    if remote is not None and other is not None and not remote_optional:
+        raise SystemExit(f"--remote runs the oppi-cohere engine only, not {other.key}")
 
     load_before = host_load()
     eprint(f"[dictation] other GPU work: {json.dumps(load_before['gpu_processes'])}")
 
-    summary_path = RUNS_DIR / f"{label}.json"
-    existing: dict[str, Any] = json.loads(summary_path.read_text()) if summary_path.exists() else {}
-    engines_summary = dict(existing.get("engines", {}))
-    for spec_string in engines:
-        spec = parse_engine(spec_string)
-        eprint(f"[dictation] {label}: running {spec.key} on {len(rows)} clips")
-        engine_summary, _records = run_engine(
+    engines_by_label: dict[str, dict[str, Any]] = {}
+    for spec in specs:
+        eprint(
+            f"[dictation] {label}: running {spec.key} on {len(rows)} clips"
+            + (f" under {len(variants)} settings" if variants else "")
+        )
+        scored = run_engine(
             spec,
             label=label,
             root=root,
@@ -446,10 +547,32 @@ def run(
             silero_probs=silero_probs,
             bench_args=bench_args or (),
             jobs=max(1, jobs),
-            remote=remote,
+            # The default remote is for oppi-cohere; the other engines run on this Mac.
+            remote=remote if spec.kind == "oppi-cohere" else None,
+            remote_optional=remote_optional,
+            variants=variants,
         )
-        engines_summary[spec.key] = engine_summary
+        for name, (engine_summary, _records) in scored.items():
+            engines_by_label.setdefault(label_of(label, name), {})[spec.key] = engine_summary
+    for run_label, engines_run in engines_by_label.items():
+        write_summary(
+            run_label, engines_run, rows=rows, silero_probs=silero_probs, fast=fast
+        )
+    return 0
 
+
+def write_summary(
+    label: str,
+    engines_run: dict[str, Any],
+    *,
+    rows: Sequence[dict[str, Any]],
+    silero_probs: Path | None,
+    fast: bool,
+) -> None:
+    """Write the committed artifact of one label: its engines (the ones already there stay) and inputs."""
+    summary_path = RUNS_DIR / f"{label}.json"
+    existing: dict[str, Any] = json.loads(summary_path.read_text()) if summary_path.exists() else {}
+    engines_summary = {**existing.get("engines", {}), **engines_run}
     summary = {
         "schema_version": 1,
         "label": label,
@@ -484,9 +607,8 @@ def run(
     for key, engine_summary in engines_summary.items():
         for set_name, summary_set in engine_summary["sets"].items():
             eprint(
-                f"[dictation] {key:24s} {set_name:22s} "
+                f"[dictation] {label} {key:24s} {set_name:22s} "
                 f"live {summary_set['live_error_rate'] * 100:6.2f}% "
                 f"final {summary_set['final_error_rate'] * 100:6.2f}% "
                 f"({summary_set['metric']}) clips {summary_set['clips']}"
             )
-    return 0

@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import json
+import sys
+from pathlib import Path
+
 import pytest
 
+from benchmarks.lib.dictation_buildcache import build_key
 from benchmarks.lib.dictation_metrics import Step
 from benchmarks.lib.dictation_personal import (
     assert_aggregate_only,
@@ -13,6 +18,8 @@ from benchmarks.lib.dictation_personal import (
 )
 
 RATE = 16_000
+SHA = "dcb83fce29fd1a2b3c4d5e6f708192a3b4c5d6e7"
+TOOLCHAIN = "Xcode 27.0 Build version 27A266a; Apple metal version 32023.921"
 
 
 def step(index: int, seconds: float, committed: str = "", active: str = "") -> Step:
@@ -96,3 +103,145 @@ def test_run_refuses_remote_lanes_before_touching_data():
     with pytest.raises(SystemExit, match="--remote is refused"):
         run(label="personal-x", engines=["oppi-cohere"], binary=None, oppi_ref=None, repeat=1,
             root_arg=None, bench_args=None, jobs=1, remote="")
+
+
+def test_the_run_metadata_the_engine_now_records_passes_the_guard() -> None:
+    # What `OppiCohereEngine.prepare` and a sweep put in the artifact's metadata: setting names,
+    # a toolchain line and cache status are settings, not take content.
+    metadata = {
+        "engine": "oppi-cohere", "ref": "main", "sha": "dcb83fce29fd1a2b3c4d5e6f708192a3b4c5d6e7",
+        "build_cache": "hit", "build_key": build_key(SHA, TOOLCHAIN),
+        "toolchain": "Xcode 27.0 Build version 27A266a; Apple metal version 32023.921 (metalfe-32023.921.6)",
+        "bench_args": ["--veto-step-ctc-window", "0.8"], "variant": "w08",
+        "sweep": {"variants": ["off", "w08", "w09"], "run_s": 41.2},
+    }
+    assert_aggregate_only({"engines": {"oppi-cohere": {"metadata": metadata}}})
+
+
+class SyntheticLane:
+    """A personal directory of ten made-up takes, and a replay that returns a fixed text for each."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        from benchmarks.lib import dictation_personal
+        from benchmarks.lib.dictation_engines import sha256_file
+        from benchmarks.lib.dictation_replay import Replay
+
+        self.root = tmp_path / "root"
+        self.runs = tmp_path / "runs"
+        personal = self.root / "personal"
+        (personal / "audio").mkdir(parents=True)
+        rows = []
+        for index in range(10):
+            clip = f"take-{index:02d}"
+            audio = personal / "audio" / f"{clip}.wav"
+            audio.write_bytes(b"RIFF" + bytes([index]) * 40)
+            rows.append({
+                "clip": clip, "set": "personal", "language": "zh" if index % 4 == 0 else "en",
+                "month": "2026-11", "kind": "dictation", "audio": f"audio/{clip}.wav",
+                "audio_sha256": sha256_file(audio), "samples": 7 * RATE, "duration_s": 7.0 + index,
+                "regions": [[int(0.5 * RATE), 2 * RATE], [4 * RATE, 5 * RATE]], "speech_dbfs": -30.0,
+                "floor_dbfs": -60.0, "subsets": ["has_pause"] if index % 2 else [], "topup": False,
+                "reference": "a private sentence",
+            })
+        (personal / "manifest.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+        self.replayed: list[list[str]] = []
+
+        def replay_sweep(spec, *, label, root, engine_dirs, variants, clips, **kwargs):
+            self.replayed.append([clip["clip"] for clip in clips])
+            done = {}
+            for name, directory in engine_dirs.items():
+                directory.mkdir(parents=True)
+                results = {
+                    clip["clip"]: ([step(0, 7.0, committed="a private sentence")],
+                                   {"live_text": "a private sentence", "final_text": "a private sentence"})
+                    for clip in clips
+                }
+                metadata = {
+                    "engine": "oppi-cohere", "build_cache": "hit", "build_key": build_key(SHA, TOOLCHAIN),
+                    "toolchain": "Xcode 27.0 Build version 27A266a", "bench_args": [],
+                    **({"variant": name, "sweep": {"variants": [v.name for v in variants], "run_s": 1.0}}
+                       if name else {}),
+                }
+                done[name] = Replay(metadata=metadata, results=results, hosts={}, run_seconds=1.0,
+                                    determinism={"repeat": 1, "clips": [], "identical": None})
+            return done
+
+        monkeypatch.setattr(dictation_personal, "replay_sweep", replay_sweep)
+        monkeypatch.setattr(dictation_personal, "RUNS_DIR", self.runs)
+        monkeypatch.setattr(dictation_personal, "REPO_ROOT", tmp_path)
+        self.run = dictation_personal.run
+
+    def go(self, label: str = "personal-t", **kwargs: object) -> int:
+        return self.run(label=label, engines=["oppi-cohere"], binary=Path("yuwp-asr"), oppi_ref="main", repeat=1,
+                        root_arg=self.root, bench_args=None, jobs=1, remote=None, **kwargs)
+
+
+def test_a_personal_sweep_writes_an_aggregate_only_artifact_per_variant(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from benchmarks.lib.dictation_engines import Variant
+
+    lane = SyntheticLane(monkeypatch, tmp_path)
+    assert lane.go(variants=[Variant("off", ("--pause-pass", "off")), Variant("on", ("--pause-pass", "on"))]) == 0
+    assert lane.replayed == [[f"take-{index:02d}" for index in range(10)]]
+    assert sorted(path.name for path in lane.runs.glob("*.json")) == ["personal-t-off.json", "personal-t-on.json"]
+    for name in ("off", "on"):
+        text = (lane.runs / f"personal-t-{name}.json").read_text()
+        artifact = json.loads(text)
+        assert artifact["label"] == f"personal-t-{name}"
+        assert artifact["kind"] == "personal"
+        assert artifact["engines"]["oppi-cohere"]["metadata"]["variant"] == name
+        assert artifact["engines"]["oppi-cohere"]["groups"]["all"]["clips"] == 10
+        assert "private sentence" not in text
+        assert "take-0" not in text
+
+
+def test_a_personal_fast_run_takes_a_fifth_and_will_not_overwrite_a_full_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    lane = SyntheticLane(monkeypatch, tmp_path)
+    assert lane.go(label="personal-fast", fast=True) == 0
+    assert len(lane.replayed[0]) == 2
+    artifact = json.loads((lane.runs / "personal-fast.json").read_text())
+    assert artifact["inputs"]["fast"] is True
+    assert artifact["inputs"]["clip_count"] == 2
+    assert lane.go(label="personal-full") == 0
+    with pytest.raises(SystemExit, match="would overwrite the full-run artifact personal-full.json"):
+        lane.go(label="personal-full", fast=True)
+    with pytest.raises(SystemExit, match="use one of them"):
+        lane.go(label="personal-both", fast=True, limit=3)
+
+
+def run_cli(monkeypatch: pytest.MonkeyPatch, *argv: str) -> None:
+    from benchmarks.lib import dictation
+
+    monkeypatch.setattr(sys, "argv", ["benchmarks/dictation", *argv])
+    dictation.main()
+
+
+def test_the_command_line_refuses_a_remote_for_personal_takes(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    base = ("run", "--personal", "--label", "personal-x", "--engine", "oppi-cohere", "--oppi-ref", "main",
+            "--root", str(tmp_path))
+    for remote in ("mac-mini", "mac-mini:2", "none"):
+        with pytest.raises(SystemExit, match="personal recordings stay on this Mac"):
+            run_cli(monkeypatch, *base, "--remote", remote)
+
+
+def test_the_mac_mini_default_never_reaches_the_personal_lane(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from benchmarks.lib import dictation_personal, dictation_replay
+    from benchmarks.lib.dictation_lanes import DEFAULT_REMOTE
+
+    personal: dict[str, object] = {}
+    public: dict[str, object] = {}
+    monkeypatch.setattr(dictation_personal, "run", lambda **kwargs: personal.update(kwargs) or 0)
+    monkeypatch.setattr(dictation_replay, "run", lambda **kwargs: public.update(kwargs) or 0)
+    flags = ("--label", "x", "--engine", "oppi-cohere", "--oppi-ref", "main")
+    run_cli(monkeypatch, "run", "--personal", *flags)
+    assert personal["remote"] is None
+    run_cli(monkeypatch, "run", *flags)
+    assert (public["remote"], public["remote_optional"]) == (DEFAULT_REMOTE, True)
+    run_cli(monkeypatch, "run", *flags, "--remote", "none")
+    assert (public["remote"], public["remote_optional"]) == (None, False)
+    run_cli(monkeypatch, "run", *flags, "--remote", "studio-2:2")
+    assert public["remote"].host == "studio-2"  # type: ignore[attr-defined]
+    assert public["remote_optional"] is False
