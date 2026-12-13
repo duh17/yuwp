@@ -7,12 +7,17 @@
         --silero-probs <vad-probs.jsonl>
     uv run benchmarks/cli.py dictation report --before oppi-main-<sha> --after oppi-live-smooth-ecf484e1b
     uv run benchmarks/cli.py dictation evidence --label oppi-live-smooth-ecf484e1b --field mean_logprob
+    uv run benchmarks/cli.py dictation prepare --personal
+    uv run benchmarks/cli.py dictation run --personal --label personal-<name> --engine oppi-cohere --oppi-ref main
+    uv run benchmarks/cli.py dictation report --personal --before personal-<a> --after personal-<b>
 
 `prepare` fetches the pinned public assets, builds the clip sets and writes the
 committed manifest; `run` replays them through the engine adapters and writes a
 run summary; `report` compares two labels and writes report.md; `evidence`
 reads one run's raw step timelines and reports per-step field distributions and
 the best single threshold that separates noise-only from speech decode steps.
+`--personal` swaps the public clip sets for the owner's saved Yuwp recordings
+(`dictation_personal`: local-only data, aggregate-only committed artifact).
 """
 
 from __future__ import annotations
@@ -21,7 +26,13 @@ import argparse
 import sys
 from pathlib import Path
 
-from . import dictation_evidence, dictation_replay, dictation_report, dictation_sets
+from . import (
+    dictation_evidence,
+    dictation_personal,
+    dictation_replay,
+    dictation_report,
+    dictation_sets,
+)
 from .dictation_lanes import parse_remote
 
 SCENARIOS = {
@@ -49,7 +60,11 @@ def print_usage() -> None:
         "  uv run benchmarks/cli.py dictation run --label oppi-quick-shared --engine oppi-cohere"
         " --oppi-ref main --jobs 1 --remote mac-mini --set noise-only --limit-per-set 5\n"
         "  uv run benchmarks/cli.py dictation report --before oppi-main-abc1234 --after oppi-live-smooth-ecf484e1b\n"
-        "  uv run benchmarks/cli.py dictation evidence --label oppi-live-smooth-ecf484e1b"
+        "  uv run benchmarks/cli.py dictation evidence --label oppi-live-smooth-ecf484e1b\n"
+        "  uv run benchmarks/cli.py dictation prepare --personal\n"
+        "  uv run benchmarks/cli.py dictation run --personal --label personal-main --engine oppi-cohere"
+        " --oppi-ref main --repeat 2 --jobs 3\n"
+        "  uv run benchmarks/cli.py dictation report --personal --before personal-base --after personal-main"
     )
 
 
@@ -83,8 +98,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--realtime", action="store_true", help="pace yuwp-stream sends at 1x real time")
     parser.add_argument("--force", action="store_true", help="rebuild audio that already exists")
     parser.add_argument("--check-only", action="store_true", help="verify pinned assets without downloading")
+    parser.add_argument("--personal", action="store_true",
+                        help="prepare/run/report the owner's saved Yuwp recordings (local-only, "
+                             "this Mac only; the committed run artifact holds aggregates only)")
     parser.add_argument("--before", help="report: before run label")
-    parser.add_argument("--after", help="report: after run label")
+    parser.add_argument("--after", action="append",
+                        help="report: after run label (--personal: repeat for more columns)")
     parser.add_argument("--field", action="append", dest="fields",
                         help="evidence: per-step field to analyse (default: every extra field)")
     parser.add_argument("--silero-probs", type=Path,
@@ -102,6 +121,8 @@ def main() -> int:
         print_usage()
         return 0
     args = parse_args(argv)
+    if args.personal:
+        return personal(args)
     if args.scenario == "prepare":
         return dictation_sets.prepare(
             sets=args.sets,
@@ -145,7 +166,35 @@ def main() -> int:
             jobs=args.jobs,
             remote=remote,
         )
-    if not args.before or not args.after:
-        print("report needs --before and --after", file=sys.stderr)
+    if not args.before or not args.after or len(args.after) != 1:
+        print("report needs --before and one --after", file=sys.stderr)
         return 2
-    return dictation_report.main(before_label=args.before, after_label=args.after, out=args.out)
+    return dictation_report.main(before_label=args.before, after_label=args.after[0], out=args.out)
+
+
+def personal(args: argparse.Namespace) -> int:
+    if args.scenario == "prepare":
+        return dictation_personal.prepare(root_arg=args.root, binary=args.binary, force=args.force)
+    if args.scenario == "run":
+        if not args.label or not args.engine:
+            print("run needs --label and --engine oppi-cohere", file=sys.stderr)
+            return 2
+        return dictation_personal.run(
+            label=args.label,
+            engines=args.engine,
+            binary=args.binary,
+            oppi_ref=args.oppi_ref,
+            repeat=args.repeat,
+            root_arg=args.root,
+            bench_args=args.bench_args,
+            jobs=args.jobs,
+            remote=args.remote,
+            limit=args.limit_per_set,
+        )
+    if args.scenario == "report":
+        if not args.before or not args.after:
+            print("report needs --before and --after", file=sys.stderr)
+            return 2
+        return dictation_personal.report([args.before, *args.after], args.out)
+    print(f"--personal does not apply to {args.scenario}", file=sys.stderr)
+    return 2

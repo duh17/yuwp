@@ -236,9 +236,45 @@ an English one), live lag at stop (units not yet displayed and the audio the
 text is behind), final-pass regressions vs fixes (units live had right and the
 final pass broke, e.g. 身体→尸体), phantom words on noise-only takes and in
 mid-take pauses, and a runaway check.
+
+### Personal lane (your own saved dictation, local only)
+
+The `--personal` lane replays your saved Yuwp recordings through Oppi's
+CohereBench live pipeline. Recordings, transcripts, the clip manifest, timelines
+and per-clip text stay in the git-ignored `<data root>/personal/`; the committed
+`fixtures/dictation-replay/runs/personal-<label>.json` holds aggregate metrics
+only (the run refuses to write one with any per-clip value or text field).
+Personal clips never leave this Mac: `--remote` is refused.
+
+```bash
+# Build Yuwp's Silero VAD dump next to yuwp-asr, then pick and label the set:
+# ~300 takes of 3-60 s stratified by month x language (zh = has CJK), resampled
+# to 16 kHz, topped up when fewer than 30 are quiet or noisy
+swift build -c release -Xcc -DNDEBUG -Xcxx -DNDEBUG --product cohere-bench
+uv run benchmarks/cli.py dictation prepare --personal
+
+# Replay at an oppi ref (add --bench-arg=--pause-pass --bench-arg=on on refs that have it)
+uv run benchmarks/cli.py dictation run --personal --label personal-main-<sha> \
+  --engine oppi-cohere --oppi-ref main --repeat 2 --jobs 3
+uv run benchmarks/cli.py dictation report --personal \
+  --before personal-base-<sha> --after personal-main-<sha>
+```
+
+Subsets: `has_pause` (a gap of at least 300 ms between Silero speech regions),
+`quiet` (speech below -42 dBFS) and `noisy` (noise floor above -50 dBFS or
+speech under 20 dB above it). Live and final text are scored against the saved
+transcript, which is the Yuwp model's own output, not a human transcript; live
+is also scored against Cohere's own final text (live-to-final drift). Phantoms
+are counted in the lead-in and trailing silence and in mid-take pauses as shown
+words missing from the saved transcript; the transcript has no per-pause split,
+so the counts are approximate in both directions. Stray-script units are units in a script the saved
+transcript never uses (and kana in Mandarin takes).
+These are Mac microphone captures saved by Yuwp, not iPhone audio: the lane
+does not cover iPhone voice processing or Voice Isolation.
+
 Clips: `lib/dictation_sets.py`; engine adapters: `lib/dictation_engines.py`;
 lanes and their merge: `lib/dictation_lanes.py`; evidence and threshold search:
-`lib/dictation_evidence.py`.
+`lib/dictation_evidence.py`; personal lane: `lib/dictation_personal.py`.
 
 The `evidence` command groups the timelines of one run into `noise-only` decode
 steps versus the speech sets (`librispeech-50`, `librispeech-50-hfp`,

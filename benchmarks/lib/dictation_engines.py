@@ -293,6 +293,7 @@ class OppiCohereEngine:
     metadata: dict[str, Any] = field(default_factory=dict)
     binary: Path | None = None
     metallib: Path | None = None
+    resource_bundles: list[Path] = field(default_factory=list)
     model_dir: Path | None = None
     supports_preferred: bool = False
     summary_has_final_text: bool = False
@@ -359,6 +360,14 @@ class OppiCohereEngine:
         shutil.copy2(products / "CohereBench", self.binary)
         self.metallib = bin_dir / "Cohere.metallib"
         shutil.copy2(products / "Cohere.metallib", self.metallib)
+        # SwiftPM resource bundles (CohereKit's Silero model since aa6c95328) load from
+        # next to the executable.
+        self.resource_bundles = []
+        for bundle in sorted(products.glob("*.bundle")):
+            target = bin_dir / bundle.name
+            shutil.rmtree(target, ignore_errors=True)
+            shutil.copytree(bundle, target, symlinks=True)
+            self.resource_bundles.append(target)
         build_seconds = time.monotonic() - build_start
 
         conversion_start = time.monotonic()
@@ -578,11 +587,13 @@ class OppiCohereEngine:
             ),
         )
         copy_start = time.monotonic()
-        rsync_push(self.remote.host, [self.binary, self.metallib], f"{root}/bin")
+        rsync_push(self.remote.host, [self.binary, self.metallib, *self.resource_bundles], f"{root}/bin")
         rsync_push(self.remote.host, [f"{self.model_dir}/"], f"{root}/model")
         copied_bytes = (
             self.binary.stat().st_size
             + self.metallib.stat().st_size
+            + sum(path.stat().st_size for bundle in self.resource_bundles
+                  for path in bundle.rglob("*") if path.is_file())
             + sum(path.stat().st_size for path in self.model_dir.rglob("*") if path.is_file())
         )
         eprint(
@@ -858,6 +869,9 @@ def cohere_clip_meta(summary: dict[str, Any]) -> dict[str, Any]:
         "decodes": summary.get("decode_count"),
         "step_p50_ms": summary.get("step_p50_ms"),
         "step_p99_ms": summary.get("step_p99_ms"),
+        # Refs with `--pause-pass` report the passes each take ran (absent before).
+        "pause_passes": summary.get("pause_pass_count"),
+        "pause_pass_failures": summary.get("pause_pass_failures"),
         "raw_summary": {
             key: summary.get(key)
             for key in (

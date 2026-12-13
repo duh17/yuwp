@@ -21,6 +21,7 @@ import platform
 import shutil
 import time
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -162,12 +163,14 @@ def build_engine(
     silero_probs: Path | None = None,
     bench_args: Sequence[str] = (),
     scratch_name: str | None = None,
+    work_root: Path | None = None,
 ) -> Any:
+    work = work_root or root / "work"
     if spec.kind == "oppi-cohere":
         if not oppi_ref:
             raise SystemExit("--oppi-ref is required for the oppi-cohere engine")
         engine = OppiCohereEngine(
-            scratch=root / "work" / (scratch_name or spec.key),
+            scratch=work / (scratch_name or spec.key),
             oppi_ref=oppi_ref,
             live_root=root,
             label=label,
@@ -178,7 +181,105 @@ def build_engine(
             engine.silero_path = silero_probs
         engine.bench_args = list(bench_args)
         return engine
-    return YuwpStreamEngine(spec=spec, binary=binary, scratch=root / "work" / spec.key, realtime=realtime)
+    return YuwpStreamEngine(spec=spec, binary=binary, scratch=work / spec.key, realtime=realtime)
+
+
+@dataclass
+class Replay:
+    """One engine's pass over the clips: per-clip steps and engine meta, and the rerun check."""
+
+    metadata: dict[str, Any]
+    results: dict[str, tuple[list[Step], dict[str, Any]]]
+    hosts: dict[str, str]
+    run_seconds: float
+    determinism: dict[str, Any]
+
+
+def replay(
+    spec: EngineSpec,
+    *,
+    label: str,
+    root: Path,
+    engine_dir: Path,
+    clips: Sequence[dict[str, Any]],
+    determinism_clips: Sequence[dict[str, Any]],
+    binary: Path,
+    oppi_ref: str | None,
+    repeat: int,
+    realtime: bool,
+    silero_probs: Path | None = None,
+    bench_args: Sequence[str] = (),
+    jobs: int = 1,
+    remote: Remote | None = None,
+    work_root: Path | None = None,
+) -> Replay:
+    """Run the clips (`{clip, audio_path, row}`) through one engine and write their timelines.
+
+    `repeat > 1` re-runs `determinism_clips` and compares their step timelines exactly.
+    """
+    if engine_dir.exists():
+        shutil.rmtree(engine_dir)
+    timeline_dir = engine_dir / "timeline"
+    timeline_dir.mkdir(parents=True)
+    engine = build_engine(
+        spec,
+        root=root,
+        binary=binary,
+        oppi_ref=oppi_ref,
+        realtime=realtime,
+        label=label,
+        remote=remote,
+        silero_probs=silero_probs,
+        bench_args=bench_args,
+        # One scratch dir per label: concurrent runs never share a binary, model or output dir.
+        scratch_name=f"{spec.key}-{label}",
+        work_root=work_root,
+    )
+    if isinstance(engine, OppiCohereEngine) and engine.silero_probs is not None:
+        missing = dictation_silero.missing_clips(engine.silero_probs, [clip["clip"] for clip in clips])
+        if missing:
+            raise SystemExit(
+                f"{silero_probs} has no Silero probabilities for {len(missing)} clips, "
+                f"starting with {missing[0]}; re-run `cohere-bench vad-probs` on the full manifest"
+            )
+
+    started = time.monotonic()
+    try:
+        metadata = engine.prepare()
+        eprint(f"[dictation] {spec.key}: prepared in {time.monotonic() - started:.1f}s")
+        run_started = time.monotonic()
+        run_kwargs = {"manifest_path": engine_dir / "manifest.jsonl"}
+        if isinstance(engine, OppiCohereEngine):
+            run_kwargs["jobs"] = jobs
+        results = engine.run(clips, **run_kwargs)
+        run_seconds = time.monotonic() - run_started
+        hosts = dict(getattr(engine, "clip_hosts", {}))
+        for clip in clips:
+            write_timeline(timeline_dir, clip["clip"], results[clip["clip"]][0])
+
+        determinism: dict[str, Any] = {"repeat": repeat, "clips": [], "identical": None}
+        if repeat > 1:
+            repeat_kwargs = {"manifest_path": engine_dir / "manifest-repeat.jsonl"}
+            if isinstance(engine, OppiCohereEngine):
+                repeat_kwargs["jobs"] = jobs
+            rerun = engine.run(list(determinism_clips), **repeat_kwargs)
+            identical = True
+            for clip in determinism_clips:
+                same, difference = timelines_equal(results[clip["clip"]][0], rerun[clip["clip"]][0])
+                identical = identical and same
+                determinism["clips"].append(
+                    {"clip": clip["clip"], "identical": same, "difference": difference}
+                )
+            determinism["identical"] = identical
+        return Replay(
+            metadata=metadata,
+            results=results,
+            hosts=hosts,
+            run_seconds=run_seconds,
+            determinism=determinism,
+        )
+    finally:
+        engine.cleanup()
 
 
 def run_engine(
@@ -198,123 +299,84 @@ def run_engine(
     remote: Remote | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     engine_dir = root / "runs" / label / "engines" / spec.key
-    if engine_dir.exists():
-        shutil.rmtree(engine_dir)
-    timeline_dir = engine_dir / "timeline"
-    timeline_dir.mkdir(parents=True)
-    clips = [{"clip": row["clip"], "audio_path": root / row["audio"], "row": row} for row in rows]
-    engine = build_engine(
+
+    def as_clip(row: dict[str, Any]) -> dict[str, Any]:
+        return {"clip": row["clip"], "audio_path": root / row["audio"], "row": row}
+
+    clips = [as_clip(row) for row in rows]
+    done = replay(
         spec,
+        label=label,
         root=root,
+        engine_dir=engine_dir,
+        clips=clips,
+        determinism_clips=[as_clip(row) for row in determinism_subset(rows)],
         binary=binary,
         oppi_ref=oppi_ref,
+        repeat=repeat,
         realtime=realtime,
-        label=label,
-        remote=remote,
         silero_probs=silero_probs,
         bench_args=bench_args,
-        # One scratch dir per label: concurrent runs never share a binary, model or output dir.
-        scratch_name=f"{spec.key}-{label}",
+        jobs=jobs,
+        remote=remote,
     )
-    if isinstance(engine, OppiCohereEngine) and engine.silero_probs is not None:
-        missing = dictation_silero.missing_clips(engine.silero_probs, [row["clip"] for row in rows])
-        if missing:
-            raise SystemExit(
-                f"{silero_probs} has no Silero probabilities for {len(missing)} clips, "
-                f"starting with {missing[0]}; re-run `cohere-bench vad-probs` on the full manifest"
+    records: list[dict[str, Any]] = []
+    clip_meta_lines: list[str] = []
+    for clip in clips:
+        steps, meta = done.results[clip["clip"]]
+        row = clip["row"]
+        host = done.hosts.get(clip["clip"], "local")
+        result = clip_result(row, steps, meta, spec.key)
+        record = score_clip(result)
+        record["host"] = host
+        records.append(record)
+        clip_meta_lines.append(
+            json.dumps(
+                {
+                    "clip": clip["clip"],
+                    "set": row["set"],
+                    "engine": spec.key,
+                    "host": host,
+                    "live_text": result.live_text,
+                    "final_text": result.final_text,
+                    "stop_ms": round(result.stop_ms, 1),
+                    "steps": len(steps),
+                    "reference": result.reference,
+                    **{key: value for key, value in meta.items() if key != "raw_summary"},
+                },
+                ensure_ascii=False,
+                sort_keys=True,
             )
+        )
+    (engine_dir / "clips.jsonl").write_text("\n".join(clip_meta_lines) + "\n")
 
-    started = time.monotonic()
-    try:
-        metadata = engine.prepare()
-        eprint(f"[dictation] {spec.key}: prepared in {time.monotonic() - started:.1f}s")
-        run_started = time.monotonic()
-        run_kwargs = {"manifest_path": engine_dir / "manifest.jsonl"}
-        if isinstance(engine, OppiCohereEngine):
-            run_kwargs["jobs"] = jobs
-        results = engine.run(clips, **run_kwargs)
-        run_seconds = time.monotonic() - run_started
-
-        records: list[dict[str, Any]] = []
-        clip_meta_lines: list[str] = []
-        hosts = getattr(engine, "clip_hosts", {})
-        for clip in clips:
-            steps, meta = results[clip["clip"]]
-            row = clip["row"]
-            host = hosts.get(clip["clip"], "local")
-            write_timeline(timeline_dir, clip["clip"], steps)
-            result = clip_result(row, steps, meta, spec.key)
-            record = score_clip(result)
-            record["host"] = host
-            records.append(record)
-            clip_meta_lines.append(
-                json.dumps(
-                    {
-                        "clip": clip["clip"],
-                        "set": row["set"],
-                        "engine": spec.key,
-                        "host": host,
-                        "live_text": result.live_text,
-                        "final_text": result.final_text,
-                        "stop_ms": round(result.stop_ms, 1),
-                        "steps": len(steps),
-                        "reference": result.reference,
-                        **{key: value for key, value in meta.items() if key != "raw_summary"},
-                    },
-                    ensure_ascii=False,
-                    sort_keys=True,
-                )
-            )
-        (engine_dir / "clips.jsonl").write_text("\n".join(clip_meta_lines) + "\n")
-
-        determinism: dict[str, Any] = {"repeat": repeat, "clips": [], "identical": None}
-        if repeat > 1:
-            subset = determinism_subset(rows)
-            rerun_clips = [
-                {"clip": row["clip"], "audio_path": root / row["audio"], "row": row} for row in subset
-            ]
-            repeat_kwargs = {"manifest_path": engine_dir / "manifest-repeat.jsonl"}
-            if isinstance(engine, OppiCohereEngine):
-                repeat_kwargs["jobs"] = jobs
-            rerun = engine.run(rerun_clips, **repeat_kwargs)
-            identical = True
-            for clip in rerun_clips:
-                same, difference = timelines_equal(results[clip["clip"]][0], rerun[clip["clip"]][0])
-                identical = identical and same
-                determinism["clips"].append(
-                    {"clip": clip["clip"], "identical": same, "difference": difference}
-                )
-            determinism["identical"] = identical
-
-        sets = summarize_engine(records)
-        for summary in sets.values():
-            for detail in summary.get("clips_detail", []):
-                detail.pop("commit_latency_s", None)
-        summary = {
-            "schema_version": 1,
-            "label": label,
-            "engine": spec.key,
-            "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
-            "metadata": metadata,
-            "params": {
-                "repeat": repeat,
-                "realtime": realtime,
-                "sets": sorted(sets),
-                "clips": len(records),
-                "reference_units": sum(value["reference_units"] for value in sets.values()),
-                "run_seconds": round(run_seconds, 1),
-                "jobs": jobs,
-                "remote": (
-                    {"host": remote.host, "shards": remote.shards} if remote is not None else None
-                ),
-            },
-            "load": {"before": load_before, "after": host_load()},
-            "determinism": determinism,
-            "sets": sets,
-        }
-        return summary, records
-    finally:
-        engine.cleanup()
+    sets = summarize_engine(records)
+    for summary in sets.values():
+        for detail in summary.get("clips_detail", []):
+            detail.pop("commit_latency_s", None)
+    summary = {
+        "schema_version": 1,
+        "label": label,
+        "engine": spec.key,
+        "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "metadata": done.metadata,
+        "params": {
+            "repeat": repeat,
+            "realtime": realtime,
+            "sets": sorted(sets),
+            "clips": len(records),
+            "reference_units": sum(value["reference_units"] for value in sets.values()),
+            "run_seconds": round(done.run_seconds, 1),
+            "jobs": jobs,
+            "remote": (
+                {"host": remote.host, "shards": remote.shards} if remote is not None else None
+            ),
+        },
+        "load": {"before": load_before, "after": host_load()},
+        "determinism": done.determinism,
+        "sets": sets,
+    }
+    return summary, records
 
 
 def run(

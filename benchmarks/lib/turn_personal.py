@@ -104,7 +104,8 @@ def scan() -> list[dict]:
     return [r for r in rows if MIN_S <= r["duration"] <= MAX_S and not r["empty"] and repeats[r["digest"]] < 3]
 
 
-def stratified(rows: list[dict], seed: int) -> list[dict]:
+def stratified(rows: list[dict], seed: int, sample_n: int = SAMPLE_N, zh_per_month: int = ZH_PER_MONTH) -> list[dict]:
+    """Up to `zh_per_month` zh takes per month, then the rest of `sample_n` as en, month-proportional."""
     rng = random.Random(seed)
     strata: dict[tuple, list[dict]] = defaultdict(list)
     for row in rows:
@@ -114,8 +115,8 @@ def stratified(rows: list[dict], seed: int) -> list[dict]:
     picked = []
     for (month, language), pool in strata.items():
         if language == "zh":
-            picked += pool[:ZH_PER_MONTH]
-    remaining = SAMPLE_N - len(picked)
+            picked += pool[:zh_per_month]
+    remaining = sample_n - len(picked)
     en_total = sum(len(p) for (m, l), p in strata.items() if l == "en")
     for (month, language), pool in sorted(strata.items()):
         if language == "en":
@@ -155,6 +156,27 @@ def refine(levels: np.ndarray, threshold: float, sample: int, after: bool) -> in
     if len(idx) == 0:
         return sample
     return int(idx[0] * win) if after else int((idx[-1] + 1) * win - 1)
+
+
+def voiced_regions(audio16: np.ndarray, probs: np.ndarray) -> tuple[list[tuple[int, int]], float]:
+    """Refined [start, end] voiced regions in 16 kHz samples and the take's noise floor (dBFS).
+
+    Silero regions (`speech_regions`) with each edge moved to the nearest voiced 10 ms
+    window (`refine`); regions whose refined gap falls under MIN_PAUSE_S merge. The
+    floor is the 10th percentile of the 10 ms frame levels.
+    """
+    levels = frame_rms_db(audio16, VAD_RATE, 10.0)
+    floor = float(np.percentile(levels, 10))
+    threshold = max(float(np.percentile(levels, 99)) - 35.0, floor + 12.0)
+    refined: list[tuple[int, int]] = []
+    for s, e in speech_regions(probs):
+        edge = (refine(levels, threshold, s * SILERO_FRAME, True), refine(levels, threshold, e * SILERO_FRAME, False))
+        # Refined edges can shrink a gap below MIN_PAUSE_S: merge those regions.
+        if refined and edge[0] - refined[-1][1] < MIN_PAUSE_S * VAD_RATE:
+            refined[-1] = (refined[-1][0], edge[1])
+        else:
+            refined.append(edge)
+    return refined, floor
 
 
 def align(align_bin: Path, aligner: Path, audio16: np.ndarray, text: str) -> list[tuple[float, float, str]]:
@@ -271,22 +293,10 @@ def build(root: Path, args: argparse.Namespace) -> None:
         text = (meta.get("transcript") or "").strip()
         audio, rate = read_wav(RECORDINGS / f"{rec['id']}.wav")
         audio16 = resample(audio, rate, VAD_RATE)
-        probs = silero.probabilities(audio16)
-        regions = speech_regions(probs)
-        if not regions:
+        refined, floor = voiced_regions(audio16, silero.probabilities(audio16))
+        if not refined:
             stats["no_speech"] += 1
             continue
-        levels = frame_rms_db(audio16, VAD_RATE, 10.0)
-        floor = float(np.percentile(levels, 10))
-        threshold = max(float(np.percentile(levels, 99)) - 35.0, floor + 12.0)
-        refined: list[tuple[int, int]] = []
-        for s, e in regions:
-            edge = (refine(levels, threshold, s * SILERO_FRAME, True), refine(levels, threshold, e * SILERO_FRAME, False))
-            # Refined edges can shrink a gap below MIN_PAUSE_S: merge those regions.
-            if refined and edge[0] - refined[-1][1] < MIN_PAUSE_S * VAD_RATE:
-                refined[-1] = (refined[-1][0], edge[1])
-            else:
-                refined.append(edge)
         pauses16 = [(refined[i][1], refined[i + 1][0]) for i in range(len(refined) - 1)]
         mapped = map_offsets(text, align(args.align_bin, args.aligner_model, audio16, text))
         kinds, gap_matches = label_pauses(text, mapped, pauses16)
