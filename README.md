@@ -336,7 +336,7 @@ The weights use the Fish Audio Research License; check it before anything beyond
 
 ### Fish Audio Realtime1-Mini Thinker (speech in, spoken reply out)
 
-`yuwp-tts` also runs [Fish Audio Realtime1-Mini-Thinker](https://huggingface.co/fishaudio/realtime1-mini-thinker): a causal streaming audio encoder in front of the same 35B-A3B backbone as Drama 3. It listens to raw speech, reasons inside `<think>…</think>`, and replies with text or a tool call. `converse` runs one spoken turn with Drama 3 in the same process. The user WAV is fed in 1 s blocks at real-time pace; each block is encoded once and prefilled as it arrives. Each finished sentence of the reply goes to Drama 3 streaming synthesis while the Thinker keeps decoding:
+`yuwp-tts` also runs [Fish Audio Realtime1-Mini-Thinker](https://huggingface.co/fishaudio/realtime1-mini-thinker): a causal streaming audio encoder in front of the same 35B-A3B backbone as Drama 3. It listens to raw speech, reasons inside `<think>…</think>`, and replies with text or a tool call. `converse` runs one spoken turn with Drama 3 in the same process. The user WAV is fed in 1 s blocks at real-time pace; each block is encoded once and prefilled as it arrives. Each finished sentence of the reply goes to Drama 3 streaming synthesis; the Thinker and Drama 3 take turns on one thread, so decoding pauses while a sentence is synthesized:
 
 ```bash
 hf download fishaudio/realtime1-mini-thinker
