@@ -39,18 +39,29 @@ public struct Drama3Config: Sendable, Equatable {
         public var linearKeyHeadDim: Int
         public var linearValueHeadDim: Int
         public var linearConvKernel: Int
-        public var expertCount: Int
-        public var expertsPerToken: Int
-        public var moeIntermediateSize: Int
-        public var sharedExpertIntermediateSize: Int
-        public var normTopKProbability: Bool
+        public var mlp: MLP
+
+        /// Every layer's MLP: a routed mixture of experts with a gated shared expert (Drama 3, the
+        /// Realtime1 Thinker) or one dense SwiGLU (the Realtime1 ATD).
+        public enum MLP: Sendable, Equatable {
+            case mixtureOfExperts(MixtureOfExperts)
+            case dense(intermediateSize: Int)
+        }
+
+        public struct MixtureOfExperts: Sendable, Equatable {
+            public var expertCount: Int
+            public var expertsPerToken: Int
+            public var intermediateSize: Int
+            public var sharedExpertIntermediateSize: Int
+            public var normTopKProbability: Bool
+        }
 
         public func isLinearLayer(_ index: Int) -> Bool {
             (index + 1) % fullAttentionInterval != 0
         }
 
-        /// Parses a `fish_omni` `text_config` (the Qwen3.5-MoE backbone shared by Drama 3 and the
-        /// Realtime1 Thinker).
+        /// Parses a Qwen3.5 `text_config`: MoE (`fish_omni`: Drama 3, the Realtime1 Thinker) when it
+        /// names `num_experts`, else dense (`fish_atd`).
         public static func parse(textConfig text: [String: Any]) throws -> Backbone {
             guard let layerTypes = text["layer_types"] as? [String],
                   let firstFull = layerTypes.firstIndex(of: "full_attention")
@@ -62,8 +73,26 @@ public struct Drama3Config: Sendable, Equatable {
             let rope = text["rope_parameters"] as? [String: Any] ?? [:]
             let headDim = try Drama3Config.int(text, "head_dim")
             let partial = (rope["partial_rotary_factor"] as? NSNumber)?.floatValue ?? 0.25
-            guard text["attn_output_gate"] as? Bool ?? true, text["shared_expert_gate"] as? Bool ?? true else {
-                throw Drama3Error.invalidConfig("backbone must use gated attention output and a gated shared expert")
+            guard text["attn_output_gate"] as? Bool ?? true, text["shared_expert_gate"] as? Bool ?? true,
+                  text["layernorm_zero_centered_gamma"] as? Bool ?? true, text["rotary_interleaved"] as? Bool != true,
+                  text["use_qk_norm"] as? Bool ?? true, text["attention_bias"] as? Bool != true
+            else {
+                throw Drama3Error.invalidConfig("backbone must use gated attention output, QK norm, a gated shared expert and zero-centered norms")
+            }
+            let mlp: MLP
+            if text["num_experts"] != nil {
+                mlp = .mixtureOfExperts(MixtureOfExperts(
+                    expertCount: try Drama3Config.int(text, "num_experts"),
+                    expertsPerToken: try Drama3Config.int(text, "num_experts_per_tok"),
+                    intermediateSize: try Drama3Config.int(text, "moe_intermediate_size"),
+                    sharedExpertIntermediateSize: try Drama3Config.int(text, "shared_expert_intermediate_size"),
+                    normTopKProbability: text["norm_top_k_prob"] as? Bool ?? true
+                ))
+            } else {
+                guard (text["mlp_layer_types"] as? [String] ?? []).allSatisfy({ $0 == "dense" }) else {
+                    throw Drama3Error.invalidConfig("text_config.mlp_layer_types must all be dense without num_experts")
+                }
+                mlp = .dense(intermediateSize: try Drama3Config.int(text, "intermediate_size"))
             }
             return Backbone(
                 hiddenSize: try Drama3Config.int(text, "hidden_size"),
@@ -81,11 +110,7 @@ public struct Drama3Config: Sendable, Equatable {
                 linearKeyHeadDim: try Drama3Config.int(text, "linear_key_head_dim"),
                 linearValueHeadDim: try Drama3Config.int(text, "linear_value_head_dim"),
                 linearConvKernel: try Drama3Config.int(text, "linear_conv_kernel_dim"),
-                expertCount: try Drama3Config.int(text, "num_experts"),
-                expertsPerToken: try Drama3Config.int(text, "num_experts_per_tok"),
-                moeIntermediateSize: try Drama3Config.int(text, "moe_intermediate_size"),
-                sharedExpertIntermediateSize: try Drama3Config.int(text, "shared_expert_intermediate_size"),
-                normTopKProbability: text["norm_top_k_prob"] as? Bool ?? true
+                mlp: mlp
             )
         }
     }

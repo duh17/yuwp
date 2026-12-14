@@ -6,7 +6,8 @@ import MLXNN
 
 // Qwen3.5-MoE text backbone of Drama 3: 3 gated-delta (linear attention) layers per gated
 // full-attention layer, every layer a 256-expert top-8 MoE with a gated shared expert.
-// The Fish Audio Realtime1 Thinker (FishRealtime) runs the same backbone.
+// The Fish Audio Realtime1 Thinker (FishRealtime) runs the same backbone; the Realtime1 ATD runs
+// it with a dense SwiGLU MLP in every layer.
 // Converted weights already carry +1-shifted RMSNorm gammas.
 
 final class Drama3LinearAttentionState {
@@ -320,7 +321,7 @@ final class Drama3DenseMLP: Module, UnaryLayer {
     }
 }
 
-final class Drama3SparseMoE: Module {
+final class Drama3SparseMoE: Module, UnaryLayer {
     let topK: Int
     let normalizeTopK: Bool
 
@@ -329,17 +330,17 @@ final class Drama3SparseMoE: Module {
     @ModuleInfo(key: "shared_expert") var sharedExpert: Drama3DenseMLP
     @ModuleInfo(key: "shared_expert_gate") var sharedExpertGate: Linear
 
-    init(_ config: Drama3Config.Backbone) {
+    init(hiddenSize: Int, _ config: Drama3Config.Backbone.MixtureOfExperts) {
         topK = config.expertsPerToken
         normalizeTopK = config.normTopKProbability
-        _gate.wrappedValue = Linear(config.hiddenSize, config.expertCount, bias: false)
+        _gate.wrappedValue = Linear(hiddenSize, config.expertCount, bias: false)
         _switchMLP.wrappedValue = SwitchGLU(
-            inputDims: config.hiddenSize, hiddenDims: config.moeIntermediateSize, numExperts: config.expertCount
+            inputDims: hiddenSize, hiddenDims: config.intermediateSize, numExperts: config.expertCount
         )
         _sharedExpert.wrappedValue = Drama3DenseMLP(
-            dimensions: config.hiddenSize, hiddenDimensions: config.sharedExpertIntermediateSize
+            dimensions: hiddenSize, hiddenDimensions: config.sharedExpertIntermediateSize
         )
-        _sharedExpertGate.wrappedValue = Linear(config.hiddenSize, 1, bias: false)
+        _sharedExpertGate.wrappedValue = Linear(hiddenSize, 1, bias: false)
         super.init()
     }
 
@@ -363,7 +364,7 @@ final class Drama3BackboneLayer: Module {
     @ModuleInfo(key: "self_attn") var fullAttention: Drama3FullAttention?
     @ModuleInfo(key: "input_layernorm") var inputNorm: RMSNorm
     @ModuleInfo(key: "post_attention_layernorm") var postAttentionNorm: RMSNorm
-    @ModuleInfo(key: "mlp") var mlp: Drama3SparseMoE
+    @ModuleInfo(key: "mlp") var mlp: Module & UnaryLayer
 
     /// Single-token decode, traced once and replayed so MLX fuses the elementwise work between
     /// matmuls. Linear layers: [x, conv, recurrent] -> [h, conv, recurrent]. Full-attention layers
@@ -384,7 +385,12 @@ final class Drama3BackboneLayer: Module {
         }
         _inputNorm.wrappedValue = RMSNorm(dimensions: config.hiddenSize, eps: config.rmsNormEps)
         _postAttentionNorm.wrappedValue = RMSNorm(dimensions: config.hiddenSize, eps: config.rmsNormEps)
-        _mlp.wrappedValue = Drama3SparseMoE(config)
+        switch config.mlp {
+        case .mixtureOfExperts(let moe):
+            _mlp.wrappedValue = Drama3SparseMoE(hiddenSize: config.hiddenSize, moe)
+        case .dense(let intermediateSize):
+            _mlp.wrappedValue = Drama3DenseMLP(dimensions: config.hiddenSize, hiddenDimensions: intermediateSize)
+        }
         super.init()
     }
 

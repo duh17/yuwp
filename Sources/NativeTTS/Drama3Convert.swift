@@ -30,6 +30,9 @@ public enum Drama3Convert {
             throw Drama3Error.missingWeights("\(source.path) is not an official Drama 3 checkpoint (config.json + codec.pth)")
         }
         let config = try Drama3Config.load(directory: source)
+        guard case .mixtureOfExperts(let moe) = config.backbone.mlp else {
+            throw Drama3Error.invalidConfig("Drama 3 backbone must be a mixture of experts")
+        }
         let fm = FileManager.default
         try fm.createDirectory(at: output, withIntermediateDirectories: true)
 
@@ -56,8 +59,8 @@ public enum Drama3Convert {
             let prefix = "model.language_model.layers.\(layer).mlp.experts"
             for projection in ["gate_proj", "up_proj", "down_proj"] {
                 var experts: [MLXArray] = []
-                experts.reserveCapacity(config.backbone.expertCount)
-                for expert in 0 ..< config.backbone.expertCount {
+                experts.reserveCapacity(moe.expertCount)
+                for expert in 0 ..< moe.expertCount {
                     let weightKey = "\(prefix).\(expert).\(projection).weight"
                     let scaleKey = "\(prefix).\(expert).\(projection).weight_scale_inv"
                     guard let weight = sourceTensors[weightKey], let scale = sourceTensors[scaleKey] else {

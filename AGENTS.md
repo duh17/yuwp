@@ -94,7 +94,7 @@ appcast URL or public key with `YUWP_SPARKLE_FEED_URL` or
 | NativeASR/ASRModelRegistry.swift | Model families, declared capabilities, `BatchASRTranscriber` (batch role API) |
 | NemotronTranscribe/ | Nemotron 3.5 Transcribe batch family: NeMo mel, speech + Sortformer experts, Nemotron-H decoder, CTC timestamp head + NeMo-parity aligner |
 | NativeASR/SmartTurn.swift | Smart Turn v3.2 end-of-turn scorer (Accelerate log-mel + Core ML on the Neural Engine) for `semantic_vad` |
-| FishRealtime/ | Fish Realtime1 Thinker: causal streaming AuT encoder (reuses the Qwen3-ASR layers), Drama 3 backbone, live session, `convert-realtime1` / `converse` in yuwp-tts |
+| FishRealtime/ | Fish Realtime1 Thinker: causal streaming AuT encoder (reuses the Qwen3-ASR layers), Drama 3 backbone, live session, `convert-realtime1` / `converse` in yuwp-tts. `Atd*`: Realtime1-Mini-ATD turn detector (same encoder, dense backbone, ported decode chain), `atd` in yuwp-tts |
 | NativeMusic/ | YuE2 music: tokenizer, AR score/semantic decode, NAR flow matching, Oobleck VAE |
 | yuwp-music/main.swift | Music CLI: generate, render (re-solve saved tokens), decode |
 

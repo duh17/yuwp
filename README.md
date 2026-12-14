@@ -353,6 +353,19 @@ hf download fishaudio/realtime1-mini-thinker
 
 Sampling uses the live voice-agent defaults (`temperature 0.6, top_p 0.9, top_k 30`). Without `--voice`, the first sentence's Drama 3 voice is the reference for the rest of the reply. `--json` reports per-block encode and prefill times, time to first token, first spoken token and first audio, decode speed, Drama 3 real-time factor, and memory. `--warmup` runs the turn once first and reports it as `cold`. `scripts/realtime1_parity.py` compares mel, encoder rows, prompt IDs and first-token logits with the PyTorch reference (`converse --dump`; `--thinker` may be the bf16 snapshot). The weights use the Fish Audio Community License.
 
+#### Turn detection (Realtime1-Mini-ATD)
+
+`yuwp-tts atd` runs [Fish Audio Realtime1-Mini-ATD](https://huggingface.co/fishaudio/realtime1-mini-atd), the suite's streaming turn detector, straight from the official bf16 snapshot (no conversion). Every 320 ms of 16 kHz user audio, plus whether the assistant is speaking, yields one turn event: user silent or speaking, third-party sound, turn taken (barge-in), backchannel, eager end of turn, turn resumed, or end of turn. The model's decode chain (two-chunk aggregator, turn state machine, soft and hard context resets) and the 4-chunk silence preroll run as in the reference `streaming_engine.py`:
+
+```bash
+hf download fishaudio/realtime1-mini-atd
+S=~/.cache/huggingface/hub/models--fishaudio--realtime1-mini-atd/snapshots/<rev>
+.build/out/Products/Release/yuwp-tts atd --model $S --input $S/examples/sample_speech.wav \
+  --verify-fixture $S/examples/reference_chunks_preroll4.jsonl [--reply 2.0-5.5] [--json]
+```
+
+It prints each chunk whose raw or decoded token is an event, and the step latency. `--reply A-B` marks when the assistant speaks; `--verify-fixture` checks a run against a reference JSONL as `quickstart.py --verify-fixture` does (the multi-turn fixture needs `--soft-reset-chunks 40 --hard-reset-chunks 50 --reply 6.4-9.6 --reply 16.0-17.6`). On a Mac Studio M3 Ultra a chunk takes about 31 ms (mel, encoder, 8-token prefill, decode chain) with about 10 GB resident. The weights use the Fish Audio Community License.
+
 #### Speech-to-speech socket
 
 The Drama 3 `serve` also answers `GET /v1/realtime` (WebSocket) with an OpenAI Realtime speech-to-speech session: the Thinker listens and answers, Drama 3 speaks. The Thinker comes from `--thinker <dir>`, or by default from `~/Library/Application Support/Yuwp/models/realtime1-thinker-mlx-8bit` when it is installed. It loads on the first connection, before `session.created`, and stays resident next to Drama 3 (about 83 GB footprint for both 8-bit models on a Mac Studio). Without a Thinker the endpoint answers 503; an upgrade whose `Origin` header is not a loopback origin (`localhost`, `127.0.0.1`, `[::1]`), as a browser page elsewhere would send, gets 403; `?intent=transcription` gets a 400 pointing to yuwp-asr.

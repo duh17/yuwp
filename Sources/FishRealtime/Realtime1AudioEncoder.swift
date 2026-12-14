@@ -78,7 +78,8 @@ final class Realtime1EncoderCache {
 
 /// The causal conversion of the Qwen3-Omni AuT encoder: the Qwen3-ASR conv stem, layers and projector
 /// with RoPE instead of sinusoidal positions and a past-only sliding window instead of bidirectional
-/// chunks. Each 1 s conv block is encoded once against the cached window and never revised.
+/// chunks. The Thinker encodes each 1 s conv block once against the cached window and never revises
+/// it; the ATD encodes a fresh 3 s window of three blocks every chunk.
 final class Realtime1AudioEncoder: Module {
     let config: AudioEncoderConfig
     let window: Int
@@ -95,13 +96,13 @@ final class Realtime1AudioEncoder: Module {
     @ModuleInfo var proj1: Linear
     @ModuleInfo var proj2: Linear
 
-    init(_ config: Realtime1Config) {
-        let encoder = config.encoder
+    init(_ config: Realtime1EncoderConfig) {
+        let encoder = config.layers
         self.config = encoder
-        window = config.encoderWindow
-        ropeBase = config.encoderRopeBase
+        window = config.window
+        ropeBase = config.ropeBase
         let headDim = encoder.dModel / encoder.encoderAttentionHeads
-        inverseFrequencies = (0 ..< headDim / 2).map { 1 / pow(config.encoderRopeBase, Float(2 * $0) / Float(headDim)) }
+        inverseFrequencies = (0 ..< headDim / 2).map { 1 / pow(config.ropeBase, Float(2 * $0) / Float(headDim)) }
         let channels = encoder.downsampleHiddenSize
         _conv2d1.wrappedValue = Conv2d(inputChannels: 1, outputChannels: channels, kernelSize: IntOrPair(3), stride: IntOrPair(2), padding: IntOrPair(1))
         _conv2d2.wrappedValue = Conv2d(inputChannels: channels, outputChannels: channels, kernelSize: IntOrPair(3), stride: IntOrPair(2), padding: IntOrPair(1))
@@ -125,23 +126,27 @@ final class Realtime1AudioEncoder: Module {
         Realtime1EncoderCache(layers: layers.count)
     }
 
-    /// Projected audio rows [tokens, outputDim] for one conv block of `frames` [n <= 100, 128] mel frames.
-    /// A short final block after full ones is zero-padded to a full block, as the reference pads it
-    /// inside its batch.
+    /// Projected audio rows [tokens, outputDim] for `frames` [n, 128] mel frames: one conv block
+    /// (n <= 100) or several full ones (n a multiple of 100), each convolved on its own as the
+    /// reference packs them. A short final block after full ones is zero-padded to a full block, as
+    /// the reference pads it inside its batch.
     func callAsFunction(block frames: MLXArray, cache: Realtime1EncoderCache) -> MLXArray {
         let count = frames.dim(0)
-        let tokens = Self.strided(count)
+        let blockFrames = Realtime1Config.blockFrames
+        precondition(count <= blockFrames || count % blockFrames == 0, "several conv blocks must all be full")
+        let blocks = max(1, count / blockFrames)
+        let tokens = blocks * Self.strided(min(count, blockFrames))
         var x = frames.asType(conv2d1.weight.dtype)
-        if count < Realtime1Config.blockFrames, cache.position > 0 {
-            x = padded(x, widths: [IntOrPair((0, Realtime1Config.blockFrames - count)), IntOrPair((0, 0))])
+        if count < blockFrames, cache.position > 0 {
+            x = padded(x, widths: [IntOrPair((0, blockFrames - count)), IntOrPair((0, 0))])
         }
-        // [1, mels, time, 1] (NHWC), like the Qwen3-ASR stem.
-        x = x.transposed(1, 0)[.newAxis, 0..., 0..., .newAxis]
+        // [blocks, mels, time, 1] (NHWC), like the Qwen3-ASR stem.
+        x = x.reshaped(blocks, -1, x.dim(1)).transposed(0, 2, 1)[0..., 0..., 0..., .newAxis]
         x = gelu(conv2d1(x))
         x = gelu(conv2d2(x))
         x = gelu(conv2d3(x))
         let (freq, time, channels) = (x.dim(1), x.dim(2), x.dim(3))
-        var h = convOut(x.transposed(0, 2, 3, 1).reshaped(1, time, channels * freq))[0..., ..<tokens]
+        var h = convOut(x.transposed(0, 2, 3, 1).reshaped(1, blocks * time, channels * freq))[0..., ..<tokens]
 
         let offset = cache.position
         let (cosines, sines) = rotary(offset: offset, count: tokens)

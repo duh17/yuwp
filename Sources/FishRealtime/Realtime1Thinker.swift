@@ -11,7 +11,7 @@ final class Realtime1ThinkerModel: Module {
     @ModuleInfo(key: "lm_head") var lmHead: Linear
 
     init(_ config: Realtime1Config) {
-        _audioEncoder.wrappedValue = Realtime1AudioEncoder(config)
+        _audioEncoder.wrappedValue = Realtime1AudioEncoder(config.encoder)
         _backbone.wrappedValue = Drama3Backbone(config.backbone)
         _lmHead.wrappedValue = Linear(config.backbone.hiddenSize, config.backbone.vocabularySize, bias: false)
         super.init()

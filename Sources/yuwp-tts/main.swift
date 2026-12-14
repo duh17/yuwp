@@ -97,6 +97,7 @@ func parseOptions(_ args: [String]) -> TTSTestOptions {
                    yuwp-tts convert-drama3 --src <fishaudio/drama-3 dir> --out <mlx-dir> [--bits 8|4]
                    yuwp-tts convert-realtime1 --src <fishaudio/realtime1-mini-thinker dir> --out <mlx-dir> [--bits 8|4]
                    yuwp-tts converse --thinker <realtime1-mlx-dir> --model <drama3-mlx-dir> --input <wav> --out <wav> [--voice <id>] [--json]
+                   yuwp-tts atd --model <fishaudio/realtime1-mini-atd dir> --input <wav> [--reply A-B] [--json]
 
             Options:
               --text <text>                Text to synthesize (Qwen3-TTS) or instruction (AuK)
@@ -1470,6 +1471,15 @@ if rawArgs.first == "convert-realtime1" {
 if rawArgs.first == "converse" {
     do {
         try await runConverse(Array(rawArgs.dropFirst()))
+        exit(0)
+    } catch {
+        fputs("Error: \(error.localizedDescription)\n", stderr)
+        exit(1)
+    }
+}
+if rawArgs.first == "atd" {
+    do {
+        try runAtd(Array(rawArgs.dropFirst()))
         exit(0)
     } catch {
         fputs("Error: \(error.localizedDescription)\n", stderr)

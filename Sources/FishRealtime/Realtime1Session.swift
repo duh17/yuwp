@@ -125,8 +125,8 @@ public final class Realtime1Session {
     public func feed(_ samples: [Float]) throws -> [Realtime1BlockTiming] {
         guard var audio = openAudio else { throw Realtime1Error.invalidInput("no spoken user message is open") }
         let encoderTokens = Realtime1Config.tokensPerBlock * ((audio.mel.sampleCount + samples.count) / Realtime1Config.sampleRate + 1)
-        guard encoderTokens <= thinker.config.encoderMaxPositions else {
-            throw Realtime1Error.invalidInput("user audio exceeds the encoder's \(thinker.config.encoderMaxPositions) positions")
+        guard encoderTokens <= thinker.config.encoder.maxPositions else {
+            throw Realtime1Error.invalidInput("user audio exceeds the encoder's \(thinker.config.encoder.maxPositions) positions")
         }
         if let frames = audio.mel.append(samples) {
             audio.pendingFrames = audio.pendingFrames.map { concatenated([$0, frames], axis: 0) } ?? frames
