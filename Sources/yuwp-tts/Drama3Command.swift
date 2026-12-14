@@ -166,6 +166,9 @@ func runDrama3Serve(options: TTSTestOptions) async throws {
     guard options.transport == "http" else {
         throw Drama3Error.invalidInput("Drama 3 serve supports --transport http only")
     }
+    guard let captionsEndpoint = realtimeCaptionsEndpoint(options.captionsEndpoint) else {
+        throw Drama3Error.invalidInput("--captions-endpoint must be a ws:// URL on this Mac (localhost, 127.0.0.1 or [::1])")
+    }
     let loadStart = Date()
     let engine = try await Drama3Engine.load(directory: URL(fileURLWithPath: modelPath).standardizedFileURL)
     var sampling = Drama3Sampling()
@@ -184,7 +187,9 @@ func runDrama3Serve(options: TTSTestOptions) async throws {
         defaultMaxFramesIsExplicit: options.maxTokens != nil,
         defaultStreamingInterval: options.streamingInterval
     )
-    let realtime = RealtimeVoiceServer(state: state, thinkerURL: realtimeThinkerURL(options.thinkerPath))
+    let realtime = RealtimeVoiceServer(
+        state: state, thinkerURL: realtimeThinkerURL(options.thinkerPath), captionsEndpoint: captionsEndpoint
+    )
     fputs("\(engine.modelName) ready on \(options.host):\(options.port) (loaded in \(String(format: "%.1f", state.loadSeconds))s)\n", stderr)
     startHTTPServer(
         config: HTTPServerConfig(host: options.host, port: options.port),

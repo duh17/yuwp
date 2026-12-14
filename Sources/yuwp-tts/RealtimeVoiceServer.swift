@@ -29,8 +29,8 @@ final class RealtimeVoiceServer: @unchecked Sendable {
     private let loader: ThinkerVoiceLoader
     private let sockets: RealtimeSocketServer
 
-    init(state: Drama3HTTPState, thinkerURL: URL?) {
-        let loader = ThinkerVoiceLoader(state: state, thinkerURL: thinkerURL)
+    init(state: Drama3HTTPState, thinkerURL: URL?, captionsEndpoint: URL) {
+        let loader = ThinkerVoiceLoader(state: state, thinkerURL: thinkerURL, captionsEndpoint: captionsEndpoint)
         self.loader = loader
         sockets = RealtimeSocketServer(
             maxConnections: Self.maxConnections, label: "realtime voice", log: { realtimeLog($0) }
@@ -111,12 +111,15 @@ final class ThinkerVoiceRuntime: @unchecked Sendable {
 final class ThinkerVoiceLoader: @unchecked Sendable {
     let state: Drama3HTTPState
     let thinkerURL: URL?
+    /// yuwp-asr's transcription socket, for live captions.
+    let captionsEndpoint: URL
     private let lock = NSLock()
     private var runtime: ThinkerVoiceRuntime?
 
-    init(state: Drama3HTTPState, thinkerURL: URL?) {
+    init(state: Drama3HTTPState, thinkerURL: URL?, captionsEndpoint: URL) {
         self.state = state
         self.thinkerURL = thinkerURL
+        self.captionsEndpoint = captionsEndpoint
     }
 
     /// The loaded runtime; the first caller loads it (others wait). A failed load is retried by
@@ -168,6 +171,7 @@ final class ThinkerVoiceLoader: @unchecked Sendable {
             }
         }
         let state = state
+        let captionsEndpoint = captionsEndpoint
         return RealtimeVoiceSession(
             engine: ThinkerVoiceEngine(runtime: runtime, state: state),
             scorer: SileroRealtimeScorer(vad: runtime.vad, lock: runtime.vadLock),
@@ -179,6 +183,9 @@ final class ThinkerVoiceLoader: @unchecked Sendable {
             },
             sendText: { connection.sendText($0) },
             sendBinary: { connection.sendBinary($0) },
+            makeCaptions: { emit in
+                RealtimeCaptionRelay(endpoint: captionsEndpoint, emit: emit, log: { realtimeLog($0) })
+            },
             log: { realtimeLog($0) }
         )
     }

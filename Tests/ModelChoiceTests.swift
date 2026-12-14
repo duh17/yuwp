@@ -443,10 +443,19 @@ struct ModelChoiceTests {
     @Test func realtimeTranscriptionModelPicksTheItemsStopPass() throws {
         let server = TestServer(discovered: [nano()])
         let sid = server.manager.createRealtimeItem(
-            language: nil, systemContext: "Vocabulary: Yuwp", model: "cohere-transcribe-2-nano"
+            language: nil, systemContext: "Vocabulary: Yuwp", model: "cohere-transcribe-2-nano", liveLanguages: nil
         )
         let stopped = try #require(server.manager.stop(sid))
         #expect(stopped["batch_model"] as? String == "cohere-transcribe-2-nano")
+    }
+
+    /// A realtime session runs live only on a Cohere model already in memory: asking never loads one.
+    @Test func liveItemsNeedAnAlreadyLoadedCohereModel() {
+        let server = TestServer(discovered: [nano()])
+        #expect(server.manager.liveRefusal(model: nil) != nil)
+        #expect(server.manager.liveRefusal(model: "not-a-model") != nil)
+        #expect(server.manager.liveRefusal(model: "cohere-transcribe-2-nano")?.contains("not loaded") == true)
+        #expect(server.loads.names.isEmpty)
     }
 
     /// Hints a stop-pass model cannot read do not reach the final text, so create

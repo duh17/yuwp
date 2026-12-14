@@ -4,6 +4,7 @@ import Darwin
 import Glibc
 #endif
 import ASRIPC
+import CohereTranscribe
 import Foundation
 import MLX
 import NativeASR
@@ -167,6 +168,9 @@ private final class ManagedStreamingSession: @unchecked Sendable {
     var batchRole: SessionBatchRole?
     /// The model the session asked for its stop pass; nil keeps the configured one.
     var stopModel: InstalledASRModel?
+    /// The loaded model a realtime item runs live on instead of the live role, held
+    /// for the session's lifetime.
+    var liveLease: ASRModelLease?
 
     init(
         session: any LiveTranscriptionSession,
@@ -333,15 +337,56 @@ final class StreamingSessionManager: @unchecked Sendable {
 
     /// Realtime item session: `systemContext` is the R2T2 system message verbatim,
     /// and no first-partial preview runs. Without one, the dictionary is the vocabulary.
-    func createRealtimeItem(language: String?, systemContext: String?, model: String?) -> String {
+    /// `liveLanguages` (non-nil) runs the item live on `model`, the languages the
+    /// item may be in (`liveRefusal` approved it).
+    func createRealtimeItem(
+        language: String?, systemContext: String?, model: String?, liveLanguages: [String]?
+    ) -> String {
         makeSession(
             language: language,
             contextualStrings: systemContext == nil ? defaultHints?.phrases() ?? [] : [],
             systemContext: systemContext,
             endpointingMs: nil,
             previewsFirstPartial: false,
-            model: model
+            model: model,
+            liveLanguages: liveLanguages
         ).sessionID
+    }
+
+    /// Why a realtime session cannot run its items live on `name`; nil when it can:
+    /// Cohere Transcribe 2, already in memory (the batch role or `--keep-loaded`),
+    /// so no session loads a second copy.
+    func liveRefusal(model name: String?) -> String? {
+        guard let name, let model = models.model(named: name) else {
+            return "transcription.yuwp_live needs transcription.model to name an installed model, such as cohere-transcribe-2."
+        }
+        guard model.descriptor.family == .cohereTranscribe2 else {
+            return "\(model.id) cannot run live per session; only Cohere Transcribe 2 can."
+        }
+        guard models.isLoaded(model) else {
+            return "\(model.id) is not loaded on this server; load it as --batch-model or --keep-loaded."
+        }
+        return nil
+    }
+
+    /// A live session on the loaded Cohere model `name`, its stop pass on the same model;
+    /// nil when the model is no longer in memory. Never loads a model.
+    private func makeCohereLiveSession(
+        model name: String?, language: String?, languages: [String]
+    ) -> (session: any LiveTranscriptionSession, lease: ASRModelLease)? {
+        guard liveRefusal(model: name) == nil, let name, let model = models.model(named: name) else { return nil }
+        inferenceLock.lock()
+        defer { inferenceLock.unlock() }
+        // Evictions run under the inference lock: a model loaded now stays for the lease.
+        guard models.isLoaded(model), let lease = try? models.lease(model),
+              let cohere = lease.transcriber as? CohereTranscriber
+        else { return nil }
+        let session = cohere.makeLiveSession(
+            config: streamConfig, language: language,
+            suppressing: CohereSuppressedScripts(allowing: languages + (language.map { [$0] } ?? [])),
+            finalPass: batchRetranscribeEnabled
+        )
+        return (session, lease)
     }
 
     /// Session `model` values already reported as ignored, at most
@@ -388,10 +433,32 @@ final class StreamingSessionManager: @unchecked Sendable {
         systemContext: String?,
         endpointingMs: Int?,
         previewsFirstPartial: Bool,
-        model: String?
+        model: String?,
+        liveLanguages: [String]? = nil
     ) -> SessionCreateResult {
         let sid = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12).lowercased())
         let language = effectiveLanguageHint(language)
+        if let liveLanguages {
+            if let live = makeCohereLiveSession(model: model, language: language, languages: liveLanguages) {
+                let managedSession = ManagedStreamingSession(
+                    session: live.session,
+                    startedAt: Date(),
+                    language: language,
+                    contextualStrings: [],
+                    previewsFirstPartial: false,
+                    endpoint: nil,
+                    recordsAudio: recordingConfiguration.enabled
+                )
+                managedSession.liveLease = live.lease
+                stateLock.lock()
+                sessions[sid] = managedSession
+                stateLock.unlock()
+                log("Session created: \(sid) live_model=\(InstalledASRModel(descriptor: live.lease.transcriber.descriptor).id) "
+                    + "languages=\(liveLanguages.joined(separator: ","))")
+                return SessionCreateResult(sessionID: sid, contextApplied: false)
+            }
+            log("Session \(sid): \(model ?? "-") is no longer loaded; the item runs on the live model")
+        }
         // The stop-time final pass runs on the batch role when that pass is on,
         // and on nothing when `--disable-batch-retranscribe` turned it off. The
         // batch role is the live model unless `--batch-model` names another, and

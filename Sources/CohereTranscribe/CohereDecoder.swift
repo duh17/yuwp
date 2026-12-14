@@ -38,6 +38,8 @@ struct CohereDecoder {
     private let compiledStep: ([MLXArray]) -> [MLXArray]
     /// The tied LM head (the token embedding, which stays dense for lookups).
     private let head: CohereDecoderMatrix
+    /// One zero byte per vocabulary row: the argmax mask of a decode that suppresses nothing.
+    let noSuppression: MLXArray
 
     /// `quantization`: every decoder matrix quantized at load, for the prompt
     /// and the step alike; the cross-attention keys and values, computed once
@@ -60,6 +62,7 @@ struct CohereDecoder {
                 config: config, prefix: "\(prefix).layers.\($0)", weights: weights, quantization: quantization)
         }
         head = CohereDecoderMatrix(tokens, quantization: quantization)
+        noSuppression = MLXArray.zeros([tokens.dim(0)], dtype: .uint8)
         let finalNorm = try weights.rmsNorm(prefix + ".final_norm", eps: config.rmsNormEps)
         self.finalNorm = finalNorm
         let kernels = CohereDecoderKernels(config: config)
@@ -84,7 +87,17 @@ struct CohereDecoder {
     /// Every tensor the decoder holds; `load` evaluates all of them.
     var tensors: [MLXArray] {
         [tokens, crossKeyValues, crossKeyNormWeights] + bridge.tensors + layers.flatMap(\.tensors) + finalNorm.tensors
-            + head.tensors + kernels.tensors
+            + head.tensors + kernels.tensors + [noSuppression]
+    }
+
+    /// Rows of the LM head: the token ids the argmax picks from.
+    var vocabularySize: Int { tokens.dim(0) }
+
+    /// The argmax mask that never picks `tokenIDs`: one byte per vocabulary row.
+    func suppressionMask(_ tokenIDs: [Int]) -> MLXArray {
+        var bytes = [UInt8](repeating: 0, count: vocabularySize)
+        for id in tokenIDs where bytes.indices.contains(id) { bytes[id] = 1 }
+        return MLXArray(bytes)
     }
 
     /// Positions the self-attention cache holds: the whole generated sequence.
@@ -124,8 +137,11 @@ struct CohereDecoder {
     // MARK: - Forward
 
     /// The greedy token after the prompt `inputIDs` (into an empty `cache`), on
-    /// the device and packed as `step` takes it.
-    func prefill(_ inputIDs: [Int32], cache: inout CohereDecoderCache, cross: CrossState) -> MLXArray {
+    /// the device and packed as `step` takes it. `suppressed` (`suppressionMask`,
+    /// default `noSuppression`) names tokens the argmax never picks.
+    func prefill(
+        _ inputIDs: [Int32], cache: inout CohereDecoderCache, cross: CrossState, suppressed: MLXArray? = nil
+    ) -> MLXArray {
         precondition(cache.offset == 0, "prefill expects an empty cache")
         let ids = MLXArray(inputIDs)
         let length = ids.dim(0)
@@ -142,25 +158,31 @@ struct CohereDecoder {
         }
         cache.offset = length
         let lastHidden = hidden[0, length - 1, 0...]
-        return kernels.argmaxToken(head, lastHidden, norm: finalNorm) + writeDep
+        return kernels.argmaxToken(head, lastHidden, norm: finalNorm, suppressed: suppressed ?? noSuppression)
+            + writeDep
     }
 
     /// The greedy token after `token` (packed, on the device), whose position is
     /// `cache.offset`: the step's kernels, with no host round trip.
-    func step(_ token: MLXArray, cache: inout CohereDecoderCache, cross: CrossState) -> MLXArray {
+    func step(
+        _ token: MLXArray, cache: inout CohereDecoderCache, cross: CrossState, suppressed: MLXArray? = nil
+    ) -> MLXArray {
         #if DEBUG
         cache.verifyLayout()
         #endif
         let positions = MLXArray([Int32(cache.offset), Int32(cross.frames)])
         cache.offset += 1
-        return compiledStep([token, positions, cross.paddedKeys, cross.paddedValues, cache.keys, cache.values])[0]
+        return compiledStep([
+            token, positions, cross.paddedKeys, cross.paddedValues, cache.keys, cache.values,
+            suppressed ?? noSuppression,
+        ])[0]
     }
 
     /// `step`'s graph, traced once per cross-attention capacity and replayed:
     /// building 8 custom kernels per layer on the host each step costs about
     /// as much as the GPU's step. Inputs: the packed token, `[offset, frames]`,
-    /// the stacked cross-attention keys and values, and the stacked
-    /// self-attention cache keys and values.
+    /// the stacked cross-attention keys and values, the stacked self-attention
+    /// cache keys and values, and the argmax's suppression mask.
     private static func compiledStep(
         layers: [CohereDecoderLayer], kernels: CohereDecoderKernels, table: MLXArray, head: CohereDecoderMatrix,
         finalNorm: CohereRMSNorm
@@ -180,7 +202,7 @@ struct CohereDecoder {
                 ))
             }
             guard case .hidden(let hidden) = input else { preconditionFailure("a decoder has layers") }
-            return [kernels.argmaxToken(head, hidden, norm: finalNorm)]
+            return [kernels.argmaxToken(head, hidden, norm: finalNorm, suppressed: inputs[6])]
         }
     }
 

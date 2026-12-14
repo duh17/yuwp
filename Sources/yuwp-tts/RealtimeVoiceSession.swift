@@ -4,7 +4,9 @@ import YuwpRealtimeSupport
 
 // One OpenAI Realtime speech-to-speech session (`/v1/realtime` on the Drama 3 server): the
 // Fish Realtime1 Thinker listens and answers, Drama 3 speaks. Server VAD (or semantic VAD)
-// takes turns; the user's speech is fed to the Thinker in 1 s blocks while they talk.
+// takes turns; the user's speech is fed to the Thinker in 1 s blocks while they talk. When the
+// client asks for transcription, the same turn audio also goes to `RealtimeCaptioning` for live
+// captions, which are display only.
 //
 // The socket reader runs `handle`: VAD and event bookkeeping happen there, under `lock`.
 // Model work runs in order on the session's serial `worker` queue through the engine. Every
@@ -52,6 +54,8 @@ struct RealtimeVoiceConfig: Equatable {
     var inputBinary = false
     var outputBinary = false
     var turnDetection = RealtimeTurnDetection()
+    /// `audio.input.transcription` set: the user's turns get live captions.
+    var transcription = false
 
     static let outputRate = 24_000
 
@@ -62,6 +66,7 @@ struct RealtimeVoiceConfig: Equatable {
         var input: [String: Any] = [
             "format": ["type": "audio/pcm", "rate": inputRate] as [String: Any],
             "turn_detection": turnDetection.json,
+            "transcription": transcription ? [String: Any]() : NSNull(),
         ]
         if inputBinary { input["transport"] = "binary" }
         return [
@@ -75,7 +80,7 @@ struct RealtimeVoiceConfig: Equatable {
     }
 
     /// Applies a `session.update` payload. Nothing is applied on error. Fields this server does
-    /// not use (transcription, noise reduction, tool choice) are ignored.
+    /// not use (the transcription model, noise reduction, tool choice) are ignored.
     static func applying(
         update event: [String: Any],
         to current: RealtimeVoiceConfig,
@@ -176,6 +181,12 @@ struct RealtimeVoiceConfig: Equatable {
         switch parseTransport(input["transport"], param: "session.audio.input.transport") {
         case .success(let binary): if let binary { config.inputBinary = binary }
         case .failure(let error): return error
+        }
+        if let raw = input["transcription"] {
+            guard raw is NSNull || raw is [String: Any] else {
+                return .init("transcription must be an object or null.", code: "invalid_type", param: "session.audio.input.transcription")
+            }
+            config.transcription = !(raw is NSNull)
         }
         if let raw = input["turn_detection"] {
             switch parseTurnDetection(raw, param: "session.audio.input.turn_detection", semanticVADAvailable: semanticVADAvailable) {
@@ -351,6 +362,8 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
     private let voiceExists: (String) -> Bool
     private let defaultVoice: String?
     private let log: @Sendable (String) -> Void
+    /// Opens live captions; the closure it gets sends a caption event on this socket.
+    private let makeCaptions: (@Sendable (@escaping @Sendable (String, [String: Any]) -> Void) -> any RealtimeCaptioning)?
     private let sessionID = "sess_" + RealtimeWire.randomID()
     private let worker = DispatchQueue(label: "yuwp.realtime.voice")
 
@@ -366,6 +379,8 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
     /// Turn audio not yet handed to the worker; it goes in 1 s blocks.
     private var feedBuffer: [Float] = []
     private var activeResponse: Response?
+    /// Live captions, while the client asks for transcription.
+    private var captions: (any RealtimeCaptioning)?
     /// Function calls this session's responses made, by call ID.
     private var callIDs: Set<String> = []
 
@@ -380,6 +395,7 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
         voiceExists: @escaping (String) -> Bool,
         sendText: @escaping @Sendable (String) -> Void,
         sendBinary: @escaping @Sendable (Data) -> Void,
+        makeCaptions: (@Sendable (@escaping @Sendable (String, [String: Any]) -> Void) -> any RealtimeCaptioning)? = nil,
         log: @escaping @Sendable (String) -> Void = { _ in }
     ) {
         self.engine = engine
@@ -389,6 +405,7 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
         self.voiceExists = voiceExists
         self.sendText = sendText
         self.sendBinary = sendBinary
+        self.makeCaptions = makeCaptions
         self.log = log
         tracker = RealtimeTurnTracker(config.turnDetection)
     }
@@ -405,6 +422,8 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
         lock.lock()
         closed = true
         activeResponse?.cancelled = true
+        captions?.close()
+        captions = nil
         lock.unlock()
     }
 
@@ -488,6 +507,12 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
             }
         }
         config = updated
+        if !config.transcription {
+            captions?.close()
+            captions = nil
+        } else if captions == nil, let makeCaptions {
+            captions = makeCaptions { [weak self] type, fields in self?.emitCaption(type, fields) }
+        }
         emit("session.updated", ["session": config.sessionJSON(id: sessionID, defaultVoice: defaultVoice)])
     }
 
@@ -552,6 +577,7 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
             case .speechStarted(let startSample):
                 userSpeechStarted(atSample: startSample)
             case .audio(let audio):
+                captions?.append(audio)
                 feedBuffer.append(contentsOf: audio)
                 if feedBuffer.count >= Self.sampleRate { flushFeed() }
             case .speechStopped(let endSample):
@@ -573,6 +599,7 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
             "audio_start_ms": startSample * 1_000 / Self.sampleRate,
             "item_id": itemID,
         ])
+        captions?.beginTurn(itemID: itemID)
         worker.async { [self] in
             userTurnFailed = false
             do { try engine.beginUserTurn() } catch {
@@ -606,6 +633,7 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
             "item_id": itemID,
         ])
         lastCommittedItemID = itemID
+        captions?.endTurn()
         worker.async { [self] in
             guard !userTurnFailed else { return }
             do { try engine.finishUserTurn() } catch {
@@ -743,6 +771,12 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         emitError(.init(error.localizedDescription, code: "server_error"), clientEventID: nil)
+    }
+
+    private func emitCaption(_ type: String, _ fields: [String: Any]) {
+        lock.lock()
+        defer { lock.unlock() }
+        emit(type, fields)
     }
 
     private func emitError(_ error: RealtimeEventError, clientEventID: String?) {

@@ -429,8 +429,14 @@ struct CohereTranscribeTests {
         xVals[1] = 5_000.0
         let x = MLXArray(xVals).asType(.bfloat16)
         let norm = CohereRMSNorm(weight: MLXArray([Float](repeating: 156.0, count: cols)).asType(.bfloat16), eps: 1e-5)
-        let picked = CohereDecoder.tokenID(kernels.argmaxToken(q4Head, x, norm: norm).item(UInt32.self))
+        let none = MLXArray.zeros([rows], dtype: .uint8)
+        let picked = CohereDecoder.tokenID(kernels.argmaxToken(q4Head, x, norm: norm, suppressed: none).item(UInt32.self))
         #expect(picked == winner)
+        // A suppressed row never wins, however large its logit.
+        var mask = [UInt8](repeating: 0, count: rows)
+        mask[winner] = 1
+        let masked = kernels.argmaxToken(q4Head, x, norm: norm, suppressed: MLXArray(mask))
+        #expect(CohereDecoder.tokenID(masked.item(UInt32.self)) != winner)
 
         // 2) Unnormalized TG_CACHE residualProduct with extreme activation magnitude.
         var bigX = [Float](repeating: 100.0, count: cols)
@@ -931,6 +937,42 @@ struct CohereTranscribeTests {
             hidden: hidden, encodedFrames: frames, language: "zh", maxNewTokens: 8
         ).tokens
         #expect(named == coded, "the live decode ignored the language name")
+    }
+
+    /// Suppressing a script keeps it out of the greedy decode; suppressing nothing is
+    /// the unchanged decode.
+    @Test(.enabled(if: !CohereCheckpoint.available.isEmpty), arguments: CohereCheckpoint.available)
+    func suppressedScriptsNeverReachTheTranscript(_ checkpoint: CohereCheckpoint) throws {
+        let transcriber = try checkpoint.loadTranscriber()
+        let request = BatchASRRequest()
+        for (clip, scripts, script) in [
+            ("ja_jp-1744__row_000641.wav", CohereSuppressedScripts.kana, CohereSuppressedScripts.isKana),
+            ("ko_kr-1670__row_000138.wav", CohereSuppressedScripts.hangul, CohereSuppressedScripts.isHangul),
+        ] {
+            let audio = try loadAudioFile(try #require(checkpoint.audio(clip)))
+            let plain = try transcriber.transcribe(audio: audio, request: request).text
+            #expect(plain.contains(where: script), "\(checkpoint.name) \(clip): \(plain)")
+            #expect(try transcriber.transcribe(audio: audio, request: request, suppressing: []).text == plain)
+            let suppressed = try transcriber.transcribe(audio: audio, request: request, suppressing: scripts).text
+            #expect(!suppressed.isEmpty)
+            #expect(!suppressed.contains(where: script), "\(checkpoint.name) \(clip): \(suppressed)")
+        }
+    }
+
+    @Test func suppressedScriptsFollowTheAllowedLanguages() {
+        #expect(CohereSuppressedScripts(allowing: []) == [])
+        #expect(CohereSuppressedScripts(allowing: ["en", "zh"]) == [.kana, .hangul])
+        #expect(CohereSuppressedScripts(allowing: ["zh", "Japanese"]) == [.hangul])
+        #expect(CohereSuppressedScripts(allowing: ["ko-KR"]) == [.kana])
+        #expect(CohereSuppressedScripts(allowing: ["zh", "ja", "ko"]) == [])
+        let both: CohereSuppressedScripts = [.kana, .hangul]
+        #expect(both.suppresses("です"))
+        #expect(both.suppresses("▁カ"))
+        #expect(both.suppresses("한국"))
+        #expect(!both.suppresses("中文"))
+        #expect(!both.suppresses("▁hello"))
+        #expect(!both.suppresses("<0xE3>"))
+        #expect(!CohereSuppressedScripts.hangul.suppresses("です"))
     }
 
     /// Public 11 s speech clip; the README's live numbers use it too.

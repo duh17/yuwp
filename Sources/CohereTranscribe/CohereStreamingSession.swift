@@ -12,7 +12,9 @@
 // a forced commit to the window's new text. A checkpoint without the heads has
 // no boundary: its window drains at the cap. A pause commits nothing, so the cap
 // is enforced on every step and the window re-bases on its context tail; once
-// the window holds no speech, the step decodes nothing at all.
+// the window holds no speech, the step decodes nothing at all. A session that
+// names its languages (`suppressing`) decodes without the scripts none of them
+// writes, in live steps and in a stop pass on this same model.
 //
 // Step latency against the 160 ms cadence is measured in the README, "Cohere
 // Transcribe 2 (experimental live)".
@@ -44,6 +46,8 @@ public final class CohereStreamingSession: LiveTranscriptionSession, @unchecked 
     private let batchTranscriber: (any BatchASRTranscriber)?
     private let config: CohereLiveConfig
     private let language: String?
+    /// Scripts live steps never write, nor the stop pass when it runs on `transcriber`.
+    private let suppressing: CohereSuppressedScripts
     private let stepSamples: Int
     private let windowSamples: Int
     private let contextSamples: Int
@@ -93,12 +97,14 @@ public final class CohereStreamingSession: LiveTranscriptionSession, @unchecked 
         transcriber: CohereTranscriber,
         batchTranscriber: (any BatchASRTranscriber)? = nil,
         config: CohereLiveConfig = CohereLiveConfig(),
-        language: String?
+        language: String?,
+        suppressing: CohereSuppressedScripts = []
     ) {
         self.transcriber = transcriber
         self.batchTranscriber = batchTranscriber
         self.config = config
         self.language = language
+        self.suppressing = suppressing
         stepSamples = Int(config.stepSec * 16_000)
         windowSamples = Int(config.windowSec * 16_000)
         contextSamples = Int(config.contextSec * 16_000)
@@ -212,7 +218,7 @@ public final class CohereStreamingSession: LiveTranscriptionSession, @unchecked 
 
         let (tokens, prefillMs, tokenMs) = transcriber.decodeTokens(
             hidden: encoded.hidden, encodedFrames: encoded.validFrames, language: language,
-            maxNewTokens: maxNewTokens, stopOnRepetition: true
+            maxNewTokens: maxNewTokens, stopOnRepetition: true, suppressing: suppressing
         )
         lastDecodedTokenCount = tokens.count
         let hypothesis = transcriber.decodeText(tokens)
@@ -470,9 +476,10 @@ public final class CohereStreamingSession: LiveTranscriptionSession, @unchecked 
         // transcript stands.
         if let batchTranscriber, !audio.isEmpty, hasSpeech || !separateStopModel {
             attempted = true
-            batchText = try? batchTranscriber.transcribe(
-                audio: audio, request: BatchASRRequest(language: language)
-            ).text
+            let request = BatchASRRequest(language: language)
+            batchText = try? (batchTranscriber === transcriber
+                ? transcriber.transcribe(audio: audio, request: request, suppressing: suppressing)
+                : batchTranscriber.transcribe(audio: audio, request: request)).text
             if separateStopModel {
                 batchText = batchText
                     .map { StablePrefixCommitter.stripMeta($0).trimmingCharacters(in: .whitespacesAndNewlines) }

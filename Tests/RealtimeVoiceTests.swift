@@ -261,12 +261,15 @@ private func pcm(_ value: Float, seconds: Double) -> Data {
     pcm16LittleEndian([Float](repeating: value, count: Int(seconds * 16_000)))
 }
 
-private func makeSession(_ engine: FakeVoiceEngine) -> (RealtimeVoiceSession, Wire) {
+private func makeSession(
+    _ engine: FakeVoiceEngine,
+    captions: (@Sendable (@escaping @Sendable (String, [String: Any]) -> Void) -> any RealtimeCaptioning)? = nil
+) -> (RealtimeVoiceSession, Wire) {
     let wire = Wire()
     let session = RealtimeVoiceSession(
         engine: engine, scorer: LoudnessScorer(), turnScorer: nil, defaultVoice: "elena",
         voiceExists: { $0 == "elena" },
-        sendText: { wire.text($0) }, sendBinary: { wire.binary($0) }
+        sendText: { wire.text($0) }, sendBinary: { wire.binary($0) }, makeCaptions: captions
     )
     session.start()
     // What Oppi's Live Voice adapter sends.
@@ -368,5 +371,230 @@ struct RealtimeVoiceSessionTests {
         #expect(engine.calls.contains("tool:{\"status\":\"delegated\"}"))
         #expect(wire.every("error").count == 1)
         session.close()
+    }
+}
+
+// MARK: - Live captions
+
+/// The transcription server's side of a caption relay: what was sent, and events to answer with.
+private final class FakeCaptionTransport: CaptionTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var sent: [[String: Any]] = []
+    var onText: (@Sendable (String) -> Void)?
+    var onFailure: (@Sendable (String) -> Void)?
+
+    func send(_ text: String) {
+        guard let event = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] else { return }
+        lock.lock()
+        sent.append(event)
+        lock.unlock()
+    }
+
+    func close() {}
+
+    var types: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return sent.compactMap { $0["type"] as? String }
+    }
+
+    var first: [String: Any]? {
+        lock.lock()
+        defer { lock.unlock() }
+        return sent.first
+    }
+
+    func server(_ type: String, _ fields: [String: Any]) {
+        onText?(json(fields.merging(["type": type]) { $1 }))
+    }
+}
+
+/// Caption events the relay emitted, and its log.
+private final class CaptionSink: @unchecked Sendable {
+    private let lock = NSLock()
+    private var events: [(type: String, item: String, transcript: String)] = []
+    private var lines: [String] = []
+
+    func emit(_ type: String, _ fields: [String: Any]) {
+        lock.lock()
+        events.append((type, fields["item_id"] as? String ?? "", fields["transcript"] as? String ?? ""))
+        lock.unlock()
+    }
+
+    func log(_ line: String) {
+        lock.lock()
+        lines.append(line)
+        lock.unlock()
+    }
+
+    var emitted: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return events.map { "\($0.type.replacingOccurrences(of: "conversation.item.input_audio_transcription.", with: "")) \($0.item): \($0.transcript)" }
+    }
+
+    var logged: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return lines
+    }
+}
+
+private func makeRelay() -> (RealtimeCaptionRelay, FakeCaptionTransport, CaptionSink) {
+    let transport = FakeCaptionTransport()
+    let sink = CaptionSink()
+    let relay = RealtimeCaptionRelay(
+        connect: { onText, onFailure in
+            transport.onText = onText
+            transport.onFailure = onFailure
+            return transport
+        },
+        emit: { sink.emit($0, $1) }, log: { sink.log($0) }
+    )
+    return (relay, transport, sink)
+}
+
+private func samples(seconds: Double) -> [Float] {
+    [Float](repeating: 0.2, count: Int(seconds * 16_000))
+}
+
+@Suite("Realtime voice captions")
+struct RealtimeCaptionTests {
+    private static let transcription = "conversation.item.input_audio_transcription."
+
+    @Test func transcriptsLandOnTheSessionsItemsInCommitOrder() throws {
+        let (relay, transport, sink) = makeRelay()
+        relay.beginTurn(itemID: "item_a")
+        relay.append(samples(seconds: 0.3))
+        relay.endTurn()
+        // Too short for a commit: cleared, and it gets no transcription item.
+        relay.beginTurn(itemID: "item_b")
+        relay.append(samples(seconds: 0.05))
+        relay.endTurn()
+        // The next turn opens before the first one's transcript is done.
+        relay.beginTurn(itemID: "item_c")
+        relay.append(samples(seconds: 0.3))
+
+        transport.server(Self.transcription + "delta", ["item_id": "asr_1", "delta": "What is"])
+        transport.server("input_audio_buffer.committed", ["item_id": "asr_1"])
+        transport.server(Self.transcription + "delta", ["item_id": "asr_1", "delta": " the"])
+        transport.server(Self.transcription + "completed", ["item_id": "asr_1", "transcript": "What is the capital?"])
+        transport.server(Self.transcription + "delta", ["item_id": "asr_2", "delta": "Thanks"])
+        relay.endTurn()
+        transport.server(Self.transcription + "completed", ["item_id": "asr_2", "transcript": "Thanks."])
+
+        #expect(sink.emitted == [
+            "updated item_a: What is",
+            "updated item_a: What is the",
+            "completed item_a: What is the capital?",
+            "updated item_c: Thanks",
+            "completed item_c: Thanks.",
+        ])
+        // Manual turns at 16 kHz; each turn's audio, then its commit (or clear).
+        let input = (try #require(transport.first?["session"] as? [String: Any])["audio"] as? [String: Any])?["input"] as? [String: Any]
+        #expect(input?["turn_detection"] is NSNull)
+        #expect((input?["format"] as? [String: Any])?["rate"] as? Int == 16_000)
+        // Live on the dictation server's Cohere Transcribe 2, in English and Chinese.
+        let transcription = input?["transcription"] as? [String: Any]
+        #expect(transcription?["model"] as? String == "cohere-transcribe-2")
+        #expect(transcription?["yuwp_live"] as? Bool == true)
+        #expect(transcription?["yuwp_languages"] as? [String] == ["en", "zh"])
+        #expect(transport.types == [
+            "session.update",
+            "input_audio_buffer.append", "input_audio_buffer.commit",
+            "input_audio_buffer.append", "input_audio_buffer.clear",
+            "input_audio_buffer.append", "input_audio_buffer.commit",
+        ])
+        #expect(sink.logged.isEmpty)
+    }
+
+    @Test func aLostTranscriptionServerTurnsCaptionsOffOnce() {
+        let (relay, transport, sink) = makeRelay()
+        relay.beginTurn(itemID: "item_a")
+        transport.onFailure?("refused")
+        transport.onFailure?("refused again")
+        relay.append(samples(seconds: 0.3))
+        relay.endTurn()
+        transport.server(Self.transcription + "delta", ["item_id": "asr_1", "delta": "late"])
+
+        #expect(sink.logged.count == 1)
+        #expect(transport.types == ["session.update"])
+        #expect(sink.emitted.isEmpty)
+    }
+
+    /// A dictation server that cannot run Cohere live refuses the update: no captions,
+    /// rather than captions on its own turn detection. Later errors only log.
+    @Test func aRefusedSessionUpdateTurnsCaptionsOff() {
+        let (relay, transport, sink) = makeRelay()
+        transport.server("error", ["error": ["code": "invalid_value", "message": "cohere-transcribe-2 is not loaded"]])
+        relay.beginTurn(itemID: "item_a")
+        relay.append(samples(seconds: 0.3))
+        #expect(transport.types == ["session.update"])
+        #expect(sink.logged.count == 1)
+
+        let (accepted, acceptedTransport, acceptedSink) = makeRelay()
+        acceptedTransport.server("session.updated", [:])
+        acceptedTransport.server("error", ["error": ["code": "x", "message": "y"]])
+        accepted.beginTurn(itemID: "item_a")
+        accepted.append(samples(seconds: 0.3))
+        #expect(acceptedTransport.types == ["session.update", "input_audio_buffer.append"])
+        #expect(acceptedSink.logged.count == 1)
+    }
+
+    /// Captions follow the session's own turns, and their events go out on its socket.
+    @Test func sessionSendsItsTurnAudioToCaptions() throws {
+        let transport = FakeCaptionTransport()
+        let (session, wire) = makeSession(FakeVoiceEngine()) { emit in
+            RealtimeCaptionRelay(
+                connect: { onText, _ in
+                    transport.onText = onText
+                    return transport
+                },
+                emit: emit, log: { _ in }
+            )
+        }
+        session.handle(binary: pcm(0.5, seconds: 0.5))
+        session.handle(binary: pcm(0, seconds: 0.4))
+        transport.server(Self.transcription + "delta", ["item_id": "asr_1", "delta": "Hello"])
+        transport.server(Self.transcription + "completed", ["item_id": "asr_1", "transcript": "Hello."])
+        session.waitUntilIdle()
+
+        let item = try #require(wire.every("input_audio_buffer.committed").first?["item_id"] as? String)
+        #expect(transport.types.first == "session.update")
+        #expect(transport.types.last == "input_audio_buffer.commit")
+        #expect(wire.every(Self.transcription + "updated").map { "\($0["item_id"] ?? "") \($0["transcript"] ?? "")" } == ["\(item) Hello"])
+        #expect(wire.every(Self.transcription + "completed").map { "\($0["item_id"] ?? "") \($0["transcript"] ?? "")" } == ["\(item) Hello."])
+        session.close()
+    }
+
+    /// No dictation server listening: the call goes on without captions.
+    @Test func callWorksWhenTheTranscriptionServerIsDown() throws {
+        let sink = CaptionSink()
+        let endpoint = try #require(URL(string: "ws://127.0.0.1:9/v1/realtime?intent=transcription"))
+        let (session, wire) = makeSession(FakeVoiceEngine()) { emit in
+            RealtimeCaptionRelay(endpoint: endpoint, emit: emit, log: { sink.log($0) })
+        }
+        session.handle(binary: pcm(0.5, seconds: 0.5))
+        session.handle(binary: pcm(0, seconds: 0.4))
+        session.waitUntilIdle()
+        let deadline = Date().addingTimeInterval(5)
+        while sink.logged.isEmpty, Date() < deadline { Thread.sleep(forTimeInterval: 0.01) }
+        session.handle(binary: pcm(0.5, seconds: 0.5))
+        session.handle(binary: pcm(0, seconds: 0.4))
+        session.waitUntilIdle()
+
+        #expect(sink.logged.count == 1)
+        #expect(wire.every("error").isEmpty)
+        let done = wire.every("response.done").compactMap { ($0["response"] as? [String: Any])?["status"] as? String }
+        #expect(done == ["completed", "completed"])
+        #expect(!wire.types.contains { $0.hasPrefix(Self.transcription) })
+        session.close()
+    }
+
+    @Test func endpointStaysOnThisMac() {
+        #expect(realtimeCaptionsEndpoint(nil)?.absoluteString == "ws://127.0.0.1:7936/v1/realtime?intent=transcription")
+        #expect(realtimeCaptionsEndpoint("ws://localhost:17936/v1/realtime") != nil)
+        #expect(realtimeCaptionsEndpoint("ws://192.168.1.5:7936/v1/realtime") == nil)
+        #expect(realtimeCaptionsEndpoint("wss://example.com/v1/realtime") == nil)
     }
 }

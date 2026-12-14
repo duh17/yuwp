@@ -193,7 +193,7 @@ struct CohereDecoderKernels {
             normSwiGLU = matvec(
                 "cohere_dec_norm_matvec_swiglu", inputs: ["x", "norm_w"], outputs: ["y"], .normalized, .swiGLU)
             normArgmax = matvec(
-                "cohere_dec_norm_matvec_argmax", inputs: ["x", "norm_w"], outputs: ["y"], atomic: true,
+                "cohere_dec_norm_matvec_argmax", inputs: ["x", "norm_w", "suppressed"], outputs: ["y"], atomic: true,
                 .normalized, .argmax
             )
         }
@@ -276,13 +276,16 @@ struct CohereDecoderKernels {
 
     /// The greedy token of `head · rmsNorm(x)` as `CohereDecoder.packedToken`
     /// packs it: the argmax of the logits rounded to bfloat16, the lowest id on
-    /// a tie.
-    func argmaxToken(_ head: CohereDecoderMatrix, _ x: MLXArray, norm: CohereRMSNorm) -> MLXArray {
+    /// a tie. A row whose `suppressed` byte (one per vocabulary row) is set never
+    /// competes.
+    func argmaxToken(
+        _ head: CohereDecoderMatrix, _ x: MLXArray, norm: CohereRMSNorm, suppressed: MLXArray
+    ) -> MLXArray {
         let cfg = Self.matvecConfig(bits: head.bits, cols: head.cols, isHead: true)
         let groups = (head.rows + cfg.simdgroups - 1) / cfg.simdgroups
         let tpg = cfg.simdgroups * 32
         return products(head).normArgmax(
-            head.arrays + [x, norm.weight], template: template(head, rows: head.rows, cfg: cfg),
+            head.arrays + [x, norm.weight, suppressed], template: template(head, rows: head.rows, cfg: cfg),
             grid: (groups * tpg, 1, 1), threadGroup: (tpg, 1, 1),
             outputShapes: [[1]], outputDTypes: [.uint32], initValue: 0
         )[0]
@@ -697,7 +700,7 @@ struct CohereDecoderKernels {
             // an order made unsigned.
             source += """
                 uint best = 0u;
-                if (lane == 0 && row < N) {
+                if (lane == 0 && row < N && suppressed[row] == 0) {
                   const uint rounded = as_type<ushort>(static_cast<bfloat>(cohere_round<T>(acc)));
                   const uint ordered = (rounded & 0x8000u) ? (~rounded & 0xFFFFu) : (rounded | 0x8000u);
                   best = (ordered << 16) | (0xFFFFu - uint(row));

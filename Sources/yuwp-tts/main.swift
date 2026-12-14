@@ -32,6 +32,8 @@ struct TTSTestOptions {
     var instruction: String?
     var genSeconds: Double?
     var thinkerPath: String?
+    /// Live voice captions: yuwp-asr's realtime transcription socket.
+    var captionsEndpoint: String?
     var bits: Int?
     var seed: UInt64?
     var nfe: Int?
@@ -1121,6 +1123,7 @@ func parseServeOptions(_ args: [String]) -> TTSTestOptions {
         case "--instruction": options.instruction = takeValue()
         case "--gen-seconds": options.genSeconds = takeValue().flatMap(Double.init)
         case "--thinker", "--qwen": options.thinkerPath = takeValue()
+        case "--captions-endpoint": options.captionsEndpoint = takeValue()
         case "--bits": options.bits = takeValue().flatMap(Int.init)
         case "--seed": options.seed = takeValue().flatMap(UInt64.init)
         case "--nfe": options.nfe = takeValue().flatMap(Int.init)

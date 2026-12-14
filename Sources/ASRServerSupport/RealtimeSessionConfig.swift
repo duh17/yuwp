@@ -12,6 +12,10 @@ struct RealtimeSessionConfig: Equatable {
     var model: String?
     /// Verbatim R2T2 system context; nil when absent or blank.
     var prompt: String?
+    /// Yuwp extension (`transcription.yuwp_live`): items run live on `model` (Cohere
+    /// Transcribe 2, already loaded) instead of the live role, in these languages
+    /// (`transcription.yuwp_languages`). Nil: the live role.
+    var liveLanguages: [String]?
     /// nil means manual commit only.
     var turnDetection: RealtimeTurnDetection? = RealtimeTurnDetection()
     /// `session.include` values this server acts on, deduplicated in order; nil when absent or null.
@@ -22,6 +26,8 @@ struct RealtimeSessionConfig: Equatable {
     static let supportedIncludes: Set<String> = [turnDetectionEventsInclude]
     /// OpenAI includes this server accepts without acting on (transcripts carry no logprobs).
     static let acceptedUnsupportedIncludes: Set<String> = ["item.input_audio_transcription.logprobs"]
+    /// `yuwp_languages` when `yuwp_live` turns on without them.
+    static let defaultLiveLanguages = ["en", "zh"]
 
     var emitsTurnDetectionEvents: Bool {
         include?.contains(Self.turnDetectionEventsInclude) == true
@@ -95,6 +101,7 @@ enum RealtimeSessionConfigParser {
                 config.language = nil
                 config.model = nil
                 config.prompt = nil
+                config.liveLanguages = nil
             } else if let transcription = rawTranscription as? [String: Any] {
                 if let error = applyTranscription(transcription, to: &config) { return error }
             } else {
@@ -145,6 +152,29 @@ enum RealtimeSessionConfigParser {
                     param: "session.audio.input.transcription.model"
                 )
             }
+        }
+        if let raw = transcription["yuwp_live"] {
+            guard let live = raw as? Bool else {
+                return .init(
+                    "transcription.yuwp_live must be a boolean.", code: "invalid_type",
+                    param: "session.audio.input.transcription.yuwp_live"
+                )
+            }
+            config.liveLanguages = live ? config.liveLanguages ?? RealtimeSessionConfig.defaultLiveLanguages : nil
+        }
+        if let raw = transcription["yuwp_languages"] {
+            let param = "session.audio.input.transcription.yuwp_languages"
+            guard config.liveLanguages != nil else {
+                return .init("transcription.yuwp_languages needs transcription.yuwp_live.", code: "invalid_value", param: param)
+            }
+            let languages = (raw as? [String])?.map { $0.trimmingCharacters(in: .whitespaces).lowercased() } ?? []
+            guard !languages.isEmpty, languages.count <= 14, languages.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 16 }) else {
+                return .init(
+                    "transcription.yuwp_languages must be 1 to 14 language codes, such as [\"en\", \"zh\"].",
+                    code: "invalid_value", param: param
+                )
+            }
+            config.liveLanguages = languages
         }
         if let raw = transcription["prompt"] {
             if raw is NSNull {
@@ -222,6 +252,10 @@ extension RealtimeSessionConfig {
         if let model { transcription["model"] = model }
         if let language { transcription["language"] = language }
         if let prompt { transcription["prompt"] = prompt }
+        if let liveLanguages {
+            transcription["yuwp_live"] = true
+            transcription["yuwp_languages"] = liveLanguages
+        }
 
         var input: [String: Any] = [
             "format": ["type": "audio/pcm", "rate": sampleRate] as [String: Any],

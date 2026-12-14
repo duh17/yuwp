@@ -7,7 +7,7 @@
 //
 //   scripts/realtime_voice_harness.ts --url ws://127.0.0.1:17938/v1/realtime \
 //     --question q1.wav --delegate q2.wav --story q3.wav --interrupt q4.wav \
-//     [--voice <saved voice>] [--short a.wav,b.wav,...] [--server-log <file>] [--out /tmp/dir]
+//     [--voice <saved voice>] [--short a.wav,b.wav,...] [--server-log <file>] [--out /tmp/dir] [--no-captions 1]
 //
 // Steps: (a) question -> spoken reply; (b) delegated request -> delegate_to_pi call ->
 // function_call_output, then a `[Pi says]` item + response.create -> spoken; (c) barge-in while
@@ -16,6 +16,8 @@
 // for the GPU (a long speech job holds it), then the new turn at once; (g) a browser upgrade from
 // another origin is refused; (h) with --short, a call of many short turns: first audio per turn,
 // and with --server-log the server's memory footprint and reply prefill per turn.
+// Turns in (a) and (h) also report their live captions (input_audio_transcription.updated /
+// .completed): the text, what showed before the turn's commit, and when it arrived.
 // Each reply's audio is saved as a 24 kHz WAV; numbers go to stdout as JSON.
 
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -26,6 +28,8 @@ for (let i = 2; i < process.argv.length; i += 2) args.set(process.argv[i].replac
 const url = args.get("url") ?? "ws://127.0.0.1:17938/v1/realtime";
 const outDir = args.get("out") ?? "/tmp/yuwp-realtime-harness";
 const voice = args.get("voice");
+/** Leaves out `transcription`, so the server runs no live captions (a latency baseline). */
+const captions = !args.has("no-captions");
 mkdirSync(outDir, { recursive: true });
 
 const INSTRUCTIONS = [
@@ -89,6 +93,8 @@ function writeWav24k(path: string, chunks: Buffer[]) {
 }
 
 type Event = { type: string; [key: string]: any };
+/** One user item's captions, in harness time. */
+type Caption = { firstUpdateAt?: number; live?: string; updates: number; committedAt?: number; shownAtCommit?: string; completedAt?: number; transcript?: string };
 const t0 = performance.now();
 const now = () => performance.now() - t0;
 const ms = (x: number) => Math.round(x);
@@ -104,7 +110,10 @@ class Call {
   firstAudioAt = 0;
   allAudioTimes: number[] = [];
   transcript = "";
+  captions = new Map<string, Caption>();
   private queue: Int16Array[] = [];
+  /** When the queued WAV's first frame went out. */
+  speechStartAt = 0;
   speechEndAt = 0;
   /** Wall clock (epoch ms) when the last queued WAV's last frame went out. */
   speechEndEpoch = 0;
@@ -129,6 +138,7 @@ class Call {
         console.error(`${name} server error:`, JSON.stringify(event.error));
       }
       if (event.type === "response.output_audio_transcript.delta") this.transcript += event.delta;
+      this.noteCaption(event);
       for (const waiter of [...this.waiters]) {
         if (waiter.match(event)) {
           this.waiters.splice(this.waiters.indexOf(waiter), 1);
@@ -147,6 +157,47 @@ class Call {
 
   send(event: Record<string, unknown>) { this.ws.send(JSON.stringify(event)); }
 
+  private noteCaption(event: Event) {
+    const t = now();
+    const caption = (item: string) => {
+      let c = this.captions.get(item);
+      if (!c) this.captions.set(item, (c = { updates: 0 }));
+      return c;
+    };
+    if (event.type === "conversation.item.input_audio_transcription.updated") {
+      const c = caption(event.item_id);
+      c.firstUpdateAt ??= t;
+      c.updates += 1;
+      c.live = event.transcript;
+    } else if (event.type === "conversation.item.input_audio_transcription.completed") {
+      const c = caption(event.item_id);
+      c.completedAt = t;
+      c.transcript = event.transcript;
+    } else if (event.type === "input_audio_buffer.committed") {
+      // Oppi shows an item's captions only until its commit.
+      const c = caption(event.item_id);
+      c.committedAt = t;
+      c.shownAtCommit = c.live ?? "";
+    }
+  }
+
+  /** The item's captions once its transcript completed (or 15 s passed), timed from the speech. */
+  async captionReport(item: string, speechStart: number, speechEnd: number) {
+    const deadline = now() + (captions ? 15_000 : 0);
+    while (!this.captions.get(item)?.completedAt && now() < deadline) await Bun.sleep(20);
+    const c = this.captions.get(item);
+    if (!c) return { caption: null };
+    return {
+      caption: c.transcript ?? null,
+      caption_shown_at_commit: c.shownAtCommit ?? null,
+      caption_updates: c.updates,
+      speech_start_to_first_caption_ms: c.firstUpdateAt ? ms(c.firstUpdateAt - speechStart) : null,
+      speech_end_to_first_caption_ms: c.firstUpdateAt ? ms(c.firstUpdateAt - speechEnd) : null,
+      speech_end_to_caption_completed_ms: c.completedAt ? ms(c.completedAt - speechEnd) : null,
+      commit_to_caption_completed_ms: c.completedAt && c.committedAt ? ms(c.completedAt - c.committedAt) : null,
+    };
+  }
+
   /** 20 ms frames in real time, silence unless a WAV is queued. */
   startMic() {
     const frameSize = 320;
@@ -159,6 +210,7 @@ class Call {
         let frame = new Int16Array(frameSize);
         const head = this.queue[0];
         if (head) {
+          if (!this.speechStartAt) this.speechStartAt = now();
           frame = head.slice(0, frameSize);
           if (frame.length < frameSize) { const padded = new Int16Array(frameSize); padded.set(frame); frame = padded; }
           this.queue[0] = head.slice(frameSize);
@@ -181,6 +233,7 @@ class Call {
   }
 
   queueSpeech(path: string) {
+    this.speechStartAt = 0;
     this.speechEndAt = 0;
     this.queue.push(readWav16k(path));
   }
@@ -222,7 +275,7 @@ function oppiSession(instructions: string, tools: unknown[]) {
     ...(voice ? { voice } : {}),
     turn_detection: { type: "server_vad", silence_duration_ms: 1_500 },
     audio: {
-      input: { format: { type: "audio/pcm", rate: 16_000 }, transport: "binary", transcription: { model: "grok-transcribe" } },
+      input: { format: { type: "audio/pcm", rate: 16_000 }, transport: "binary", ...(captions ? { transcription: { model: "grok-transcribe" } } : {}) },
       output: { format: { type: "audio/pcm", rate: 24_000 }, transport: "binary" },
     },
     tools,
@@ -268,10 +321,13 @@ call.startMic();
   call.startReply();
   const done = call.next("response.done");
   const stopped = call.next("input_audio_buffer.speech_stopped");
+  const started = call.next("input_audio_buffer.speech_started");
   const end = await call.speak(args.get("question")!);
+  const speechStart = call.speechStartAt;
   const stoppedAt = (await stopped, now());
   const response = await done;
   results.a_question = {
+    ...(await call.captionReport((await started).item_id, speechStart, end - trailingSilenceMs(args.get("question")!))),
     status: response.response.status,
     transcript: call.transcript,
     speech_end_to_speech_stopped_ms: ms(stoppedAt - end),
@@ -446,7 +502,9 @@ for (const silence of (args.get("short-silence") ?? "1500").split(",").map(Numbe
   for (const [index, wav] of shorts.entries()) {
     long.startReply();
     const done = long.next("response.done", 120_000, (e) => e.response?.status !== "cancelled");
+    const started = long.next("input_audio_buffer.speech_started");
     const end = await long.speak(wav);
+    const speechStart = long.speechStartAt;
     const speechEnd = long.speechEndEpoch - trailingSilenceMs(wav);
     const response = await done;
     const turn: Record<string, any> = {
@@ -454,6 +512,8 @@ for (const silence of (args.get("short-silence") ?? "1500").split(",").map(Numbe
       status: response.response.status,
       client_first_audio_ms: long.firstAudioAt ? ms(long.firstAudioAt - end + trailingSilenceMs(wav)) : null,
       transcript: long.transcript,
+      wav,
+      ...(await long.captionReport((await started).item_id, speechStart, end - trailingSilenceMs(wav))),
     };
     if (logPath) {
       await Bun.sleep(50);

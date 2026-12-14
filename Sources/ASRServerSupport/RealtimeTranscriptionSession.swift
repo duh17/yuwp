@@ -21,7 +21,10 @@ struct RealtimeFeedResult {
 protocol RealtimeASRServing: AnyObject, Sendable {
     /// `model` is the client's `transcription.model`; an installed Yuwp model id
     /// picks the item's stop-pass model, anything else keeps the configured one.
-    func createRealtimeItem(language: String?, systemContext: String?, model: String?) -> String
+    /// `liveLanguages` (non-nil) runs the item live on `model` instead.
+    func createRealtimeItem(language: String?, systemContext: String?, model: String?, liveLanguages: [String]?) -> String
+    /// Why items cannot run live on `model` (`transcription.yuwp_live`); nil when they can.
+    func liveRefusal(model: String?) -> String?
     func feedRealtimeItem(_ sid: String, pcmData: Data) -> RealtimeFeedResult?
     func stop(_ sid: String) -> [String: Any]?
     @discardableResult func discard(_ sid: String) -> Bool
@@ -34,6 +37,7 @@ private final class RealtimeItemJob: @unchecked Sendable {
     let language: String?
     let systemContext: String?
     let model: String?
+    let liveLanguages: [String]?
     var sessionID: String?
     var emitted = ""
     /// The previous decode's partial text, for `RealtimeStableText`.
@@ -43,8 +47,9 @@ private final class RealtimeItemJob: @unchecked Sendable {
     private let lock = NSLock()
     private var isCancelled = false
 
-    init(id: String, language: String?, systemContext: String?, model: String?) {
+    init(id: String, language: String?, systemContext: String?, model: String?, liveLanguages: [String]?) {
         self.model = model
+        self.liveLanguages = liveLanguages
         self.id = id
         self.language = language
         self.systemContext = systemContext
@@ -203,6 +208,9 @@ final class RealtimeTranscriptionSession: RealtimeSocketSession, @unchecked Send
         case .failure(let error): throw error
         }
 
+        if updated.liveLanguages != nil, let reason = backend.liveRefusal(model: updated.model) {
+            throw RealtimeEventError(reason, code: "invalid_value", param: "session.audio.input.transcription.model")
+        }
         let restartsAudio = updated.sampleRate != config.sampleRate || updated.turnDetection != config.turnDetection
         if restartsAudio {
             if openItem != nil {
@@ -338,7 +346,8 @@ final class RealtimeTranscriptionSession: RealtimeSocketSession, @unchecked Send
             id: "item_" + RealtimeWire.randomID(),
             language: config.language,
             systemContext: config.prompt,
-            model: config.model
+            model: config.model,
+            liveLanguages: config.liveLanguages
         ))
     }
 
@@ -380,7 +389,8 @@ final class RealtimeTranscriptionSession: RealtimeSocketSession, @unchecked Send
             return
         }
         let sid = job.sessionID ?? backend.createRealtimeItem(
-            language: job.language, systemContext: job.systemContext, model: job.model
+            language: job.language, systemContext: job.systemContext, model: job.model,
+            liveLanguages: job.liveLanguages
         )
         job.sessionID = sid
         job.sampleCount += samples.count

@@ -13,7 +13,9 @@ private final class FakeRealtimeBackend: RealtimeASRServing, @unchecked Sendable
     private var partials: [String?]
     private var lastText = ""
     private let finalText: String
-    private(set) var created: [(language: String?, systemContext: String?)] = []
+    private(set) var created: [(language: String?, systemContext: String?, liveLanguages: [String]?)] = []
+    /// What `liveRefusal` answers; nil accepts.
+    var liveRefusal: String?
     private(set) var fedSamples: [String: Int] = [:]
     private(set) var stopped: [String] = []
     private(set) var discarded: [String] = []
@@ -24,10 +26,12 @@ private final class FakeRealtimeBackend: RealtimeASRServing, @unchecked Sendable
         self.finalText = finalText
     }
 
-    func createRealtimeItem(language: String?, systemContext: String?, model: String?) -> String {
+    func liveRefusal(model: String?) -> String? { liveRefusal }
+
+    func createRealtimeItem(language: String?, systemContext: String?, model: String?, liveLanguages: [String]?) -> String {
         lock.lock(); defer { lock.unlock() }
         let sid = "s\(created.count)"
-        created.append((language, systemContext))
+        created.append((language, systemContext, liveLanguages))
         live.insert(sid)
         return sid
     }
@@ -190,8 +194,29 @@ struct RealtimeSessionConfigTests {
         #expect(config.turnDetection?.threshold == 0.5)
     }
 
+    private func transcription(_ fields: [String: Any]) -> [String: Any] {
+        ["audio": ["input": ["transcription": fields.merging(["model": "cohere-transcribe-2"]) { $1 }]]]
+    }
+
+    @Test func yuwpLiveDefaultsToEnglishAndChineseIsEchoedAndClearedByNull() throws {
+        var config = try apply(transcription(["yuwp_live": true])).get()
+        #expect(config.liveLanguages == ["en", "zh"])
+        config = try apply(transcription(["yuwp_live": true, "yuwp_languages": [" JA ", "en"]])).get()
+        #expect(config.liveLanguages == ["ja", "en"])
+        let echoed = ((config.sessionJSON(id: "s")["audio"] as? [String: Any])?["input"] as? [String: Any])?["transcription"] as? [String: Any]
+        #expect(echoed?["yuwp_live"] as? Bool == true)
+        #expect(echoed?["yuwp_languages"] as? [String] == ["ja", "en"])
+        let cleared = RealtimeSessionConfigParser.applying(
+            update: ["session": ["audio": ["input": ["transcription": NSNull()]]]], to: config,
+            vadAvailable: true, semanticVADAvailable: true
+        )
+        #expect(try cleared.get().liveLanguages == nil)
+        #expect(try apply(transcription([:])).get().liveLanguages == nil)
+    }
+
     @Test func rejectsWithoutApplyingAnything() {
         let param = "session.audio.input.turn_detection"
+        let liveParam = "session.audio.input.transcription."
         let cases: [([String: Any], String, String?, Bool, Bool)] = [
             (["type": "realtime"], "unsupported_session_type", "session.type", true, true),
             (["audio": ["input": ["format": ["type": "audio/pcmu"]]]], "unsupported_audio_format", nil, true, true),
@@ -209,6 +234,10 @@ struct RealtimeSessionConfigTests {
             // semantic_vad needs Smart Turn, and Silero under it.
             (turnDetection(["type": "semantic_vad"]), "turn_detection_unavailable", param, true, false),
             (turnDetection(["type": "semantic_vad"]), "turn_detection_unavailable", param, false, false),
+            (transcription(["yuwp_live": "yes"]), "invalid_type", liveParam + "yuwp_live", true, true),
+            (transcription(["yuwp_languages": ["zh"]]), "invalid_value", liveParam + "yuwp_languages", true, true),
+            (transcription(["yuwp_live": true, "yuwp_languages": []]), "invalid_value", liveParam + "yuwp_languages", true, true),
+            (transcription(["yuwp_live": true, "yuwp_languages": [1]]), "invalid_value", liveParam + "yuwp_languages", true, true),
             (["include": "yuwp.turn_detection.events"], "invalid_type", "session.include", true, true),
             (["include": [1]], "invalid_type", "session.include", true, true),
             (["include": ["item.input_audio_transcription.avg_logprob"]], "invalid_value", "session.include", true, true),
@@ -639,6 +668,8 @@ struct RealtimeTranscriptionSessionTests {
 
         #expect(backend.created.count == 1)
         #expect(backend.created.first?.systemContext == "Vocabulary: Oppi")
+        // Without yuwp_live the item runs on the live role.
+        #expect(backend.created.first?.liveLanguages == nil)
         #expect(backend.stopped == ["s0"])
         // Item audio: 100 ms padding (rounded to frames) + speech + trailing silence up to the cut.
         let fed = backend.fedSamples["s0"] ?? 0
@@ -726,6 +757,42 @@ struct RealtimeTranscriptionSessionTests {
         session.handle(text: append(ms: 100, loud: true))
         session.handle(text: sessionUpdate(turnDetection: ["type": "server_vad"]))
         #expect((log.first("error")?["error"] as? [String: Any])?["code"] as? String == "session_busy")
+    }
+
+    private func liveUpdate(languages: [String]? = nil) -> String {
+        var transcription: [String: Any] = ["model": "cohere-transcribe-2", "yuwp_live": true]
+        if let languages { transcription["yuwp_languages"] = languages }
+        return json(["type": "session.update", "session": ["audio": ["input": [
+            "format": ["type": "audio/pcm", "rate": 16_000], "transcription": transcription, "turn_detection": NSNull(),
+        ]]]])
+    }
+
+    @Test func yuwpLiveItemsRunOnTheNamedModelInTheSessionsLanguages() {
+        let backend = FakeRealtimeBackend(finalText: "你好")
+        let (session, log) = makeSession(backend: backend)
+        session.handle(text: liveUpdate(languages: ["zh", "en"]))
+        session.handle(text: append(ms: 200, loud: true))
+        session.handle(text: json(["type": "input_audio_buffer.commit"]))
+        session.waitUntilIdle()
+        #expect(log.every("error").isEmpty)
+        #expect(backend.created.map(\.liveLanguages) == [["zh", "en"]])
+    }
+
+    @Test func yuwpLiveIsRefusedWhenTheModelCannotRunLiveAndNothingApplies() {
+        let backend = FakeRealtimeBackend()
+        backend.liveRefusal = "cohere-transcribe-2 is not loaded on this server."
+        let (session, log) = makeSession(backend: backend)
+        session.handle(text: liveUpdate())
+        let error = log.first("error")?["error"] as? [String: Any]
+        #expect(error?["code"] as? String == "invalid_value")
+        #expect(error?["param"] as? String == "session.audio.input.transcription.model")
+        #expect(log.every("session.updated").isEmpty)
+        // The session keeps its live role.
+        session.handle(text: sessionUpdate(turnDetection: NSNull()))
+        session.handle(text: append(ms: 200, loud: true))
+        session.handle(text: json(["type": "input_audio_buffer.commit"]))
+        session.waitUntilIdle()
+        #expect(backend.created.map(\.liveLanguages) == [nil])
     }
 }
 

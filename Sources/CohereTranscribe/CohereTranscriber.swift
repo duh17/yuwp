@@ -36,6 +36,9 @@ public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
     /// tokenizer. `time` works on any window `encode(features:validFrames:timing:)`
     /// returns, with times from the window's start.
     let timer: CohereWordTimer?
+    /// Argmax masks built so far, one per set of suppressed scripts. Touched only
+    /// under the caller's inference lock, like every decode.
+    private var suppressionMasks: [CohereSuppressedScripts: MLXArray] = [:]
 
     /// The checkpoint's verbatim transcript style; the batch API never asks for
     /// the reference's `clean` variant (a prompt id this port does not build).
@@ -164,7 +167,16 @@ public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
         try transcribe(audio: audio, request: request, maxNewTokens: nil)
     }
 
-    func transcribe(audio: [Float], request: BatchASRRequest, maxNewTokens: Int?) throws -> TranscriptionResult {
+    /// A batch pass whose greedy decode never writes the `suppressing` scripts.
+    public func transcribe(
+        audio: [Float], request: BatchASRRequest, suppressing: CohereSuppressedScripts
+    ) throws -> TranscriptionResult {
+        try transcribe(audio: audio, request: request, maxNewTokens: nil, suppressing: suppressing)
+    }
+
+    func transcribe(
+        audio: [Float], request: BatchASRRequest, maxNewTokens: Int?, suppressing: CohereSuppressedScripts = []
+    ) throws -> TranscriptionResult {
         guard request.task == .transcribe else { throw BatchASRError.unsupportedTask(family: descriptor.family) }
         let started = Date()
         let duration = Double(audio.count) / Double(CohereAudioFrontEnd.sampleRate)
@@ -180,7 +192,7 @@ public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
         var texts: [String] = []
         for range in CohereAudioFrontEnd.chunkRanges(audio) {
             let ids = try transcribeTokens(
-                audio: Array(audio[range]), language: language, maxNewTokens: maxNewTokens
+                audio: Array(audio[range]), language: language, maxNewTokens: maxNewTokens, suppressing: suppressing
             )
             texts.append(
                 tokenizer.decode(tokens: ids, skipSpecialTokens: true)
@@ -360,11 +372,29 @@ public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
     }
 
     /// Greedy token ids for one chunk of audio (at most 35 s).
-    func transcribeTokens(audio: [Float], language: String?, maxNewTokens: Int?) throws -> [Int] {
+    func transcribeTokens(
+        audio: [Float], language: String?, maxNewTokens: Int?, suppressing: CohereSuppressedScripts = []
+    ) throws -> [Int] {
         let (hidden, encodedFrames) = encode(audio)
         return decodeTokens(
-            hidden: hidden, encodedFrames: encodedFrames, language: language, maxNewTokens: maxNewTokens
+            hidden: hidden, encodedFrames: encodedFrames, language: language, maxNewTokens: maxNewTokens,
+            suppressing: suppressing
         ).tokens
+    }
+
+    /// The argmax mask for `scripts`, built from the vocabulary on first use; nil when
+    /// nothing is suppressed. Special tokens (`<|…|>`) are never suppressed.
+    func suppressionMask(_ scripts: CohereSuppressedScripts) -> MLXArray? {
+        guard !scripts.isEmpty else { return nil }
+        if let mask = suppressionMasks[scripts] { return mask }
+        let ids = (0 ..< decoder.vocabularySize).filter { id in
+            guard let piece = tokenizer.convertIdToToken(id), !piece.hasPrefix("<|") else { return false }
+            return scripts.suppresses(piece)
+        }
+        let mask = decoder.suppressionMask(ids)
+        eval(mask)
+        suppressionMasks[scripts] = mask
+        return mask
     }
 
     /// Cross-attention state, prompt prefill and the greedy loop over an encoded
@@ -373,7 +403,7 @@ public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
     /// batch pass keeps its previous greedy behaviour.
     func decodeTokens(
         hidden: MLXArray, encodedFrames: Int, language: String?, maxNewTokens: Int?,
-        stopOnRepetition: Bool = false
+        stopOnRepetition: Bool = false, suppressing: CohereSuppressedScripts = []
     ) -> (tokens: [Int], prefillMs: Double, decodeMs: Double) {
         guard encodedFrames > 0, hidden.dim(1) > 0 else { return ([], 0, 0) }
         let cross = decoder.crossState(encoderHidden: hidden, validFrames: encodedFrames)
@@ -384,7 +414,7 @@ public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
         let limit = min(maxNewTokens ?? Self.maxSequenceLength, max(0, decoder.maxSequenceLength - prompt.count))
         let decoded = greedyDecode(
             cross: cross, prompt: prompt, limit: limit, lookahead: Self.decodeLookahead,
-            stopOnRepetition: stopOnRepetition
+            stopOnRepetition: stopOnRepetition, suppressed: suppressionMask(suppressing)
         )
         return (decoded.tokens, decoded.prefillMs, decoded.decodeMs)
     }
@@ -406,13 +436,14 @@ public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
     /// `lookahead` steps behind the newest, so only the end-of-text check waits.
     /// The steps queued past the end are wasted work.
     func greedyDecode(
-        cross: CohereDecoder.CrossState, prompt: [Int], limit: Int, lookahead: Int, stopOnRepetition: Bool
+        cross: CohereDecoder.CrossState, prompt: [Int], limit: Int, lookahead: Int, stopOnRepetition: Bool,
+        suppressed: MLXArray? = nil
     ) -> GreedyDecode {
         var result = GreedyDecode()
         guard limit > 0 else { return result }
         var cache = decoder.makeCache()
         let prefillStart = Date()
-        var next = decoder.prefill(prompt.map(Int32.init), cache: &cache, cross: cross)
+        var next = decoder.prefill(prompt.map(Int32.init), cache: &cache, cross: cross, suppressed: suppressed)
         eval(next)
         result.prefillMs = Date().timeIntervalSince(prefillStart) * 1000
 
@@ -422,7 +453,7 @@ public final class CohereTranscriber: BatchASRTranscriber, @unchecked Sendable {
         var produced = 1
         while !pending.isEmpty {
             while pending.count <= lookahead, produced < limit {
-                next = decoder.step(next, cache: &cache, cross: cross)
+                next = decoder.step(next, cache: &cache, cross: cross, suppressed: suppressed)
                 asyncEval(next)
                 pending.append(next)
                 produced += 1
@@ -471,6 +502,20 @@ extension CohereTranscriber: LiveASRModel {
             transcriber: self,
             batchTranscriber: batchTranscriber,
             config: CohereLiveConfig(stepSec: config.chunkSec), language: language
+        )
+    }
+
+    /// A live session on this already-loaded model for one realtime item that asked for
+    /// it. Live steps and the stop pass (on this model, unless `finalPass` is false)
+    /// never write `suppressing`.
+    public func makeLiveSession(
+        config: StreamConfig, language: String?, suppressing: CohereSuppressedScripts, finalPass: Bool
+    ) -> any LiveTranscriptionSession {
+        CohereStreamingSession(
+            transcriber: self,
+            batchTranscriber: finalPass ? self : nil,
+            config: CohereLiveConfig(stepSec: config.chunkSec), language: language,
+            suppressing: suppressing
         )
     }
 }
