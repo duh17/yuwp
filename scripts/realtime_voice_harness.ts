@@ -1,16 +1,21 @@
 #!/usr/bin/env bun
-// Drives one speech-to-speech call against a running `yuwp-tts serve` (Drama 3 model) on
+// Drives speech-to-speech calls against a running `yuwp-tts serve` (Drama 3 model) on
 // /v1/realtime, sending exactly what Oppi's Live Voice adapter sends (grok-live-voice.ts):
-// session.update with binary PCM both ways, a delegate_to_pi tool, `[Pi says]` items and
-// response.create with metadata. The mic is simulated: 16 kHz PCM paced in real time, silence
-// between the spoken WAVs.
+// session.update with binary PCM both ways, a top-level voice, a delegate_to_pi tool,
+// `[Pi says]` items and response.create with metadata. The mic is simulated: 16 kHz PCM paced
+// in real time, silence between the spoken WAVs.
 //
 //   scripts/realtime_voice_harness.ts --url ws://127.0.0.1:17938/v1/realtime \
-//     --question q1.wav --delegate q2.wav --story q3.wav --interrupt q4.wav [--out /tmp/dir]
+//     --question q1.wav --delegate q2.wav --story q3.wav --interrupt q4.wav \
+//     [--voice <saved voice>] [--short a.wav,b.wav,...] [--server-log <file>] [--out /tmp/dir]
 //
 // Steps: (a) question -> spoken reply; (b) delegated request -> delegate_to_pi call ->
 // function_call_output, then a `[Pi says]` item + response.create -> spoken; (c) barge-in while
-// a long reply plays; (d) the interrupting turn is answered in the same session.
+// a long reply plays; (d) the interrupting turn is answered in the same session; (e) a
+// `[Pi says]` item sent while the user is still talking; (f) a barge-in on a reply still waiting
+// for the GPU (a long speech job holds it), then the new turn at once; (g) a browser upgrade from
+// another origin is refused; (h) with --short, a call of many short turns: first audio per turn,
+// and with --server-log the server's memory footprint and reply prefill per turn.
 // Each reply's audio is saved as a 24 kHz WAV; numbers go to stdout as JSON.
 
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -20,6 +25,7 @@ const args = new Map<string, string>();
 for (let i = 2; i < process.argv.length; i += 2) args.set(process.argv[i].replace(/^--/, ""), process.argv[i + 1]);
 const url = args.get("url") ?? "ws://127.0.0.1:17938/v1/realtime";
 const outDir = args.get("out") ?? "/tmp/yuwp-realtime-harness";
+const voice = args.get("voice");
 mkdirSync(outDir, { recursive: true });
 
 const INSTRUCTIONS = [
@@ -30,6 +36,17 @@ const INSTRUCTIONS = [
   "You cannot approve permission requests. If Pi is blocked on an approval, tell the user to answer it on screen.",
 ].join(" ");
 const PI_SAYS = "Your latest Oppi session finished the realtime socket work and is waiting for your review.";
+const PI_SAYS_MID = "The build passed and all tests are green.";
+const TOOL = {
+  type: "function",
+  name: "delegate_to_pi",
+  description: "Pass what the user said to Pi, the coding agent on the user's computer. Pi answers with [Pi says] messages.",
+  parameters: {
+    type: "object",
+    properties: { request: { type: "string", description: "What the user said, in their words, complete enough to stand alone." } },
+    required: ["request"],
+  },
+};
 
 function readWav16k(path: string): Int16Array {
   const data = readFileSync(path);
@@ -74,207 +91,402 @@ function writeWav24k(path: string, chunks: Buffer[]) {
 type Event = { type: string; [key: string]: any };
 const t0 = performance.now();
 const now = () => performance.now() - t0;
-const log: { t: number; type: string; detail?: unknown }[] = [];
-const waiters: { match: (e: Event) => boolean; resolve: (e: Event) => void }[] = [];
-let audioChunks: Buffer[] = [];
-let replyTimes: number[] = [];
-let lastAudioAt = 0;
-let firstAudioAt = 0;
-const allAudioTimes: number[] = [];
+const ms = (x: number) => Math.round(x);
 
-const connectStart = now();
-const ws = new WebSocket(url);
-ws.binaryType = "arraybuffer";
-ws.onmessage = (message) => {
-  if (typeof message.data !== "string") {
-    const chunk = Buffer.from(message.data as ArrayBuffer);
-    const t = now();
-    if (!firstAudioAt) firstAudioAt = t;
-    lastAudioAt = t;
-    allAudioTimes.push(t);
-    audioChunks.push(chunk);
-    replyTimes.push(t);
-    return;
+/** One socket: its events, reply audio and simulated mic. */
+class Call {
+  ws: WebSocket;
+  log: { t: number; type: string; detail?: unknown }[] = [];
+  errors: unknown[] = [];
+  private waiters: { match: (e: Event) => boolean; resolve: (e: Event) => void }[] = [];
+  audioChunks: Buffer[] = [];
+  replyTimes: number[] = [];
+  firstAudioAt = 0;
+  allAudioTimes: number[] = [];
+  transcript = "";
+  private queue: Int16Array[] = [];
+  speechEndAt = 0;
+  /** Wall clock (epoch ms) when the last queued WAV's last frame went out. */
+  speechEndEpoch = 0;
+  private mic?: ReturnType<typeof setInterval>;
+
+  constructor(readonly name: string) {
+    this.ws = new WebSocket(url);
+    this.ws.binaryType = "arraybuffer";
+    this.ws.onmessage = (message) => {
+      if (typeof message.data !== "string") {
+        const t = now();
+        if (!this.firstAudioAt) this.firstAudioAt = t;
+        this.allAudioTimes.push(t);
+        this.audioChunks.push(Buffer.from(message.data as ArrayBuffer));
+        this.replyTimes.push(t);
+        return;
+      }
+      const event = JSON.parse(message.data) as Event;
+      this.log.push({ t: now(), type: event.type, detail: event.type === "error" ? event.error : undefined });
+      if (event.type === "error") {
+        this.errors.push(event.error);
+        console.error(`${name} server error:`, JSON.stringify(event.error));
+      }
+      if (event.type === "response.output_audio_transcript.delta") this.transcript += event.delta;
+      for (const waiter of [...this.waiters]) {
+        if (waiter.match(event)) {
+          this.waiters.splice(this.waiters.indexOf(waiter), 1);
+          waiter.resolve(event);
+        }
+      }
+    };
   }
-  const event = JSON.parse(message.data) as Event;
-  log.push({ t: now(), type: event.type, detail: event.type === "error" ? event.error : undefined });
-  if (event.type === "error") console.error("server error:", JSON.stringify(event.error));
-  for (const waiter of [...waiters]) {
-    if (waiter.match(event)) {
-      waiters.splice(waiters.indexOf(waiter), 1);
-      waiter.resolve(event);
-    }
+
+  next(type: string, timeoutMs = 120_000, match: (e: Event) => boolean = () => true): Promise<Event> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`${this.name}: timed out waiting for ${type}`)), timeoutMs);
+      this.waiters.push({ match: (e) => e.type === type && match(e), resolve: (e) => { clearTimeout(timer); resolve(e); } });
+    });
   }
-};
-function next(type: string, timeoutMs = 120_000, match: (e: Event) => boolean = () => true): Promise<Event> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`timed out waiting for ${type}`)), timeoutMs);
-    waiters.push({ match: (e) => e.type === type && match(e), resolve: (e) => { clearTimeout(timer); resolve(e); } });
-  });
+
+  send(event: Record<string, unknown>) { this.ws.send(JSON.stringify(event)); }
+
+  /** 20 ms frames in real time, silence unless a WAV is queued. */
+  startMic() {
+    const frameSize = 320;
+    let sent = 0;
+    const micStart = performance.now();
+    this.mic = setInterval(() => {
+      const due = Math.floor((performance.now() - micStart) / 20);
+      while (sent < due) {
+        sent += 1;
+        let frame = new Int16Array(frameSize);
+        const head = this.queue[0];
+        if (head) {
+          frame = head.slice(0, frameSize);
+          if (frame.length < frameSize) { const padded = new Int16Array(frameSize); padded.set(frame); frame = padded; }
+          this.queue[0] = head.slice(frameSize);
+          if (this.queue[0].length === 0) {
+            this.queue.shift();
+            this.speechEndAt = now();
+            this.speechEndEpoch = performance.timeOrigin + performance.now();
+          }
+        }
+        this.ws.send(new Uint8Array(frame.buffer));
+      }
+    }, 10);
+  }
+
+  /** Queues a WAV; resolves when its last frame went out. */
+  async speak(path: string): Promise<number> {
+    this.queueSpeech(path);
+    while (!this.speechEndAt) await Bun.sleep(5);
+    return this.speechEndAt;
+  }
+
+  queueSpeech(path: string) {
+    this.speechEndAt = 0;
+    this.queue.push(readWav16k(path));
+  }
+
+  startReply() { this.audioChunks = []; this.replyTimes = []; this.firstAudioAt = 0; this.transcript = ""; }
+
+  saveReply(file: string) {
+    const path = join(outDir, `${file}.wav`);
+    writeWav24k(path, this.audioChunks);
+    // Playback buffer the reply needs to play without a gap: how far its audio fell behind real time.
+    let played = 0;
+    let behind = 0;
+    this.audioChunks.forEach((chunk, i) => {
+      behind = Math.max(behind, this.replyTimes[i] - this.replyTimes[0] - played);
+      played += chunk.length / 48;
+    });
+    return { file: path, audio_seconds: played / 1_000, needed_buffer_ms: Math.round(behind) };
+  }
+
+  close() {
+    if (this.mic) clearInterval(this.mic);
+    this.ws.close();
+  }
 }
-const send = (event: Record<string, unknown>) => ws.send(JSON.stringify(event));
 
-await next("session.created", 300_000);
-send({
-  type: "session.update",
-  session: {
-    instructions: INSTRUCTIONS,
+/** Opens a call and applies Oppi's session.update; resolves once it is applied. */
+async function open(name: string, session: Record<string, unknown>): Promise<{ call: Call; readyMs: number; updated: Event }> {
+  const start = now();
+  const call = new Call(name);
+  await call.next("session.created", 300_000);
+  call.send({ type: "session.update", session });
+  const updated = await call.next("session.updated");
+  return { call, readyMs: now() - start, updated };
+}
+
+function oppiSession(instructions: string, tools: unknown[]) {
+  return {
+    instructions,
+    ...(voice ? { voice } : {}),
     turn_detection: { type: "server_vad", silence_duration_ms: 1_500 },
     audio: {
       input: { format: { type: "audio/pcm", rate: 16_000 }, transport: "binary", transcription: { model: "grok-transcribe" } },
       output: { format: { type: "audio/pcm", rate: 24_000 }, transport: "binary" },
     },
-    tools: [{
-      type: "function",
-      name: "delegate_to_pi",
-      description: "Pass what the user said to Pi, the coding agent on the user's computer. Pi answers with [Pi says] messages.",
-      parameters: {
-        type: "object",
-        properties: { request: { type: "string", description: "What the user said, in their words, complete enough to stand alone." } },
-        required: ["request"],
+    tools,
+  };
+}
+
+/** The HTTP status a browser upgrade from `origin` gets. */
+async function upgradeStatus(origin: string): Promise<string> {
+  const target = new URL(url.replace(/^ws/, "http"));
+  return await new Promise((resolve, reject) => {
+    let text = "";
+    Bun.connect({
+      hostname: target.hostname,
+      port: Number(target.port),
+      socket: {
+        open(socket) {
+          socket.write(`GET ${target.pathname} HTTP/1.1\r\nHost: ${target.host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n`
+            + `Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nOrigin: ${origin}\r\n\r\n`); // RFC 6455 sample nonce gitleaks:allow
+        },
+        data(socket, data) {
+          text += data.toString();
+          if (text.includes("\r\n")) { resolve(text.split("\r\n")[0]); socket.end(); }
+        },
+        error(_, error) { reject(error); },
+        close() { if (!text) resolve("closed without an answer"); },
       },
-    }],
-  },
-});
-await next("session.updated");
-const readyMs = now() - connectStart;
-
-// The mic: 20 ms frames, real time, silence unless a WAV is queued.
-const FRAME = 320;
-let queue: Int16Array[] = [];
-let speechEndAt = 0;
-let sent = 0;
-const micStart = performance.now();
-const mic = setInterval(() => {
-  const due = Math.floor((performance.now() - micStart) / 20);
-  while (sent < due) {
-    sent += 1;
-    let frame = new Int16Array(FRAME);
-    const head = queue[0];
-    if (head) {
-      frame = head.slice(0, FRAME);
-      if (frame.length < FRAME) { const padded = new Int16Array(FRAME); padded.set(frame); frame = padded; }
-      queue[0] = head.slice(FRAME);
-      if (queue[0].length === 0) { queue.shift(); speechEndAt = now(); }
-    }
-    ws.send(new Uint8Array(frame.buffer));
-  }
-}, 10);
-
-async function speak(path: string): Promise<number> {
-  speechEndAt = 0;
-  queue.push(readWav16k(path));
-  while (!speechEndAt) await Bun.sleep(5);
-  return speechEndAt;
-}
-
-function startReply() { audioChunks = []; replyTimes = []; firstAudioAt = 0; }
-function saveReply(name: string) {
-  const file = join(outDir, `${name}.wav`);
-  writeWav24k(file, audioChunks);
-  // Playback buffer the reply needs to play without a gap: how far its audio fell behind real time.
-  let played = 0;
-  let behind = 0;
-  audioChunks.forEach((chunk, i) => {
-    behind = Math.max(behind, replyTimes[i] - replyTimes[0] - played);
-    played += chunk.length / 48;
+    }).catch(reject);
   });
-  return { file, audio_seconds: played / 1_000, needed_buffer_ms: Math.round(behind) };
 }
-const ms = (x: number) => Math.round(x);
-const results: Record<string, unknown> = { url, ready_ms: ms(readyMs) };
+
+const results: Record<string, unknown> = { url };
+
+// (g) a page from another origin cannot open the socket.
+results.g_cross_origin_upgrade = await upgradeStatus("https://evil.example");
+
+const { call, readyMs, updated } = await open("main", oppiSession(INSTRUCTIONS, [TOOL]));
+results.ready_ms = ms(readyMs);
+results.f_top_level_voice = { sent: voice ?? null, effective: updated.session?.audio?.output?.voice ?? null };
+call.startMic();
 
 // (a) a question, answered out loud.
 {
-  startReply();
-  const done = next("response.done");
-  const stopped = next("input_audio_buffer.speech_stopped");
-  const end = await speak(args.get("question")!);
+  call.startReply();
+  const done = call.next("response.done");
+  const stopped = call.next("input_audio_buffer.speech_stopped");
+  const end = await call.speak(args.get("question")!);
   const stoppedAt = (await stopped, now());
   const response = await done;
   results.a_question = {
     status: response.response.status,
+    transcript: call.transcript,
     speech_end_to_speech_stopped_ms: ms(stoppedAt - end),
-    speech_end_to_first_audio_ms: firstAudioAt ? ms(firstAudioAt - end) : null,
-    speech_stopped_to_first_audio_ms: firstAudioAt ? ms(firstAudioAt - stoppedAt) : null,
-    ...saveReply("a-question"),
+    speech_end_to_first_audio_ms: call.firstAudioAt ? ms(call.firstAudioAt - end) : null,
+    speech_stopped_to_first_audio_ms: call.firstAudioAt ? ms(call.firstAudioAt - stoppedAt) : null,
+    ...call.saveReply("a-question"),
   };
 }
 
 // (b) a request that must go to Pi.
 {
-  startReply();
-  const call = next("response.function_call_arguments.done");
-  const done = next("response.done");
-  const end = await speak(args.get("delegate")!);
+  call.startReply();
+  const fcCall = call.next("response.function_call_arguments.done");
+  const done = call.next("response.done");
+  const end = await call.speak(args.get("delegate")!);
   const response = await done;
-  const fc = await Promise.race([call, Bun.sleep(1).then(() => undefined)]);
-  const callAt = log.find((e) => e.type === "response.function_call_arguments.done" && e.t > end)?.t;
+  const fc = await Promise.race([fcCall, Bun.sleep(1).then(() => undefined)]);
+  const callAt = call.log.find((e) => e.type === "response.function_call_arguments.done" && e.t > end)?.t;
   results.b_delegate = {
     status: response.response.status,
     function_call: fc ? { name: fc.name, arguments: fc.arguments } : null,
     speech_end_to_function_call_ms: callAt ? ms(callAt - end) : null,
-    audio_seconds_while_delegating: audioChunks.reduce((n, c) => n + c.length, 0) / 48_000,
+    audio_seconds_while_delegating: call.audioChunks.reduce((n, c) => n + c.length, 0) / 48_000,
   };
   if (fc) {
-    send({ type: "conversation.item.create", item: { type: "function_call_output", call_id: fc.call_id,
+    call.send({ type: "conversation.item.create", item: { type: "function_call_output", call_id: fc.call_id,
       output: JSON.stringify({ status: "delegated", note: "Pi has it and answers out loud itself. Say nothing." }) } });
   }
   await Bun.sleep(1_000);
-  startReply();
-  const created = next("response.created");
-  const piDone = next("response.done");
+  call.startReply();
+  const created = call.next("response.created");
+  const piDone = call.next("response.done");
   const askedAt = now();
-  send({ type: "conversation.item.create", item: { type: "message", role: "user", content: [{ type: "input_text", text: `[Pi says] ${PI_SAYS}` }] } });
-  send({ type: "response.create", response: { metadata: { oppi_source: "pi_update", oppi_response: "oppi-response-1" } } });
+  call.send({ type: "conversation.item.create", item: { type: "message", role: "user", content: [{ type: "input_text", text: `[Pi says] ${PI_SAYS}` }] } });
+  call.send({ type: "response.create", response: { metadata: { oppi_source: "pi_update", oppi_response: "oppi-response-1" } } });
   const createdEvent = await created;
   const piResponse = await piDone;
   results.b_pi_says = {
     status: piResponse.response.status,
     metadata_echoed: createdEvent.response?.metadata?.oppi_response === "oppi-response-1",
-    create_to_first_audio_ms: firstAudioAt ? ms(firstAudioAt - askedAt) : null,
+    create_to_first_audio_ms: call.firstAudioAt ? ms(call.firstAudioAt - askedAt) : null,
     expected_text: PI_SAYS,
-    ...saveReply("b-pi-says"),
+    transcript: call.transcript,
+    ...call.saveReply("b-pi-says"),
   };
 }
 
 // (c) barge-in while a long reply plays, then (d) the interrupting turn gets its own answer.
 {
-  startReply();
-  const firstDone = next("response.done");
-  await speak(args.get("story")!);
-  while (!firstAudioAt) await Bun.sleep(5);
+  call.startReply();
+  const firstDone = call.next("response.done");
+  await call.speak(args.get("story")!);
+  while (!call.firstAudioAt) await Bun.sleep(5);
   await Bun.sleep(2_000);
-  const before = saveReply("c-story-before-barge-in");
-  const bargeStarted = next("input_audio_buffer.speech_started");
-  queue.push(readWav16k(args.get("interrupt")!));
-  speechEndAt = 0;
+  const before = call.saveReply("c-story-before-barge-in");
+  const bargeStarted = call.next("input_audio_buffer.speech_started");
+  call.queueSpeech(args.get("interrupt")!);
   const started = await bargeStarted;
   const startedAt = now();
   const cancelled = await firstDone;
-  const afterBargeIn = allAudioTimes.filter((t) => t > startedAt).length;
-  const lastBefore = allAudioTimes.filter((t) => t <= startedAt).pop() ?? 0;
+  const afterBargeIn = call.allAudioTimes.filter((t) => t > startedAt).length;
+  const lastBefore = call.allAudioTimes.filter((t) => t <= startedAt).pop() ?? 0;
   results.c_barge_in = {
     story_audio_seconds_before: before.audio_seconds,
     response_status: cancelled.response.status,
     audio_frames_after_speech_started: afterBargeIn,
     last_audio_frame_before_speech_started_ms: ms(startedAt - lastBefore),
-    speech_started_to_response_done_ms: ms((log.find((e) => e.type === "response.done" && e.t >= startedAt)?.t ?? startedAt) - startedAt),
+    speech_started_to_response_done_ms: ms((call.log.find((e) => e.type === "response.done" && e.t >= startedAt)?.t ?? startedAt) - startedAt),
     item: started.item_id,
   };
-  while (!speechEndAt) await Bun.sleep(5);
-  const end = speechEndAt;
-  startReply();
-  const done = await next("response.done", 120_000, (e) => e.response?.status !== "cancelled");
+  while (!call.speechEndAt) await Bun.sleep(5);
+  const end = call.speechEndAt;
+  call.startReply();
+  const done = await call.next("response.done", 120_000, (e) => e.response?.status !== "cancelled");
   results.d_second_turn = {
     status: done.response.status,
-    speech_end_to_first_audio_ms: firstAudioAt ? ms(firstAudioAt - end) : null,
-    ...saveReply("d-after-barge-in"),
+    transcript: call.transcript,
+    speech_end_to_first_audio_ms: call.firstAudioAt ? ms(call.firstAudioAt - end) : null,
+    ...call.saveReply("d-after-barge-in"),
   };
 }
 
-clearInterval(mic);
-ws.close();
-results.events = log.map((e) => `${ms(e.t)} ${e.type}`);
+// (e) Pi's update arrives while the user is still talking; the turn's reply carries it.
+{
+  call.startReply();
+  const errorsBefore = call.errors.length;
+  const started = call.next("input_audio_buffer.speech_started");
+  const done = call.next("response.done", 120_000, (e) => e.response?.status !== "cancelled");
+  call.queueSpeech(args.get("question")!);
+  await started;
+  call.send({ type: "conversation.item.create", item: { type: "message", role: "user", content: [{ type: "input_text", text: `[Pi says] ${PI_SAYS_MID}` }] } });
+  const response = await done;
+  results.e_pi_says_mid_speech = {
+    status: response.response.status,
+    errors: call.errors.slice(errorsBefore),
+    expected_text: PI_SAYS_MID,
+    transcript: call.transcript,
+    function_calls: response.response.output.filter((o: any) => o.type === "function_call").map((o: any) => o.arguments),
+    ...call.saveReply("e-pi-says-mid-speech"),
+  };
+}
+
+// (f) barge-in on a reply still waiting for the GPU, then the interrupting turn at once.
+{
+  // A long /v1/audio/speech job holds the GPU gate the sockets share.
+  const story = Array.from({ length: 6 }, () => "The lighthouse keeper climbed the spiral stairs every evening, "
+    + "lit the great lamp, and watched the ships pass safely through the narrow channel below the cliffs.").join(" ");
+  const otherDone = fetch(url.replace(/^ws/, "http").replace("/v1/realtime", "/v1/audio/speech"), {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ input: story, ...(voice ? { voice } : {}) }),
+  }).then((r) => r.arrayBuffer());
+  await Bun.sleep(500);
+  const errorsBefore = call.errors.length;
+  call.startReply();
+  const createdA = call.next("response.created");
+  await call.speak(args.get("short-question") ?? args.get("question")!);
+  const a = await createdA;
+  const aDone = call.next("response.done", 300_000, (e) => e.response?.id === a.response.id);
+  const bargeStarted = call.next("input_audio_buffer.speech_started");
+  const createdB = call.next("response.created", 30_000, (e) => e.response?.id !== a.response.id);
+  call.queueSpeech(args.get("short-interrupt") ?? args.get("interrupt")!);
+  await bargeStarted;
+  const otherStillSpeaking = !(await Promise.race([otherDone.then(() => true), Bun.sleep(1).then(() => false)]));
+  while (!call.speechEndAt) await Bun.sleep(5);
+  const end = call.speechEndAt;
+  const b = await createdB.catch(() => undefined);
+  const bDone = b ? await call.next("response.done", 300_000, (e) => e.response?.id === b.response.id).catch(() => undefined) : undefined;
+  await otherDone.catch(() => undefined);
+  results.f_barge_in_while_waiting_for_gpu = {
+    speech_job_still_running_at_barge_in: otherStillSpeaking,
+    errors: call.errors.slice(errorsBefore),
+    cut_response_status: (await aDone.catch(() => undefined))?.response.status ?? null,
+    new_response_created: Boolean(b),
+    new_response_status: bDone?.response.status ?? null,
+    transcript: call.transcript,
+    speech_end_to_first_audio_ms: call.firstAudioAt && call.firstAudioAt > end ? ms(call.firstAudioAt - end) : null,
+  };
+}
+
+call.close();
+results.events = call.log.map((e) => `${ms(e.t)} ${e.type}`);
+
+// (h) many short turns in one call, once per --short-silence (Oppi's 1500 ms by default).
+/** Milliseconds of near-silence at the end of a WAV: the true end of speech is that much earlier. */
+function trailingSilenceMs(path: string): number {
+  const pcm = readWav16k(path);
+  let last = pcm.length - 1;
+  while (last > 0 && Math.abs(pcm[last]) < 300) last -= 1;
+  return (pcm.length - 1 - last) / 16;
+}
+const median = (values: number[]) => {
+  const sorted = values.filter((v) => Number.isFinite(v)).sort((a, b) => a - b);
+  if (!sorted.length) return null;
+  const mid = Math.floor(sorted.length / 2);
+  return Math.round(sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2);
+};
+/** The server log written since byte offset `from`, and the new offset. */
+function serverLines(path: string, from: number): { text: string; end: number } {
+  const all = readFileSync(path);
+  return { text: all.subarray(from).toString("utf8"), end: all.length };
+}
+const shorts = args.get("short")?.split(",") ?? [];
+const logPath = args.get("server-log");
+for (const silence of (args.get("short-silence") ?? "1500").split(",").map(Number)) {
+  if (!shorts.length) break;
+  await Bun.sleep(1_000);
+  const long = (await open(`long-${silence}`, { ...oppiSession("You are a friendly voice assistant. Answer every question in one short sentence.", []),
+    turn_detection: { type: "server_vad", silence_duration_ms: silence } })).call;
+  long.startMic();
+  const turns: Record<string, any>[] = [];
+  let logOffset = logPath ? readFileSync(logPath).length : 0;
+  for (const [index, wav] of shorts.entries()) {
+    long.startReply();
+    const done = long.next("response.done", 120_000, (e) => e.response?.status !== "cancelled");
+    const end = await long.speak(wav);
+    const speechEnd = long.speechEndEpoch - trailingSilenceMs(wav);
+    const response = await done;
+    const turn: Record<string, any> = {
+      turn: index + 1,
+      status: response.response.status,
+      client_first_audio_ms: long.firstAudioAt ? ms(long.firstAudioAt - end + trailingSilenceMs(wav)) : null,
+      transcript: long.transcript,
+    };
+    if (logPath) {
+      await Bun.sleep(50);
+      const { text, end: next } = serverLines(logPath, logOffset);
+      logOffset = next;
+      const value = (key: string) => Number(text.match(new RegExp(`${key}=(-?[\\d.]+)`))?.[1] ?? NaN);
+      const at = (key: string) => { const v = value(key); return v > 0 ? Math.round(v - speechEnd) : NaN; };
+      Object.assign(turn, {
+        s1_vad_speech_stopped_ms: at("speech_stopped"),
+        s2_final_block_done_ms: at("final_block_done"),
+        reply_prefill_done_ms: at("reply_prefill_done"),
+        s3_first_think_token_ms: at("first_token"),
+        s4_think_tokens: value("think_tokens"),
+        s4_think_end_ms: at("think_end"),
+        s4_first_spoken_token_ms: at("first_spoken"),
+        s5_first_sentence_to_drama3_ms: at("first_sentence"),
+        s6_drama3_first_chunk_ms: at("drama3_first_chunk"),
+        s6_drama3_ttfa_ms: Math.round(value("drama3_first_chunk") - value("first_sentence")),
+        s7_first_socket_audio_ms: at("first_socket_audio"),
+        reply_prefill_tokens: Number(text.match(/reply prefill (\d+) tokens/)?.[1] ?? NaN),
+        footprint_gb: Number(text.match(/footprint ([\d.]+) GB/)?.[1] ?? NaN),
+      });
+    }
+    turns.push(turn);
+  }
+  long.close();
+  const keys = Object.keys(turns[0] ?? {}).filter((k) => typeof turns[0][k] === "number" && k !== "turn");
+  results[`h_short_turns_silence_${silence}`] = {
+    errors: long.errors,
+    medians: Object.fromEntries(keys.map((k) => [k, median(turns.map((t) => t[k]))])),
+    turns,
+  };
+}
+
 console.log(JSON.stringify(results, null, 2));
 process.exit(0);

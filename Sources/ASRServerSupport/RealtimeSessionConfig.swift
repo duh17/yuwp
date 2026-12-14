@@ -84,23 +84,10 @@ enum RealtimeSessionConfigParser {
         semanticVADAvailable: Bool
     ) -> RealtimeEventError? {
         if let format = input["format"] {
-            guard let format = format as? [String: Any], format["type"] as? String == "audio/pcm" else {
-                return .init(
-                    "Unsupported audio format. Only {\"type\":\"audio/pcm\",\"rate\":24000} (or 16000) is supported.",
-                    code: "unsupported_audio_format", param: "session.audio.input.format"
-                )
+            switch RealtimeInputFormat.rate(format) {
+            case .success(let rate): config.sampleRate = rate
+            case .failure(let error): return error
             }
-            var rate = 24_000
-            if let rawRate = format["rate"] {
-                guard let parsed = RealtimeJSON.integer(rawRate), parsed == 24_000 || parsed == 16_000 else {
-                    return .init(
-                        "Unsupported audio/pcm rate. Supported rates: 24000, 16000.",
-                        code: "unsupported_audio_format", param: "session.audio.input.format.rate"
-                    )
-                }
-                rate = parsed
-            }
-            config.sampleRate = rate
         }
 
         if let rawTranscription = input["transcription"] {

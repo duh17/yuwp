@@ -166,6 +166,26 @@ package enum RealtimeJSON {
     }
 }
 
+/// `session.audio.input.format`: PCM16 mono at 24000 (also when `rate` is absent) or 16000.
+package enum RealtimeInputFormat {
+    package static func rate(_ raw: Any) -> Result<Int, RealtimeEventError> {
+        guard let format = raw as? [String: Any], format["type"] as? String == "audio/pcm" else {
+            return .failure(.init(
+                "Unsupported audio format. Only {\"type\":\"audio/pcm\",\"rate\":24000} (or 16000) is supported.",
+                code: "unsupported_audio_format", param: "session.audio.input.format"
+            ))
+        }
+        guard let raw = format["rate"] else { return .success(24_000) }
+        guard let rate = RealtimeJSON.integer(raw), rate == 24_000 || rate == 16_000 else {
+            return .failure(.init(
+                "Unsupported audio/pcm rate. Supported rates: 24000, 16000.",
+                code: "unsupported_audio_format", param: "session.audio.input.format.rate"
+            ))
+        }
+        return .success(rate)
+    }
+}
+
 /// Server events on the wire.
 package enum RealtimeWire {
     package static func randomID() -> String {

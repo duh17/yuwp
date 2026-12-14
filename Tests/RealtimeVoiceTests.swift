@@ -2,6 +2,7 @@
 import Foundation
 import Testing
 @testable import yuwp_tts
+import YuwpHTTPServerSupport
 import YuwpRealtimeSupport
 
 // MARK: - Prompt and replies
@@ -73,6 +74,94 @@ struct Realtime1PromptTests {
         #expect(cut.toolCalls.isEmpty)
         #expect(cut.content.isEmpty)
     }
+
+    private static func describe(_ messages: [Realtime1Message]) -> [String] {
+        messages.map {
+            switch $0 {
+            case .user(let text): "user:\(text)"
+            case .userAudio: "audio"
+            case .assistant(let turn): "assistant:\(turn.content)"
+            case .tool(let output): "tool:\(output)"
+            }
+        }
+    }
+
+    /// Oppi sends `[Pi says]` items and function outputs as soon as it has them, also while the user talks.
+    @Test func messagesAddedWhileTheUserSpeaksFollowTheirSpokenMessage() {
+        var list = Realtime1MessageList()
+        list.append(.user("hi"))
+        list.openAudio()
+        list.append(.tool("delegated"))
+        list.append(.user("[Pi says] Done."))
+        #expect(Self.describe(list.messages) == ["user:hi"])
+        list.closeAudio(Realtime1UserAudio(blocks: [], seconds: 1))
+        #expect(Self.describe(list.messages) == ["user:hi", "audio", "tool:delegated", "user:[Pi says] Done."])
+
+        list.openAudio()
+        list.append(.user("[Pi says] More."))
+        list.closeAudio(nil)
+        #expect(Self.describe(list.messages).suffix(2) == ["user:[Pi says] Done.", "user:[Pi says] More."])
+    }
+
+    @Test func trimmingKeepsTheLastUserQueryAndWhatFollowsIt() {
+        let call = Realtime1AssistantTurn(content: "", toolCalls: [Self.call])
+        // A long [Pi says] update is the newest exchange: only the exchange before it goes.
+        let long: [Realtime1Message] = [.user("a"), .assistant(.init(content: "b")), .user("[Pi says] long"), .assistant(call), .tool("ok")]
+        #expect(Realtime1Session.trimCount(long, tokens: [100, 100, 9_000, 50], target: 8_192) == 2)
+
+        let even: [Realtime1Message] = (0 ..< 3).flatMap { [Realtime1Message.user("q\($0)"), .assistant(.init(content: "a\($0)"))] }
+        #expect(Realtime1Session.trimCount(even, tokens: [3_000, 3_000, 3_000, 3_000, 3_000, 1_000], target: 8_192) == 4)
+        #expect(Realtime1Session.trimCount(even, tokens: [1_000, 1_000, 1_000, 1_000, 1_000, 1_000], target: 8_192) == 0)
+    }
+}
+
+// MARK: - Session config and upgrade
+
+@Suite("Realtime voice session config")
+struct RealtimeVoiceConfigTests {
+    private static func apply(_ session: [String: Any]) -> Result<RealtimeVoiceConfig, RealtimeEventError> {
+        RealtimeVoiceConfig.applying(
+            update: ["type": "session.update", "session": session], to: RealtimeVoiceConfig(),
+            semanticVADAvailable: false, voiceExists: { $0 == "elena" }
+        )
+    }
+
+    /// Oppi sends the voice on the session, the way xAI takes it.
+    @Test func topLevelVoiceFollowsTheOutputVoiceRules() throws {
+        #expect(try Self.apply(["voice": "elena"]).get().voice == "elena")
+        #expect(try Self.apply(["voice": NSNull()]).get().voice == nil)
+        guard case .failure(let error) = Self.apply(["voice": "nobody"]) else {
+            Issue.record("an unknown voice was accepted")
+            return
+        }
+        #expect(error.code == "invalid_voice")
+        #expect(error.param == "session.voice")
+    }
+
+    private static func upgrade(origin: String?) -> RealtimeEndpoint.Classification {
+        var headers = [
+            "upgrade": "websocket", "connection": "Upgrade", "sec-websocket-version": "13",
+            "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==", // RFC 6455 "the sample nonce" gitleaks:allow
+        ]
+        headers["origin"] = origin
+        return RealtimeVoiceServer.classify(HTTPRequest(method: "GET", path: "/v1/realtime", headers: headers, body: Data()))
+    }
+
+    @Test func browserPagesFromElsewhereCannotOpenTheSocket() {
+        for origin in ["https://evil.example", "null", "http://127.0.0.1.evil.example", "http://localhost.evil.example:7938"] {
+            guard case .reject(let rejection) = Self.upgrade(origin: origin) else {
+                Issue.record("\(origin) was let in")
+                continue
+            }
+            #expect(rejection.status == 403)
+        }
+        for origin in [nil, "http://localhost:3000", "http://127.0.0.1:7938", "http://[::1]:8080"] {
+            guard case .upgrade = Self.upgrade(origin: origin) else {
+                Issue.record("\(origin ?? "no origin") was refused")
+                continue
+            }
+        }
+    }
 }
 
 // MARK: - Socket session
@@ -92,6 +181,8 @@ private final class FakeVoiceEngine: RealtimeVoiceEngine, @unchecked Sendable {
     private var log: [String] = []
     var chunks = 3
     var toolCalls: [Realtime1ToolCall] = []
+    /// When set, each reply first waits for it, as for the GPU another socket holds.
+    var gpu: DispatchSemaphore?
 
     var calls: [String] {
         lock.lock()
@@ -116,6 +207,7 @@ private final class FakeVoiceEngine: RealtimeVoiceEngine, @unchecked Sendable {
         voice: String?, isCancelled: @escaping () -> Bool,
         onAudio: @escaping ([Float]) -> Void, onSpeech: @escaping (String) -> Void
     ) throws -> RealtimeVoiceReply {
+        gpu?.wait()
         onSpeech("Hello.")
         for _ in 0 ..< chunks {
             if isCancelled() {
@@ -217,6 +309,32 @@ struct RealtimeVoiceSessionTests {
         #expect((wire.every("response.done").last?["response"] as? [String: Any])?["status"] as? String == "cancelled")
         // The cut reply is settled before the new user message opens.
         #expect(Array(engine.calls.suffix(2)) == ["respond:cancelled", "beginUserTurn"])
+        session.close()
+    }
+
+    /// The cut reply is still waiting for the GPU when the interrupting turn commits.
+    @Test func aCancelledReplyDoesNotBlockTheNextTurnsReply() throws {
+        let engine = FakeVoiceEngine()
+        let gpu = DispatchSemaphore(value: 0)
+        engine.gpu = gpu
+        let (session, wire) = makeSession(engine)
+        session.handle(binary: pcm(0.5, seconds: 0.5))
+        session.handle(binary: pcm(0, seconds: 0.4))
+        session.handle(binary: pcm(0.5, seconds: 0.3))
+        session.handle(binary: pcm(0, seconds: 0.4))
+        gpu.signal()
+        gpu.signal()
+        session.waitUntilIdle()
+
+        #expect(wire.every("error").isEmpty)
+        let done = wire.every("response.done").compactMap { ($0["response"] as? [String: Any])?["status"] as? String }
+        #expect(done == ["cancelled", "completed"])
+        let types = wire.types
+        let created = types.indices.filter { types[$0] == "response.created" }
+        #expect(created.count == 2)
+        // The cut reply is done before the next one starts, as Oppi tracks one response at a time.
+        #expect(types.firstIndex(of: "response.done").map { $0 < created[1] } == true)
+        #expect(types[created[1]...].contains("audio"))
         session.close()
     }
 

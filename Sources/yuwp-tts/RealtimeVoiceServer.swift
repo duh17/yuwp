@@ -37,12 +37,27 @@ final class RealtimeVoiceServer: @unchecked Sendable {
         ) { connection in loader.makeSession(connection) }
     }
 
-    private static func classify(_ request: HTTPRequest) -> RealtimeEndpoint.Classification {
-        RealtimeEndpoint.classify(method: request.method, rawPath: request.path, headers: request.headers) { query in
+    static func classify(_ request: HTTPRequest) -> RealtimeEndpoint.Classification {
+        let classification = RealtimeEndpoint.classify(method: request.method, rawPath: request.path, headers: request.headers) { query in
             query["intent"] == "transcription"
                 ? "Transcription sessions are served by yuwp-asr (/v1/realtime?intent=transcription on its port)."
                 : nil
         }
+        // Browsers send an Origin with every WebSocket and no CORS preflight guards it: a page from
+        // anywhere else must not speak through the user's voices. Native clients send none.
+        if case .upgrade = classification, let origin = request.headers["origin"], !isLoopbackOrigin(origin) {
+            return .reject(.init(status: 403, message: "Cross-origin WebSocket connections are not allowed."))
+        }
+        return classification
+    }
+
+    /// An origin served from this Mac: localhost, 127.0.0.0/8 or [::1].
+    static func isLoopbackOrigin(_ origin: String) -> Bool {
+        guard let host = URLComponents(string: origin)?.host?.lowercased() else { return false }
+        let bare = host.hasPrefix("[") && host.hasSuffix("]") ? String(host.dropFirst().dropLast()) : host
+        if bare == "localhost" || bare == "::1" { return true }
+        let octets = bare.split(separator: ".", omittingEmptySubsequences: false)
+        return octets.count == 4 && octets[0] == "127" && octets.allSatisfy { UInt8($0) != nil }
     }
 
     /// A valid upgrade with a free slot and a Thinker to load: the socket's runner.
@@ -202,6 +217,8 @@ final class ThinkerVoiceEngine: RealtimeVoiceEngine {
     private var finalBlock: Realtime1BlockTiming?
     /// When the last user turn's end reached the model.
     private var turnEnded: Date?
+    /// When the last user turn's final block was prefilled.
+    private var finalBlockDone: Date?
 
     init(runtime: ThinkerVoiceRuntime, state: Drama3HTTPState) {
         self.runtime = runtime
@@ -222,19 +239,31 @@ final class ThinkerVoiceEngine: RealtimeVoiceEngine {
     }
 
     func feedUserAudio(_ samples: [Float]) throws {
-        let timings = try state.gate.runBlocking { try session.feed(samples) }
+        let timings = try state.gate.runBlocking { try discardingOnFailure { try session.feed(samples) } }
         blocks += timings
     }
 
     func finishUserTurn() throws {
         turnEnded = Date()
-        finalBlock = try state.gate.runBlocking { try session.finishUserAudio() }
+        finalBlock = try state.gate.runBlocking { try discardingOnFailure { try session.finishUserAudio() } }
+        finalBlockDone = Date()
+    }
+
+    /// A spoken message that failed is dropped, so the conversation goes on without it.
+    private func discardingOnFailure<T>(_ body: () throws -> T) throws -> T {
+        do { return try body() } catch {
+            session.discardUserAudio()
+            throw error
+        }
     }
 
     func addUserText(_ text: String) throws {
-        blocks.removeAll()
-        finalBlock = nil
-        turnEnded = Date()
+        // Typed while the user speaks, it follows their spoken message and that turn's timings stand.
+        if !session.isUserAudioOpen {
+            blocks.removeAll()
+            finalBlock = nil
+            turnEnded = Date()
+        }
         try session.addUserText(text)
     }
 
@@ -248,7 +277,12 @@ final class ThinkerVoiceEngine: RealtimeVoiceEngine {
         onAudio: @escaping ([Float]) -> Void,
         onSpeech: @escaping (String) -> Void
     ) throws -> RealtimeVoiceReply {
-        try state.gate.runBlocking { try respondInGate(voice: voice, isCancelled: isCancelled, onAudio: onAudio, onSpeech: onSpeech) }
+        // A reply the user cut off before it started, here or while it waited for the GPU, says nothing.
+        guard !isCancelled() else { return RealtimeVoiceReply(toolCalls: []) }
+        return try state.gate.runBlocking {
+            guard !isCancelled() else { return RealtimeVoiceReply(toolCalls: []) }
+            return try respondInGate(voice: voice, isCancelled: isCancelled, onAudio: onAudio, onSpeech: onSpeech)
+        }
     }
 
     private func respondInGate(
@@ -261,7 +295,16 @@ final class ThinkerVoiceEngine: RealtimeVoiceEngine {
         let start = turnEnded ?? Date()
         MLX.Memory.peakMemory = 0
         var reference = try voice.map { try state.reference(voiceID: $0, speaker: 0) } ?? learnedVoice
+        let prefilledBefore = session.prefilledTokens
         let decoder = try session.beginReply()
+        let replyPrefill = session.prefilledTokens - prefilledBefore
+        let replyPrefillDone = Date()
+        // Stage times for the per-turn latency breakdown.
+        var thinkEndAt: Date?
+        var thinkTokens = 0
+        var firstSpokenAt: Date?
+        var firstSentenceAt: Date?
+        var drama3FirstChunkAt: Date?
         let tokenizer = runtime.thinker.tokenizer
         var tokens: [Int] = []
         var text = ""
@@ -286,6 +329,13 @@ final class ThinkerVoiceEngine: RealtimeVoiceEngine {
             if firstToken == nil { firstToken = Date().timeIntervalSince(start) }
             tokens.append(token)
             text = tokenizer.decode(tokens: tokens, skipSpecialTokens: false)
+            if firstSpokenAt == nil, let close = text.range(of: "</think>") {
+                if thinkEndAt == nil {
+                    thinkEndAt = Date()
+                    thinkTokens = tokens.count
+                }
+                if text[close.upperBound...].contains(where: { !$0.isWhitespace }) { firstSpokenAt = Date() }
+            }
             queue += reply.update(text)
         }
 
@@ -307,13 +357,17 @@ final class ThinkerVoiceEngine: RealtimeVoiceEngine {
             onSpeech(chunk)
             spoken.append(chunk)
             let ttsStart = Date()
+            if firstSentenceAt == nil { firstSentenceAt = ttsStart }
             do {
                 let result = try drama3.synthesize(
                     text: chunk,
                     encodedReferences: reference.map { [$0] } ?? [],
                     sampling: state.defaultSampling(forChunk: chunk),
                     stream: Drama3StreamOptions(),
-                    onAudio: { emit(resampler.process($0)) },
+                    onAudio: {
+                        if drama3FirstChunkAt == nil { drama3FirstChunkAt = Date() }
+                        emit(resampler.process($0))
+                    },
                     shouldStop: {
                         if isCancelled() { return true }
                         // Keep decoding while this sentence plays, as long as the audio stays
@@ -352,17 +406,25 @@ final class ThinkerVoiceEngine: RealtimeVoiceEngine {
         let generation = decoder.generation
         let footprint = processFootprint()
         realtimeLog(String(
-            format: "turn: %d blocks (feed mean %.0f ms, max %.0f ms), final %.0f ms; first token %.0f ms, first audio %.0f ms; "
+            format: "turn: %d blocks (feed mean %.0f ms, max %.0f ms), final %.0f ms; reply prefill %d tokens; first token %.0f ms, first audio %.0f ms; "
                 + "%d tokens at %.1f tok/s (%@); Drama 3 %.2fs audio in %.2fs; %d tool calls; MLX peak %.1f GB, footprint %.1f GB (peak %.1f GB)",
             feeds.count, feeds.isEmpty ? 0 : feeds.reduce(0, +) / Double(feeds.count), feeds.max() ?? 0,
-            finalBlock.map { ($0.encodeSeconds + $0.prefillSeconds) * 1_000 } ?? 0,
+            finalBlock.map { ($0.encodeSeconds + $0.prefillSeconds) * 1_000 } ?? 0, replyPrefill,
             (firstToken ?? -1) * 1_000, (firstAudio ?? -1) * 1_000,
             generation.tokens.count, Double(generation.tokens.count) / max(generation.decodeSeconds, 1e-9),
             cancelled ? "cancelled" : generation.finishReason.rawValue,
             audioSeconds, ttsSeconds, turn.toolCalls.count,
             Double(MLX.Memory.peakMemory) / 1e9, Double(footprint.current) / 1e9, Double(footprint.peak) / 1e9
         ))
+        func epoch(_ date: Date?) -> String { date.map { String(format: "%.1f", $0.timeIntervalSince1970 * 1_000) } ?? "-1" }
+        realtimeLog(
+            "stages: final_block_done=\(epoch(finalBlockDone)) reply_prefill_done=\(epoch(replyPrefillDone)) "
+                + "first_token=\(epoch(firstToken.map { start.addingTimeInterval($0) })) think_end=\(epoch(thinkEndAt)) "
+                + "think_tokens=\(thinkTokens) first_spoken=\(epoch(firstSpokenAt)) first_sentence=\(epoch(firstSentenceAt)) "
+                + "drama3_first_chunk=\(epoch(drama3FirstChunkAt))"
+        )
         turnEnded = nil
+        finalBlockDone = nil
         return RealtimeVoiceReply(toolCalls: turn.toolCalls)
     }
 

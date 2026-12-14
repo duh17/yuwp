@@ -16,7 +16,8 @@ struct Realtime1EncodedBlock {
 /// the reasoning of the turns before it; a second tool result joins the first one's user message)
 /// the cache rewinds to the last block that still matches and prefills the rest. A reply's own
 /// decoded tokens are never kept: the next message rewinds past them and prefills the turn as the
-/// template writes it, so a reply cut short by the user stays consistent.
+/// template writes it, so a reply cut short by the user stays consistent. Rewinds never go back
+/// past the last user query except to the system block, so older blocks keep no checkpoint.
 ///
 /// User speech is fed live: each completed 1 s conv block is encoded once (causal, never revised)
 /// and prefilled right away, so the end of the user's speech leaves only the last partial block.
@@ -29,7 +30,8 @@ public final class Realtime1Session {
     let cache: Drama3BackboneCache
     private let empty: Drama3BackboneCheckpoint
     public private(set) var system: String?
-    public private(set) var messages: [Realtime1Message] = []
+    private var history = Realtime1MessageList()
+    public var messages: [Realtime1Message] { history.messages }
     /// What the cache holds, block by block: the system block (when present) then one per message.
     private var prefilled: [PrefilledBlock] = []
     /// The cache holds tokens past the last prefilled block: an open user message or a reply.
@@ -37,12 +39,17 @@ public final class Realtime1Session {
     private var openAudio: OpenAudio?
     /// Prompt token IDs in the cache, `<|audio_pad|>` at each audio row; a reply's tokens are not included.
     public private(set) var promptIDs: [Int] = []
+    /// Prompt tokens run through the backbone so far, rewinds included; decoded tokens are not counted.
+    public private(set) var prefilledTokens = 0
     public var trace: Realtime1Trace?
 
     private struct PrefilledBlock {
         /// What the block renders to; a spoken message is its audio's identity.
         let key: String
-        let checkpoint: Drama3BackboneCheckpoint
+        /// Nil once the block is older than the last user query.
+        var checkpoint: Drama3BackboneCheckpoint?
+        /// Cache offset after the block.
+        let end: Int
         let tokens: Int
     }
 
@@ -68,24 +75,22 @@ public final class Realtime1Session {
         system = Realtime1Prompt.system(instructions: instructions, tools: tools)
     }
 
-    /// A typed user message (a new user query).
+    /// A typed user message (a new user query). While a spoken message is open it follows that message.
     public func addUserText(_ text: String) throws {
-        try requireNoOpenAudio()
         guard !text.contains("<|") else { throw Realtime1Error.invalidInput("message text must not contain <| tokens") }
-        messages.append(.user(text))
+        history.append(.user(text))
     }
 
-    /// A function result for the last reply's tool call.
+    /// A function result for the last reply's tool call. While a spoken message is open it follows that message.
     public func addToolOutput(_ output: String) throws {
-        try requireNoOpenAudio()
         guard !output.contains("<|") else { throw Realtime1Error.invalidInput("tool output must not contain <| tokens") }
-        messages.append(.tool(output))
+        history.append(.tool(output))
     }
 
     /// The assistant turn of the last reply, as far as it got.
     public func addAssistant(_ turn: Realtime1AssistantTurn) throws {
         try requireNoOpenAudio()
-        messages.append(.assistant(turn))
+        history.append(.assistant(turn))
     }
 
     /// Prefills every message added since the last prefill, so later work starts from a warm cache.
@@ -104,14 +109,16 @@ public final class Realtime1Session {
         Double(openAudio?.mel.sampleCount ?? 0) / Double(Realtime1Config.sampleRate)
     }
 
-    /// Opens a spoken user message: brings the cache up to date and prefills its header.
+    /// Opens a spoken user message: brings the cache up to date, rendered as the new query will
+    /// leave it (earlier replies without their reasoning), and prefills its header.
     public func beginUserAudio() throws {
         try requireNoOpenAudio()
         trimHistory()
-        sync()
+        sync(queryFollows: true)
         prefill(text: "<|im_start|>user\n")
         dirty = true
         openAudio = OpenAudio(encoder: thinker.model.audioEncoder.newCache())
+        history.openAudio()
     }
 
     /// Appends live 16 kHz mono samples; encodes and prefills every conv block they complete.
@@ -151,16 +158,16 @@ public final class Realtime1Session {
             timing = Realtime1BlockTiming(audioTokens: 0, encodeSeconds: 0, prefillSeconds: Date().timeIntervalSince(start))
         }
         let message = Realtime1UserAudio(blocks: audio.blocks, seconds: Double(audio.mel.sampleCount) / Double(Realtime1Config.sampleRate))
-        messages.append(.userAudio(message))
-        let messageStart = prefilled.last?.checkpoint.offset ?? 0
-        prefilled.append(PrefilledBlock(key: Self.audioKey(message), checkpoint: cache.checkpoint(), tokens: cache.offset - messageStart))
+        appendBlock(key: Self.audioKey(message))
         dirty = false
+        history.closeAudio(message)
         return timing
     }
 
-    /// Drops the open spoken message.
+    /// Drops the open spoken message; messages added while it was open stay.
     public func discardUserAudio() {
         openAudio = nil
+        history.closeAudio(nil)
     }
 
     // MARK: Replies
@@ -168,6 +175,7 @@ public final class Realtime1Session {
     /// Starts the assistant's reply to the conversation so far.
     public func beginReply(sampling: Realtime1Sampling = Realtime1Sampling()) throws -> Realtime1Decoder {
         try requireNoOpenAudio()
+        trimHistory()
         sync()
         let hidden = prefill(text: Realtime1Prompt.generationPrompt)
         dirty = true
@@ -185,8 +193,10 @@ public final class Realtime1Session {
     }
 
     /// Rewinds to the last prefilled block that still matches the rendering, then prefills the rest.
-    private func sync() {
-        let lastQuery = Realtime1Prompt.lastQueryIndex(messages)
+    /// `queryFollows` renders the messages as a new user query after them will.
+    private func sync(queryFollows: Bool = false) {
+        let messages = history.messages
+        let lastQuery = queryFollows ? messages.count : Realtime1Prompt.lastQueryIndex(messages)
         var wanted: [(key: String, message: Int?)] = []
         if let system { wanted.append((system, nil)) }
         for index in messages.indices {
@@ -199,14 +209,15 @@ public final class Realtime1Session {
         var common = 0
         while common < prefilled.count, common < wanted.count, prefilled[common].key == wanted[common].key { common += 1 }
         if common < prefilled.count || dirty {
-            let checkpoint = common == 0 ? empty : prefilled[common - 1].checkpoint
+            // The last matching block that still has its checkpoint.
+            while common > 0, prefilled[common - 1].checkpoint == nil { common -= 1 }
+            let checkpoint = (common > 0 ? prefilled[common - 1].checkpoint : nil) ?? empty
             cache.restore(checkpoint)
             promptIDs.removeLast(max(0, promptIDs.count - checkpoint.offset))
             prefilled.removeLast(prefilled.count - common)
             dirty = false
         }
         for (key, index) in wanted[common...] {
-            let before = cache.offset
             if let index, case .userAudio(let audio) = messages[index] {
                 prefill(text: "<|im_start|>user\n")
                 for (blockIndex, block) in audio.blocks.enumerated() {
@@ -216,25 +227,46 @@ public final class Realtime1Session {
             } else {
                 prefill(text: key)
             }
-            prefilled.append(PrefilledBlock(key: key, checkpoint: cache.checkpoint(), tokens: cache.offset - before))
+            appendBlock(key: key)
+        }
+        // Each checkpoint holds every linear layer's recurrent state; free the ones no rewind reaches.
+        let systemBlocks = system == nil ? 0 : 1
+        let lastQueryBlock = min(systemBlocks + Realtime1Prompt.lastQueryIndex(messages), prefilled.count)
+        if lastQueryBlock > systemBlocks {
+            for index in systemBlocks ..< lastQueryBlock { prefilled[index].checkpoint = nil }
         }
     }
 
-    /// Before a new user query: when the prompt nears the context budget, drops the oldest
-    /// exchanges (whole, from a user query on) until it is about half the budget.
+    private func appendBlock(key: String) {
+        let start = prefilled.last?.end ?? 0
+        prefilled.append(PrefilledBlock(key: key, checkpoint: cache.checkpoint(), end: cache.offset, tokens: cache.offset - start))
+    }
+
+    /// When the prompt nears the context budget, drops the oldest exchanges until it is about half
+    /// the budget.
     private func trimHistory() {
         let reserve = Realtime1Sampling().maxTokens
-        guard cache.offset > Self.contextTokens - reserve, prefilled.count > (system == nil ? 0 : 1) else { return }
-        let messageBlocks = prefilled.dropFirst(system == nil ? 0 : 1)
-        var remaining = messageBlocks.reduce(0) { $0 + $1.tokens }
+        guard cache.offset > Self.contextTokens - reserve else { return }
+        let tokens = prefilled.dropFirst(system == nil ? 0 : 1).map(\.tokens)
+        let drop = Self.trimCount(history.messages, tokens: tokens, target: Self.contextTokens / 2)
+        if drop > 0 { history.removeFirst(drop) }
+    }
+
+    /// How many leading messages to drop so the prefilled `tokens` (one count per message, from the
+    /// first) fit `target`: whole exchanges from a user query on, never the last user query or
+    /// anything after it.
+    static func trimCount(_ messages: [Realtime1Message], tokens: [Int], target: Int) -> Int {
+        let lastQuery = Realtime1Prompt.lastQueryIndex(messages)
+        var remaining = tokens.reduce(0, +)
         var drop = 0
-        for (index, block) in zip(messages.indices, messageBlocks) {
-            if remaining <= Self.contextTokens / 2, messages[index].isUserQuery { break }
-            remaining -= block.tokens
-            drop = index + 1
+        for index in messages.indices where index <= lastQuery {
+            if messages[index].isUserQuery {
+                drop = index
+                if remaining <= target { break }
+            }
+            if index < tokens.count { remaining -= tokens[index] }
         }
-        guard drop > 0, drop < messages.count else { return }
-        messages.removeFirst(drop)
+        return drop
     }
 
     @discardableResult
@@ -254,6 +286,7 @@ public final class Realtime1Session {
 
     /// Runs `embeddings` [L, hidden] through the backbone; the last position's hidden state, evaluated.
     private func forward(_ embeddings: MLXArray) -> MLXArray {
+        prefilledTokens += embeddings.dim(0)
         let hidden = thinker.model.backbone(embeddings: embeddings[.newAxis], cache: cache)
         let last = hidden[0, (hidden.dim(1) - 1)...]
         eval(last)

@@ -75,7 +75,7 @@ struct RealtimeVoiceConfig: Equatable {
     }
 
     /// Applies a `session.update` payload. Nothing is applied on error. Fields this server does
-    /// not use (transcription, noise reduction, tool choice, a top-level voice) are ignored.
+    /// not use (transcription, noise reduction, tool choice) are ignored.
     static func applying(
         update event: [String: Any],
         to current: RealtimeVoiceConfig,
@@ -108,7 +108,10 @@ struct RealtimeVoiceConfig: Equatable {
             case .failure(let error): return .failure(error)
             }
         }
-        // xAI puts turn_detection on the session; the GA wire nests it under audio.input.
+        // xAI puts voice and turn_detection on the session; the GA wire nests them under audio.
+        if let raw = session["voice"] {
+            if let error = applyVoice(raw, param: "session.voice", to: &next, voiceExists: voiceExists) { return .failure(error) }
+        }
         if let raw = session["turn_detection"] {
             switch parseTurnDetection(raw, param: "session.turn_detection", semanticVADAvailable: semanticVADAvailable) {
             case .success(let detection): next.turnDetection = detection
@@ -165,22 +168,9 @@ struct RealtimeVoiceConfig: Equatable {
         _ input: [String: Any], to config: inout RealtimeVoiceConfig, semanticVADAvailable: Bool
     ) -> RealtimeEventError? {
         if let format = input["format"] {
-            guard let format = format as? [String: Any], format["type"] as? String == "audio/pcm" else {
-                return .init(
-                    "Unsupported audio format. Only {\"type\":\"audio/pcm\",\"rate\":24000} (or 16000) is supported.",
-                    code: "unsupported_audio_format", param: "session.audio.input.format"
-                )
-            }
-            if let raw = format["rate"] {
-                guard let rate = RealtimeJSON.integer(raw), rate == 24_000 || rate == 16_000 else {
-                    return .init(
-                        "Unsupported audio/pcm rate. Supported rates: 24000, 16000.",
-                        code: "unsupported_audio_format", param: "session.audio.input.format.rate"
-                    )
-                }
-                config.inputRate = rate
-            } else {
-                config.inputRate = 24_000
+            switch RealtimeInputFormat.rate(format) {
+            case .success(let rate): config.inputRate = rate
+            case .failure(let error): return error
             }
         }
         switch parseTransport(input["transport"], param: "session.audio.input.transport") {
@@ -214,16 +204,23 @@ struct RealtimeVoiceConfig: Equatable {
         case .failure(let error): return error
         }
         if let raw = output["voice"] {
-            if raw is NSNull {
-                config.voice = nil
-            } else if let voice = raw as? String, voiceExists(voice) {
-                config.voice = voice
-            } else {
-                return .init(
-                    "Unknown voice \(raw as? String ?? ""). Use a saved Yuwp voice with reference audio (GET /v1/voices).",
-                    code: "invalid_voice", param: "session.audio.output.voice"
-                )
-            }
+            return applyVoice(raw, param: "session.audio.output.voice", to: &config, voiceExists: voiceExists)
+        }
+        return nil
+    }
+
+    private static func applyVoice(
+        _ raw: Any, param: String, to config: inout RealtimeVoiceConfig, voiceExists: (String) -> Bool
+    ) -> RealtimeEventError? {
+        if raw is NSNull {
+            config.voice = nil
+        } else if let voice = raw as? String, voiceExists(voice) {
+            config.voice = voice
+        } else {
+            return .init(
+                "Unknown voice \(raw as? String ?? ""). Use a saved Yuwp voice with reference audio (GET /v1/voices).",
+                code: "invalid_voice", param: param
+            )
         }
         return nil
     }
@@ -328,13 +325,17 @@ func realtimeToolArguments(_ call: Realtime1ToolCall, types: [String: String]) -
 final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
     private static let sampleRate = 16_000
 
-    private final class Response {
+    private final class Response: @unchecked Sendable {
         let id = "resp_" + RealtimeWire.randomID()
         let itemID = "item_" + RealtimeWire.randomID()
         let metadata: Any
         let voice: String?
         /// Guarded by the session's `lock`.
         var cancelled = false
+        /// Sentences spoken so far; guarded by the session's `lock`.
+        var spoken: [String] = []
+        /// `response.done` went out; guarded by the session's `lock`.
+        var finished = false
 
         init(metadata: Any, voice: String?) {
             self.metadata = metadata
@@ -598,6 +599,7 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
         guard let itemID = userItemID else { return }
         flushFeed()
         userItemID = nil
+        log(String(format: "stage: speech_stopped=%.1f", Date().timeIntervalSince1970 * 1_000))
         emit("input_audio_buffer.speech_stopped", ["audio_end_ms": endSample * 1_000 / Self.sampleRate, "item_id": itemID])
         emit("input_audio_buffer.committed", [
             "previous_item_id": lastCommittedItemID.map { $0 as Any } ?? NSNull(),
@@ -618,7 +620,7 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
     // MARK: Responses
 
     private func requestResponse(metadata: Any, clientEventID: String?) {
-        guard activeResponse == nil else {
+        if let active = activeResponse, !active.cancelled {
             emitError(.init(
                 "Conversation already has an active response in progress.", code: "conversation_already_has_active_response"
             ), clientEventID: clientEventID)
@@ -630,6 +632,8 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
             ), clientEventID: clientEventID)
             return
         }
+        // A cancelled response still waiting on the worker is done: nothing more of it is said.
+        if let active = activeResponse { finish(active, reply: nil, failure: nil) }
         let response = Response(metadata: metadata, voice: config.voice ?? defaultVoice)
         activeResponse = response
         emit("response.created", ["response": responseJSON(response, status: "in_progress", output: [])])
@@ -650,7 +654,7 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
     private func run(_ response: Response) {
         var reply: RealtimeVoiceReply?
         var failure: Error?
-        var spoken: [String] = []
+        var sentAudio = false
         if !userTurnFailed {
             do {
                 reply = try engine.respond(
@@ -664,6 +668,10 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
                         lock.lock()
                         defer { lock.unlock() }
                         guard !response.cancelled, !closed else { return }
+                        if !sentAudio {
+                            sentAudio = true
+                            log(String(format: "stage: first_socket_audio=%.1f", Date().timeIntervalSince1970 * 1_000))
+                        }
                         let pcm = pcm16LittleEndian(samples)
                         if config.outputBinary {
                             sendBinary(pcm)
@@ -678,10 +686,10 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
                         lock.lock()
                         defer { lock.unlock() }
                         guard !response.cancelled, !closed else { return }
-                        spoken.append(text)
+                        response.spoken.append(text)
                         emit("response.output_audio_transcript.delta", [
                             "response_id": response.id, "item_id": response.itemID,
-                            "output_index": 0, "content_index": 0, "delta": (spoken.count > 1 ? " " : "") + text,
+                            "output_index": 0, "content_index": 0, "delta": (response.spoken.count > 1 ? " " : "") + text,
                         ])
                     }
                 )
@@ -692,15 +700,22 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
         userTurnFailed = false
         lock.lock()
         defer { lock.unlock() }
+        finish(response, reply: reply, failure: failure)
+    }
+
+    /// `response.done`, once per response. Call with `lock` held.
+    private func finish(_ response: Response, reply: RealtimeVoiceReply?, failure: Error?) {
+        guard !response.finished else { return }
+        response.finished = true
         if activeResponse === response { activeResponse = nil }
         if let failure { emitError(.init(failure.localizedDescription, code: "response_failed"), clientEventID: nil) }
         let status = response.cancelled ? "cancelled" : (reply == nil ? "failed" : "completed")
         var output: [[String: Any]] = []
-        if !spoken.isEmpty {
+        if !response.spoken.isEmpty {
             output.append([
                 "id": response.itemID, "type": "message", "role": "assistant",
                 "status": response.cancelled ? "incomplete" : "completed",
-                "content": [["type": "output_audio", "transcript": spoken.joined(separator: " ")]],
+                "content": [["type": "output_audio", "transcript": response.spoken.joined(separator: " ")]],
             ])
         }
         if !response.cancelled {
