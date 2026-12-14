@@ -184,10 +184,13 @@ func runDrama3Serve(options: TTSTestOptions) async throws {
         defaultMaxFramesIsExplicit: options.maxTokens != nil,
         defaultStreamingInterval: options.streamingInterval
     )
+    let realtime = RealtimeVoiceServer(state: state, thinkerURL: realtimeThinkerURL(options.thinkerPath))
     fputs("\(engine.modelName) ready on \(options.host):\(options.port) (loaded in \(String(format: "%.1f", state.loadSeconds))s)\n", stderr)
     startHTTPServer(
         config: HTTPServerConfig(host: options.host, port: options.port),
-        handler: { request in state.handle(request) }
+        handler: { request in realtime.rejection(for: request) ?? state.handle(request) },
+        takeover: { request in realtime.takeover(request) },
+        onShutdown: { realtime.closeAll() }
     )
 }
 
@@ -201,7 +204,7 @@ final class Drama3HTTPState: @unchecked Sendable {
     /// `--max-tokens` was given, so per-script frame budgets do not apply.
     let defaultMaxFramesIsExplicit: Bool
     let defaultStreamingInterval: Double
-    private let gate = InferenceGate()
+    let gate = InferenceGate()
     private let cacheLock = NSLock()
     /// Encoded reference clips by voice ID, keyed to the record's `updatedAt` because another
     /// process (the Qwen server) can rewrite the shared library.
@@ -303,11 +306,20 @@ final class Drama3HTTPState: @unchecked Sendable {
         /// Without an explicit cap, each chunk gets a length-based budget so a missed
         /// end-of-speech stops within seconds instead of running to `maxFrames`.
         func sampling(for chunk: String) -> Drama3Sampling {
-            guard !maxFramesIsExplicit else { return sampling }
-            var capped = sampling
-            capped.maxFrames = min(sampling.maxFrames, Drama3Sampling.frameBudget(forScript: chunk))
-            return capped
+            Drama3HTTPState.sampling(sampling, explicit: maxFramesIsExplicit, chunk: chunk)
         }
+    }
+
+    static func sampling(_ sampling: Drama3Sampling, explicit: Bool, chunk: String) -> Drama3Sampling {
+        guard !explicit else { return sampling }
+        var capped = sampling
+        capped.maxFrames = min(sampling.maxFrames, Drama3Sampling.frameBudget(forScript: chunk))
+        return capped
+    }
+
+    /// The server's sampling for one chunk of speech.
+    func defaultSampling(forChunk chunk: String) -> Drama3Sampling {
+        Self.sampling(defaultSampling, explicit: defaultMaxFramesIsExplicit, chunk: chunk)
     }
 
     /// Runs inside `gate`: reference encoding uses the GPU.
@@ -332,7 +344,8 @@ final class Drama3HTTPState: @unchecked Sendable {
         )
     }
 
-    private func reference(voiceID: String, speaker: Int) throws -> Drama3EncodedReference {
+    /// Runs inside `gate`: a voice not yet cached is encoded on the GPU.
+    func reference(voiceID: String, speaker: Int) throws -> Drama3EncodedReference {
         guard VoiceLibrary.isValidID(voiceID), let record = try voiceLibrary.get(voiceID) else {
             throw Drama3Error.invalidInput("unknown voice '\(voiceID)'; Drama 3 speaks saved Yuwp voices that have reference audio")
         }

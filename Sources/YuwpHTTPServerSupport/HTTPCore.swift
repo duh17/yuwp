@@ -94,12 +94,15 @@ public struct HTTPResponse: Sendable {
     public let contentType: String
     public let body: Data
     public let stream: (@Sendable (HTTPStreamWriter) -> Void)?
+    /// Extra response headers, e.g. `Upgrade` on a 426.
+    public let headers: [(name: String, value: String)]
 
-    public init(status: Int, contentType: String, body: Data) {
+    public init(status: Int, contentType: String, body: Data, headers: [(name: String, value: String)] = []) {
         self.status = status
         self.contentType = contentType
         self.body = body
         self.stream = nil
+        self.headers = headers
     }
 
     public init(status: Int, contentType: String, stream: @escaping @Sendable (HTTPStreamWriter) -> Void) {
@@ -107,6 +110,7 @@ public struct HTTPResponse: Sendable {
         self.contentType = contentType
         self.body = Data()
         self.stream = stream
+        self.headers = []
     }
 }
 

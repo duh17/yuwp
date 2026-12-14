@@ -23,6 +23,34 @@ public final class Drama3BackboneCache {
         linear = (0 ..< config.layerCount).map { config.isLinearLayer($0) ? Drama3LinearAttentionState() : nil }
         full = (0 ..< config.layerCount).map { config.isLinearLayer($0) ? nil : KVCacheSimple() }
     }
+
+    /// The cache at this position. Holding it costs the linear layers' recurrent states, which
+    /// later steps replace rather than mutate.
+    public func checkpoint() -> Drama3BackboneCheckpoint {
+        Drama3BackboneCheckpoint(offset: offset, linear: linear.map { $0.map { ($0.conv, $0.recurrent) } })
+    }
+
+    /// Rewinds to `checkpoint`, taken from this cache along the tokens it still holds: full-attention
+    /// KV is trimmed back, linear-attention states are restored.
+    public func restore(_ checkpoint: Drama3BackboneCheckpoint) {
+        precondition(checkpoint.offset <= offset, "a checkpoint past the cache's position")
+        for (state, saved) in zip(linear, checkpoint.linear) {
+            guard let state, let saved else { continue }
+            state.conv = saved.conv
+            state.recurrent = saved.recurrent
+        }
+        for kv in full {
+            guard let kv else { continue }
+            _ = kv.trim(kv.offset - checkpoint.offset)
+        }
+        offset = checkpoint.offset
+    }
+}
+
+/// A position in a `Drama3BackboneCache` to rewind to.
+public struct Drama3BackboneCheckpoint: @unchecked Sendable {
+    public let offset: Int
+    let linear: [(conv: MLXArray?, recurrent: MLXArray?)?]
 }
 
 final class Drama3GatedRMSNorm: Module {

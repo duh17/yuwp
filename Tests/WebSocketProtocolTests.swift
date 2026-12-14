@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import ASRServerSupport
+@testable import YuwpRealtimeSupport
 
 /// Client-to-server frame as a browser or `ws` client would send it.
 func maskedClientFrame(

@@ -1,37 +1,10 @@
 import Foundation
+import YuwpRealtimeSupport
 
 // Transcription-session configuration for the OpenAI Realtime wire:
 // `session.update` parsing/validation and the effective-session JSON.
 
-enum RealtimeLimits {
-    static let maxPromptUTF8Bytes = 8192
-    static let maxPrefixPaddingMs = 10_000
-    static let maxSilenceDurationMs = 30_000
-    /// Smallest buffer a commit accepts, as on the OpenAI wire (100 ms).
-    static let minCommitSamples16k = 1_600
-}
-
-/// `semantic_vad.eagerness` on the wire; `auto` behaves as `medium`.
-enum SemanticVADEagerness: String, Equatable, CaseIterable {
-    case low, medium, high, auto
-}
-
 struct RealtimeSessionConfig: Equatable {
-    struct TurnDetection: Equatable {
-        enum Kind: Equatable {
-            case serverVAD
-            case semanticVAD(eagerness: SemanticVADEagerness)
-        }
-
-        var kind = Kind.serverVAD
-        /// Silero speech threshold, prefix padding and silence: client-set for
-        /// server_vad. semantic_vad ignores the wire fields and keeps the
-        /// threshold and padding defaults; `silenceDurationMs` is unused there.
-        var threshold = 0.5
-        var prefixPaddingMs = 300
-        var silenceDurationMs = 500
-    }
-
     /// Input PCM16 mono rate on the wire: 24000 (GA) or 16000.
     var sampleRate = 24_000
     var language: String?
@@ -40,7 +13,7 @@ struct RealtimeSessionConfig: Equatable {
     /// Verbatim R2T2 system context; nil when absent or blank.
     var prompt: String?
     /// nil means manual commit only.
-    var turnDetection: TurnDetection? = TurnDetection()
+    var turnDetection: RealtimeTurnDetection? = RealtimeTurnDetection()
     /// `session.include` values this server acts on, deduplicated in order; nil when absent or null.
     var include: [String]?
 
@@ -52,19 +25,6 @@ struct RealtimeSessionConfig: Equatable {
 
     var emitsTurnDetectionEvents: Bool {
         include?.contains(Self.turnDetectionEventsInclude) == true
-    }
-}
-
-struct RealtimeEventError: Error, Equatable {
-    var message: String
-    var code: String
-    var param: String?
-    var type = "invalid_request_error"
-
-    init(_ message: String, code: String, param: String? = nil) {
-        self.message = message
-        self.code = code
-        self.param = param
     }
 }
 
@@ -132,7 +92,7 @@ enum RealtimeSessionConfigParser {
             }
             var rate = 24_000
             if let rawRate = format["rate"] {
-                guard let parsed = integer(rawRate), parsed == 24_000 || parsed == 16_000 else {
+                guard let parsed = RealtimeJSON.integer(rawRate), parsed == 24_000 || parsed == 16_000 else {
                     return .init(
                         "Unsupported audio/pcm rate. Supported rates: 24000, 16000.",
                         code: "unsupported_audio_format", param: "session.audio.input.format.rate"
@@ -159,33 +119,12 @@ enum RealtimeSessionConfigParser {
         }
 
         if let rawDetection = input["turn_detection"] {
-            if rawDetection is NSNull {
-                config.turnDetection = nil
-            } else if let detection = rawDetection as? [String: Any] {
-                switch parseTurnDetection(detection) {
-                case .success(let parsed):
-                    guard vadAvailable else {
-                        return .init(
-                            "Server VAD is unavailable (Silero VAD is not loaded). Use turn_detection: null and commit manually.",
-                            code: "turn_detection_unavailable", param: "session.audio.input.turn_detection"
-                        )
-                    }
-                    if case .semanticVAD = parsed.kind, !semanticVADAvailable {
-                        return .init(
-                            "Semantic VAD is unavailable (the Smart Turn model is not loaded). "
-                                + "Use turn_detection type 'server_vad' or null.",
-                            code: "turn_detection_unavailable", param: "session.audio.input.turn_detection"
-                        )
-                    }
-                    config.turnDetection = parsed
-                case .failure(let error):
-                    return error
-                }
-            } else {
-                return .init(
-                    "session.audio.input.turn_detection must be an object or null.",
-                    code: "invalid_type", param: "session.audio.input.turn_detection"
-                )
+            switch RealtimeTurnDetection.parse(
+                rawDetection, param: "session.audio.input.turn_detection",
+                vadAvailable: vadAvailable, semanticVADAvailable: semanticVADAvailable
+            ) {
+            case .success(let parsed): config.turnDetection = parsed
+            case .failure(let error): return error
             }
         }
         return nil
@@ -286,100 +225,6 @@ enum RealtimeSessionConfigParser {
             ))
         }
         return .success(prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : prompt)
-    }
-
-    private static func parseTurnDetection(
-        _ detection: [String: Any]
-    ) -> Result<RealtimeSessionConfig.TurnDetection, RealtimeEventError> {
-        let param = "session.audio.input.turn_detection"
-        switch detection["type"] as? String {
-        case "server_vad":
-            return parseServerVAD(detection)
-        case "semantic_vad":
-            var parsed = RealtimeSessionConfig.TurnDetection()
-            var eagerness = SemanticVADEagerness.auto
-            if let raw = detection["eagerness"] {
-                guard let value = (raw as? String).flatMap(SemanticVADEagerness.init(rawValue:)) else {
-                    return .failure(.init(
-                        "turn_detection.eagerness must be 'low', 'medium', 'high', or 'auto'.",
-                        code: "invalid_value", param: param + ".eagerness"
-                    ))
-                }
-                eagerness = value
-            }
-            // threshold, prefix_padding_ms and silence_duration_ms are server_vad
-            // fields; semantic_vad ignores them and keeps the defaults.
-            parsed.kind = .semanticVAD(eagerness: eagerness)
-            return .success(parsed)
-        default:
-            return .failure(.init(
-                "turn_detection.type must be 'server_vad' or 'semantic_vad'.",
-                code: "invalid_value", param: param + ".type"
-            ))
-        }
-    }
-
-    private static func parseServerVAD(
-        _ detection: [String: Any]
-    ) -> Result<RealtimeSessionConfig.TurnDetection, RealtimeEventError> {
-        let param = "session.audio.input.turn_detection"
-        var parsed = RealtimeSessionConfig.TurnDetection()
-        if let raw = detection["threshold"] {
-            guard let threshold = number(raw), (0.0...1.0).contains(threshold) else {
-                return .failure(.init(
-                    "turn_detection.threshold must be a number from 0 to 1.",
-                    code: "invalid_value", param: param + ".threshold"
-                ))
-            }
-            parsed.threshold = threshold
-        }
-        if let raw = detection["prefix_padding_ms"] {
-            guard let value = integer(raw), (0...RealtimeLimits.maxPrefixPaddingMs).contains(value) else {
-                return .failure(.init(
-                    "turn_detection.prefix_padding_ms must be an integer from 0 to \(RealtimeLimits.maxPrefixPaddingMs).",
-                    code: "invalid_value", param: param + ".prefix_padding_ms"
-                ))
-            }
-            parsed.prefixPaddingMs = value
-        }
-        if let raw = detection["silence_duration_ms"] {
-            guard let value = integer(raw), (0...RealtimeLimits.maxSilenceDurationMs).contains(value) else {
-                return .failure(.init(
-                    "turn_detection.silence_duration_ms must be an integer from 0 to \(RealtimeLimits.maxSilenceDurationMs).",
-                    code: "invalid_value", param: param + ".silence_duration_ms"
-                ))
-            }
-            parsed.silenceDurationMs = value
-        }
-        return .success(parsed)
-    }
-
-    /// JSON numbers only; booleans are rejected.
-    private static func number(_ value: Any) -> Double? {
-        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
-        return number.doubleValue
-    }
-
-    private static func integer(_ value: Any) -> Int? {
-        guard let double = number(value), double == double.rounded(), abs(double) < 1e9 else { return nil }
-        return Int(double)
-    }
-}
-
-extension RealtimeSessionConfig.TurnDetection {
-    /// The effective `turn_detection` object.
-    var json: [String: Any] {
-        switch kind {
-        case .serverVAD:
-            [
-                "type": "server_vad",
-                "threshold": threshold,
-                "prefix_padding_ms": prefixPaddingMs,
-                "silence_duration_ms": silenceDurationMs,
-            ]
-        case .semanticVAD(let eagerness):
-            ["type": "semantic_vad", "eagerness": eagerness.rawValue]
-        }
     }
 }
 

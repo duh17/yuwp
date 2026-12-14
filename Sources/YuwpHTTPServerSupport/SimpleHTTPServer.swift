@@ -127,9 +127,17 @@ public final class HTTPShutdownCoordinator: @unchecked Sendable {
     }
 }
 
+/// Runs a connection the server handed off instead of answering (an upgraded WebSocket), on its
+/// own thread. It owns `fd` and must close it.
+public typealias HTTPConnectionTakeover = @Sendable (_ fd: Int32, _ request: HTTPRequest) -> Void
+
+/// `takeover` sees each request first; a non-nil result gets the socket and `handler` never runs.
+/// `onShutdown` runs once the listener stops, before waiting for in-flight connections.
 public func startHTTPServer(
     config: HTTPServerConfig,
-    handler: @escaping @Sendable (HTTPRequest) -> HTTPResponse
+    handler: @escaping @Sendable (HTTPRequest) -> HTTPResponse,
+    takeover: (@Sendable (HTTPRequest) -> HTTPConnectionTakeover?)? = nil,
+    onShutdown: (@Sendable () -> Void)? = nil
 ) -> Never {
     let shutdown = HTTPShutdownCoordinator(log: config.log)
     let serverFd = socket(AF_INET, SOCK_STREAM, 0)
@@ -174,17 +182,29 @@ public func startHTTPServer(
 
         inFlight.enter()
         DispatchQueue.global(qos: .userInitiated).async {
-            defer {
+            guard let request = readHTTPRequest(fd: clientFd, maxBodySize: config.maxBodySize) else {
                 close(clientFd)
                 inFlight.leave()
+                return
             }
-            if let request = readHTTPRequest(fd: clientFd, maxBodySize: config.maxBodySize) {
-                writeHTTPResponse(fd: clientFd, response: handler(request))
+            if let run = takeover?(request) {
+                // A long-lived connection gets its own thread rather than a parked GCD worker.
+                let thread = Thread {
+                    run(clientFd, request)
+                    inFlight.leave()
+                }
+                thread.stackSize = 1 << 20
+                thread.start()
+                return
             }
+            writeHTTPResponse(fd: clientFd, response: handler(request))
+            close(clientFd)
+            inFlight.leave()
         }
     }
 
     config.log("Shutting down...")
+    onShutdown?()
     if inFlight.wait(timeout: .now() + 5) == .timedOut {
         config.log("Timed out waiting for in-flight requests")
     }
@@ -249,12 +269,15 @@ public func writeHTTPResponse(fd: Int32, response: HTTPResponse) {
     case 413: reason = "Payload Too Large"
     case 415: reason = "Unsupported Media Type"
     case 422: reason = "Unprocessable Entity"
+    case 426: reason = "Upgrade Required"
     case 500: reason = "Internal Server Error"
     case 501: reason = "Not Implemented"
+    case 503: reason = "Service Unavailable"
     default: reason = "OK"
     }
     var header = "HTTP/1.1 \(response.status) \(reason)\r\n"
     header += "Content-Type: \(response.contentType)\r\n"
+    for (name, value) in response.headers { header += "\(name): \(value)\r\n" }
     if response.stream != nil {
         header += "Transfer-Encoding: chunked\r\n"
     } else {

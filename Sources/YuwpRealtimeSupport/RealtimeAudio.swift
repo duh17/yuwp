@@ -1,7 +1,7 @@
 import Foundation
 import NativeASR
 
-// Audio helpers for the realtime transcription endpoint: a streaming 24 kHz to
+// Audio helpers for the realtime endpoints: a streaming 24 kHz to
 // 16 kHz resampler and the server-VAD / semantic-VAD turn detector over Silero
 // frame scores.
 
@@ -10,7 +10,7 @@ import NativeASR
 /// Nyquist is attenuated instead of aliased. State carries across `process`
 /// calls; output sample `n` is centered on input time `n * 1.5`, so there is no
 /// group delay, only a ~1.5 ms lookahead.
-struct PCMResampler24kTo16k {
+package struct PCMResampler24kTo16k {
     private static let up = 2
     private static let down = 3
     /// Half-width of the filter at the 48 kHz intermediate rate.
@@ -22,7 +22,9 @@ struct PCMResampler24kTo16k {
     private var historyStart = 0
     private var nextOutput = 0
 
-    mutating func process(_ input: [Float]) -> [Float] {
+    package init() {}
+
+    package mutating func process(_ input: [Float]) -> [Float] {
         guard !input.isEmpty else { return [] }
         history.append(contentsOf: input)
         let inputEnd = historyStart + history.count

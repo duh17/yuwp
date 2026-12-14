@@ -247,7 +247,8 @@ func runConverseTurn(
 ) throws -> ConverseTurn {
     MLX.Memory.peakMemory = 0
     let writer = try outputURL.map { try StreamingWAVWriter(url: $0, sampleRate: Double(drama3.sampleRate)) }
-    let session = try thinker.makeSession()
+    let session = thinker.makeSession()
+    try session.beginUserAudio()
     let rate = Realtime1Config.sampleRate
     let streamStart = Date()
     var blocks: [Realtime1BlockTiming] = []
@@ -262,7 +263,7 @@ func runConverseTurn(
         blocks += try session.feed(Array(samples[offset ..< end]))
         offset = end
     }
-    let finalBlock = try session.finishUserTurn()
+    let finalBlock = try session.finishUserAudio()
 
     var reply = Realtime1ReplyText()
     var tokens: [Int] = []
@@ -300,7 +301,8 @@ func runConverseTurn(
         }
     }
 
-    let generation = try session.generate(sampling: sampling) { token in
+    let decoder = try session.beginReply(sampling: sampling)
+    while let token = decoder.next() {
         if firstToken == nil { firstToken = Date().timeIntervalSince(endOfAudio) }
         tokens.append(token)
         let chunks = reply.update(thinker.tokenizer.decode(tokens: tokens, skipSpecialTokens: false))
@@ -308,8 +310,8 @@ func runConverseTurn(
             firstSpoken = Date().timeIntervalSince(endOfAudio)
         }
         for chunk in chunks { try speak(chunk) }
-        return true
     }
+    let generation = decoder.generation
     for chunk in reply.finish() { try speak(chunk) }
     if let writeError { throw writeError }
     _ = writer?.finalize()
@@ -335,11 +337,12 @@ func runConverseTurn(
 
 /// Parity dump for scripts/realtime1_parity.py.
 func dumpRealtime1Parity(thinker: Realtime1Thinker, samples: [Float], to url: URL) throws {
-    let session = try thinker.makeSession()
+    let session = thinker.makeSession()
     session.trace = Realtime1Trace()
+    try session.beginUserAudio()
     _ = try session.feed(samples)
-    _ = try session.finishUserTurn()
-    let logits = try session.firstTokenLogits()
+    _ = try session.finishUserAudio()
+    let logits = try session.beginReply().firstTokenLogits()
     guard let trace = session.trace else { return }
     try MLX.save(arrays: [
         "mel": concatenated(trace.mel, axis: 0).asType(.float32),

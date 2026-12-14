@@ -1,5 +1,6 @@
 import Foundation
 import NativeASR
+import YuwpRealtimeSupport
 
 // One OpenAI Realtime *transcription* session over an already-upgraded socket.
 //
@@ -24,37 +25,6 @@ protocol RealtimeASRServing: AnyObject, Sendable {
     func feedRealtimeItem(_ sid: String, pcmData: Data) -> RealtimeFeedResult?
     func stop(_ sid: String) -> [String: Any]?
     @discardableResult func discard(_ sid: String) -> Bool
-}
-
-/// Per-connection Silero scoring over whole 36 ms frames, with its own LSTM state.
-protocol RealtimeVoiceActivityScoring: AnyObject {
-    /// `frames.count` is a multiple of `SileroVAD.chunkSize`; one probability per frame, nil on failure.
-    func score(frames: [Float]) -> [Float?]
-}
-
-/// End-of-turn scoring for semantic_vad, shared by all sockets.
-protocol RealtimeTurnCompletionScoring: AnyObject, Sendable {
-    /// P(turn complete) for the turn so far: 16 kHz mono PCM from speech start.
-    func completionProbability(_ samples: [Float]) throws -> Float
-}
-
-extension SmartTurn: RealtimeTurnCompletionScoring {}
-
-final class SileroRealtimeScorer: RealtimeVoiceActivityScoring {
-    private let vad: SileroVAD
-    private var state = SileroVAD.StreamState()
-
-    init(vad: SileroVAD) {
-        self.vad = vad
-    }
-
-    func score(frames: [Float]) -> [Float?] {
-        vadLock.lock()
-        defer { vadLock.unlock() }
-        let (activity, next) = vad.processStream(frames, state: state)
-        state = next
-        return activity.frameProbabilities
-    }
 }
 
 /// ASR-side state of one item. Created and mutated on the session's serial queue
@@ -93,9 +63,8 @@ private final class RealtimeItemJob: @unchecked Sendable {
     }
 }
 
-final class RealtimeTranscriptionSession: @unchecked Sendable {
-    private static let frameSamples = RealtimeTurnDetector.frameSamples
-    private static let sampleRate = RealtimeTurnDetector.sampleRate
+final class RealtimeTranscriptionSession: RealtimeSocketSession, @unchecked Sendable {
+    private static let sampleRate = 16_000
 
     private struct OpenItem {
         let job: RealtimeItemJob
@@ -105,11 +74,11 @@ final class RealtimeTranscriptionSession: @unchecked Sendable {
     /// Audio queued for ASR beyond which the reader stops reading the socket,
     /// so a client sending faster than ASR runs gets TCP backpressure instead
     /// of an unbounded queue.
-    static let maxQueuedSamples = 5 * RealtimeTurnDetector.sampleRate
+    static let maxQueuedSamples = 5 * sampleRate
 
     private let backend: any RealtimeASRServing
     private let send: @Sendable (String) -> Void
-    private let sessionID = "sess_" + RealtimeTranscriptionSession.randomID()
+    private let sessionID = "sess_" + RealtimeWire.randomID()
     private let queue = DispatchQueue(label: "yuwp.realtime.session")
     private let backlog = NSCondition()
     private var queuedSamples = 0
@@ -122,16 +91,7 @@ final class RealtimeTranscriptionSession: @unchecked Sendable {
     private let turnScorer: (any RealtimeTurnCompletionScoring)?
     private var config: RealtimeSessionConfig
     private var resampler = PCMResampler24kTo16k()
-    /// Sub-frame remainder awaiting the next append (server VAD only).
-    private var pending: [Float] = []
-    /// Pre-speech audio kept for `prefix_padding_ms`.
-    private var ring: [Float] = []
-    private var detector: RealtimeTurnDetector
-    /// Semantic VAD: the open turn's audio from speech start (prefix padding
-    /// included) through the latest frame, trimmed to the scorer's window.
-    private var turnAudio: [Float] = []
-    /// Samples (16 kHz) scored so far: the server-VAD timeline.
-    private var consumedSamples = 0
+    private var tracker: RealtimeTurnTracker
     private var openItem: OpenItem?
     private var lastCommittedItemID: String?
 
@@ -150,7 +110,7 @@ final class RealtimeTranscriptionSession: @unchecked Sendable {
         var initial = RealtimeSessionConfig()
         if scorer == nil { initial.turnDetection = nil }
         self.config = initial
-        self.detector = Self.makeDetector(initial.turnDetection)
+        self.tracker = RealtimeTurnTracker(initial.turnDetection ?? .init())
     }
 
     // MARK: Lifecycle
@@ -190,7 +150,7 @@ final class RealtimeTranscriptionSession: @unchecked Sendable {
 
     // MARK: Client events
 
-    func handleBinary() {
+    func handle(binary: Data) {
         stateLock.lock()
         defer { stateLock.unlock() }
         guard !isClosed else { return }
@@ -253,10 +213,7 @@ final class RealtimeTranscriptionSession: @unchecked Sendable {
                 )
             }
             resampler = PCMResampler24kTo16k()
-            pending.removeAll()
-            ring.removeAll()
-            turnAudio.removeAll()
-            detector = Self.makeDetector(updated.turnDetection)
+            tracker.reconfigure(updated.turnDetection ?? .init())
         }
         config = updated
         emit("session.updated", ["session": config.sessionJSON(id: sessionID)])
@@ -273,16 +230,12 @@ final class RealtimeTranscriptionSession: @unchecked Sendable {
         }
         guard !data.isEmpty else { return }
 
-        let wire: [Float] = data.withUnsafeBytes { raw in
-            (0 ..< data.count / 2).map { index in
-                Float(Int16(littleEndian: raw.loadUnaligned(fromByteOffset: index * 2, as: Int16.self))) / 32768
-            }
-        }
+        let wire = RealtimeWire.samples(pcm16: data)
         let samples = config.sampleRate == 24_000 ? resampler.process(wire) : wire
         guard !samples.isEmpty else { return }
 
-        if let turnDetection = config.turnDetection, let scorer {
-            ingestWithVAD(samples, turnDetection: turnDetection, scorer: scorer)
+        if config.turnDetection != nil, let scorer {
+            ingestWithVAD(samples, scorer: scorer)
         } else {
             appendToItem(samples)
         }
@@ -294,10 +247,9 @@ final class RealtimeTranscriptionSession: @unchecked Sendable {
 
     private func handleCommit() throws {
         // Flush the sub-frame remainder into an open turn so the cut loses no audio.
-        if config.turnDetection != nil, openItem != nil, !pending.isEmpty {
-            consumedSamples += pending.count
-            appendToItem(pending)
-            pending.removeAll()
+        if config.turnDetection != nil, openItem != nil {
+            let remainder = tracker.takeRemainder()
+            if !remainder.isEmpty { appendToItem(remainder) }
         }
         guard let item = openItem, item.sampleCount >= RealtimeLimits.minCommitSamples16k else {
             throw RealtimeEventError(
@@ -305,9 +257,7 @@ final class RealtimeTranscriptionSession: @unchecked Sendable {
                 code: "input_audio_buffer_commit_empty"
             )
         }
-        detector.reset()
-        ring.removeAll()
-        turnAudio.removeAll(keepingCapacity: true)
+        tracker.endTurn()
         commit(item)
     }
 
@@ -319,36 +269,14 @@ final class RealtimeTranscriptionSession: @unchecked Sendable {
             }
         }
         openItem = nil
-        pending.removeAll()
-        ring.removeAll()
-        turnAudio.removeAll(keepingCapacity: true)
-        detector.reset()
+        tracker.clear()
         emit("input_audio_buffer.cleared", [:])
     }
 
     // MARK: Audio routing
 
-    private static func makeDetector(_ turnDetection: RealtimeSessionConfig.TurnDetection?) -> RealtimeTurnDetector {
-        let detection = turnDetection ?? .init()
-        switch detection.kind {
-        case .serverVAD:
-            return RealtimeTurnDetector(threshold: detection.threshold, silenceDurationMs: detection.silenceDurationMs)
-        case .semanticVAD(let eagerness):
-            return RealtimeTurnDetector(threshold: detection.threshold, semantic: .forEagerness(eagerness))
-        }
-    }
-
-    /// Keeps the open turn's audio for Smart Turn, which scores only the last
-    /// window; trimming at twice the window keeps the shifts rare.
-    private func appendTurnAudio(_ frame: ArraySlice<Float>) {
-        turnAudio.append(contentsOf: frame)
-        if turnAudio.count > 2 * SmartTurn.windowSampleCount {
-            turnAudio.removeFirst(turnAudio.count - SmartTurn.windowSampleCount)
-        }
-    }
-
     /// Semantic VAD decision point: P(complete) for the open turn, nil on failure.
-    private func scoreOpenTurn(silenceSamples: Int) -> Float? {
+    private func scoreOpenTurn(_ turnAudio: [Float], silenceSamples: Int) -> Float? {
         guard let turnScorer else { return nil }
         let started = DispatchTime.now().uptimeNanoseconds
         do {
@@ -368,96 +296,46 @@ final class RealtimeTranscriptionSession: @unchecked Sendable {
         }
     }
 
-    private func ingestWithVAD(
-        _ samples: [Float],
-        turnDetection: RealtimeSessionConfig.TurnDetection,
-        scorer: any RealtimeVoiceActivityScoring
-    ) {
-        pending.append(contentsOf: samples)
-        let frameCount = pending.count / Self.frameSamples
-        guard frameCount > 0 else { return }
-        let scored = Array(pending.prefix(frameCount * Self.frameSamples))
-        pending.removeFirst(scored.count)
-        let probabilities = scorer.score(frames: scored)
-        let prefixSamples = turnDetection.prefixPaddingMs * Self.sampleRate / 1_000
-        let tracksTurn = if case .semanticVAD = turnDetection.kind { true } else { false }
-
-        // Audio for the open item accumulates here and is queued once per append.
-        var outbound: [Float] = []
-        func flushOutbound() {
-            guard !outbound.isEmpty else { return }
-            appendToItem(outbound)
-            outbound.removeAll(keepingCapacity: true)
-        }
-
-        for index in 0 ..< frameCount {
-            let frame = scored[(index * Self.frameSamples) ..< ((index + 1) * Self.frameSamples)]
-            let frameStart = consumedSamples
-            consumedSamples += Self.frameSamples
-            let probability = index < probabilities.count ? probabilities[index] : nil
-            // A decision scores the turn through this frame.
-            if tracksTurn, detector.active { appendTurnAudio(frame) }
-
-            switch detector.ingest(
-                probability: probability, frameEnd: consumedSamples,
-                scoreTurn: { scoreOpenTurn(silenceSamples: $0) }
-            ) {
-            case .speechStarted:
-                let startSample = frameStart - ring.count
+    private func ingestWithVAD(_ samples: [Float], scorer: any RealtimeVoiceActivityScoring) {
+        let events = tracker.ingest(samples, scorer: scorer) { scoreOpenTurn($0, silenceSamples: $1) }
+        for event in events {
+            switch event {
+            case .speechStarted(let startSample):
                 openNewItem()
                 emit("input_audio_buffer.speech_started", [
                     "audio_start_ms": startSample * 1_000 / Self.sampleRate,
                     "item_id": openItem?.job.id ?? "",
                 ])
-                outbound.append(contentsOf: ring)
-                outbound.append(contentsOf: frame)
-                if tracksTurn {
-                    turnAudio.removeAll(keepingCapacity: true)
-                    appendTurnAudio(ring[...])
-                    appendTurnAudio(frame)
-                }
-                ring.removeAll()
-            case .speechStopped:
-                outbound.append(contentsOf: frame)
-                flushOutbound()
-                turnAudio.removeAll(keepingCapacity: true)
+            case .audio(let audio):
+                appendToItem(audio)
+            case .speechStopped(let endSample):
                 guard let item = openItem else { break }
                 emit("input_audio_buffer.speech_stopped", [
-                    "audio_end_ms": consumedSamples * 1_000 / Self.sampleRate,
+                    "audio_end_ms": endSample * 1_000 / Self.sampleRate,
                     "item_id": item.job.id,
                 ])
                 commit(item)
-            case .turnPending(let completion, let remainingSilence):
-                outbound.append(contentsOf: frame)
+            case .turnPending(let completion, let remainingSilence, let endSample):
                 guard config.emitsTurnDetectionEvents, let item = openItem else { break }
                 emit("input_audio_buffer.turn_pending", [
                     "item_id": item.job.id,
-                    "audio_end_ms": consumedSamples * 1_000 / Self.sampleRate,
+                    "audio_end_ms": endSample * 1_000 / Self.sampleRate,
                     "probability": (Double(completion) * 1_000).rounded() / 1_000,
                     "max_wait_ms": remainingSilence * 1_000 / Self.sampleRate,
                 ])
-            case .turnResumed:
-                outbound.append(contentsOf: frame)
+            case .turnResumed(let atSample):
                 guard config.emitsTurnDetectionEvents, let item = openItem else { break }
                 emit("input_audio_buffer.turn_resumed", [
                     "item_id": item.job.id,
-                    "audio_ms": frameStart * 1_000 / Self.sampleRate,
+                    "audio_ms": atSample * 1_000 / Self.sampleRate,
                 ])
-            case nil:
-                if detector.active {
-                    outbound.append(contentsOf: frame)
-                } else {
-                    ring.append(contentsOf: frame)
-                    if ring.count > prefixSamples { ring.removeFirst(ring.count - prefixSamples) }
-                }
             }
         }
-        flushOutbound()
     }
 
     private func openNewItem() {
         openItem = OpenItem(job: RealtimeItemJob(
-            id: "item_" + Self.randomID(),
+            id: "item_" + RealtimeWire.randomID(),
             language: config.language,
             systemContext: config.prompt,
             model: config.model
@@ -586,29 +464,12 @@ final class RealtimeTranscriptionSession: @unchecked Sendable {
     // MARK: Events out
 
     private func emitError(_ error: RealtimeEventError, clientEventID: String?) {
-        var body: [String: Any] = [
-            "type": error.type,
-            "code": error.code,
-            "message": error.message,
-            "event_id": clientEventID.map { $0 as Any } ?? NSNull(),
-        ]
-        body["param"] = error.param.map { $0 as Any } ?? NSNull()
-        emit("error", ["error": body])
+        emit("error", RealtimeWire.errorFields(error, clientEventID: clientEventID))
     }
 
     private func emit(_ type: String, _ fields: [String: Any]) {
-        guard !isClosed else { return }
-        var event = fields
-        event["type"] = type
-        event["event_id"] = "event_" + Self.randomID()
-        guard let data = try? JSONSerialization.data(withJSONObject: event, options: [.withoutEscapingSlashes]),
-              let text = String(data: data, encoding: .utf8)
-        else { return }
+        guard !isClosed, let text = RealtimeWire.encode(type, fields) else { return }
         send(text)
-    }
-
-    private static func randomID() -> String {
-        String(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased().prefix(24))
     }
 }
 

@@ -8,6 +8,7 @@ import Foundation
 import MLX
 import NativeASR
 import YuwpModelCatalog
+import YuwpRealtimeSupport
 import YuwpVocabulary
 
 // MARK: - Shutdown State
@@ -1229,7 +1230,7 @@ func startServer(
 
     log("Listening on http://\(host):\(port)")
 
-    let realtime = RealtimeTranscriptionServer(backend: mgr, vad: vad, smartTurn: smartTurn)
+    let realtime = RealtimeEndpoint.transcriptionServer(backend: mgr, vad: vad, smartTurn: smartTurn)
     let inFlight = DispatchGroup()
     while !shutdown.isShutdownRequested() {
         var clientAddr = sockaddr_in()
@@ -1250,14 +1251,14 @@ func startServer(
                 return
             }
             let response: HTTPResponse
-            switch RealtimeEndpoint.classify(request) {
+            switch RealtimeEndpoint.classifyTranscription(request) {
             case .notRealtime:
                 response = routeRequest(request, context: routeContext)
             case .reject(let rejection):
-                response = rejection
+                response = rejection.response
             case .upgrade(let accept, let subprotocol):
                 guard realtime.reserveConnection() else {
-                    response = RealtimeTranscriptionServer.capacityResponse
+                    response = realtime.capacityRejection.response
                     break
                 }
                 // A realtime socket lives for minutes; give it its own thread

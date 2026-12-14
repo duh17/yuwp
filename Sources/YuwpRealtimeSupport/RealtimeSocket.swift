@@ -4,13 +4,13 @@ import Darwin
 import Glibc
 #endif
 import Foundation
-import NativeASR
 
-// `/v1/realtime` on the BSD-socket HTTP server: classify the request, finish the
-// upgrade, then run the framed read loop for one `RealtimeTranscriptionSession`.
+// `/v1/realtime` on a BSD-socket HTTP server: classify the request, finish the
+// upgrade, then run the framed read loop for one session. Shared by the
+// yuwp-asr transcription socket and the yuwp-tts voice socket.
 
-enum RealtimeEndpoint {
-    static let path = "/v1/realtime"
+package enum RealtimeEndpoint {
+    package static let path = "/v1/realtime"
     static let subprotocols = ["realtime"]
     /// One text event; PCM appends are base64 so this is ~6 MiB of audio.
     static let maxMessageBytes = 8 * 1024 * 1024
@@ -21,56 +21,102 @@ enum RealtimeEndpoint {
     /// How long a closing socket keeps reading so the peer sees our close frame, not a reset.
     static let closeLingerSeconds = 2
 
-    enum Classification {
+    /// An HTTP error answer, before any upgrade.
+    package struct Rejection: Equatable {
+        package var status: Int
+        package var message: String
+        package var headers: [Header] = []
+
+        package init(status: Int, message: String, headers: [Header] = []) {
+            self.status = status
+            self.message = message
+            self.headers = headers
+        }
+
+        package struct Header: Equatable {
+            package var name: String
+            package var value: String
+        }
+    }
+
+    package enum Classification: Equatable {
         case notRealtime
-        case reject(HTTPResponse)
+        case reject(Rejection)
         case upgrade(accept: String, subprotocol: String?)
     }
 
-    static func classify(_ request: HTTPRequest) -> Classification {
-        let rawPath = request.path
+    /// `checkQuery` returns a 400 message for a query this server does not serve.
+    package static func classify(
+        method: String,
+        rawPath: String,
+        headers: [String: String],
+        checkQuery: ([String: String]) -> String?
+    ) -> Classification {
         let path = rawPath.split(separator: "?").first.map(String.init) ?? rawPath
         guard path == Self.path else { return .notRealtime }
-        guard request.method == "GET" else {
-            return .reject(errorResponse(status: 405, "method not allowed; /v1/realtime is a WebSocket endpoint"))
+        guard method == "GET" else {
+            return .reject(.init(status: 405, message: "method not allowed; /v1/realtime is a WebSocket endpoint"))
         }
         guard let query = requestQueryParameters(rawPath) else {
-            return .reject(errorResponse(status: 400, "Malformed query string."))
+            return .reject(.init(status: 400, message: "Malformed query string."))
         }
-        if let intent = query["intent"], intent != "transcription" {
-            return .reject(errorResponse(
-                status: 400,
-                "Unsupported intent '\(intent)'. This server only serves transcription sessions (?intent=transcription)."
-            ))
+        if let message = checkQuery(query) {
+            return .reject(.init(status: 400, message: message))
         }
-        switch WebSocketHandshake.evaluate(
-            method: request.method, headers: request.headers, supportedSubprotocols: subprotocols
-        ) {
+        switch WebSocketHandshake.evaluate(method: method, headers: headers, supportedSubprotocols: subprotocols) {
         case .upgrade(let accept, let subprotocol):
             return .upgrade(accept: accept, subprotocol: subprotocol)
         case .notUpgrade:
             // RFC 9110 section 15.5.22: a 426 names the protocol to upgrade to.
-            return .reject(errorResponse(
-                status: 426, "/v1/realtime requires a WebSocket upgrade (Upgrade: websocket).",
-                headers: [("Upgrade", "websocket"), ("Sec-WebSocket-Version", "13")]
+            return .reject(.init(
+                status: 426, message: "/v1/realtime requires a WebSocket upgrade (Upgrade: websocket).",
+                headers: [.init(name: "Upgrade", value: "websocket"), .init(name: "Sec-WebSocket-Version", value: "13")]
             ))
         case .unsupportedVersion:
             // RFC 6455 section 4.4: list the versions this server speaks.
-            return .reject(errorResponse(
-                status: 426, "Unsupported Sec-WebSocket-Version; use 13.",
-                headers: [("Sec-WebSocket-Version", "13")]
+            return .reject(.init(
+                status: 426, message: "Unsupported Sec-WebSocket-Version; use 13.",
+                headers: [.init(name: "Sec-WebSocket-Version", value: "13")]
             ))
         case .badRequest(let message):
-            return .reject(errorResponse(status: 400, message))
+            return .reject(.init(status: 400, message: message))
         }
     }
 
-    static func errorResponse(
-        status: Int, _ message: String, headers: [(name: String, value: String)] = []
-    ) -> HTTPResponse {
-        let json = jsonResponse(status: status, ["error": ["message": message, "type": "invalid_request_error"]])
-        return HTTPResponse(status: status, contentType: json.contentType, body: json.body, headers: headers)
+    /// The JSON body of a rejection.
+    package static func errorBody(_ message: String) -> Data {
+        let json: [String: Any] = ["error": ["message": message, "type": "invalid_request_error"]]
+        return (try? JSONSerialization.data(withJSONObject: json)) ?? Data("{}".utf8)
     }
+}
+
+/// Percent-decoded query parameters of a request target (`/path?a=1&b=2`); the first
+/// occurrence of a name wins. Nil when an escape is malformed (`%zz`). Unlike
+/// `URLComponents.percentEncodedQuery`, which traps on characters such as `|`, this
+/// accepts any query a client can send.
+package func requestQueryParameters(_ rawPath: String) -> [String: String]? {
+    guard let start = rawPath.firstIndex(of: "?") else { return [:] }
+    var parameters: [String: String] = [:]
+    for pair in rawPath[rawPath.index(after: start)...].split(separator: "&") {
+        let parts = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+        guard let name = String(parts[0]).removingPercentEncoding,
+              let value = (parts.count > 1 ? String(parts[1]) : "").removingPercentEncoding
+        else { return nil }
+        if parameters[name] == nil { parameters[name] = value }
+    }
+    return parameters
+}
+
+/// What the read loop hands one upgraded socket's session.
+package protocol RealtimeSocketSession: AnyObject {
+    /// Sends `session.created`.
+    func start()
+    func handle(text: String)
+    func handle(binary: Data)
+    /// Socket gone: stop emitting and drop in-flight work.
+    func close()
+    /// Blocks until the session's queued work has run.
+    func waitUntilIdle()
 }
 
 /// Tracks live realtime sockets so shutdown can wake their readers.
@@ -104,7 +150,7 @@ final class RealtimeConnectionRegistry: @unchecked Sendable {
 /// `writeLock` serializes frames and may be held through a blocking send (up to
 /// `sendTimeoutSeconds`); `fdLock` is only ever held briefly, so shutdown never
 /// waits behind a stuck writer. Lock order: `writeLock`, then `fdLock`.
-final class WebSocketConnection: @unchecked Sendable {
+package final class WebSocketConnection: @unchecked Sendable {
     private let fd: Int32
     private let writeLock = NSLock()
     private var writable = true
@@ -116,8 +162,13 @@ final class WebSocketConnection: @unchecked Sendable {
     }
 
     @discardableResult
-    func sendText(_ text: String) -> Bool {
+    package func sendText(_ text: String) -> Bool {
         write(WebSocketFrameCodec.encode(opcode: .text, payload: Data(text.utf8)))
+    }
+
+    @discardableResult
+    package func sendBinary(_ data: Data) -> Bool {
+        write(WebSocketFrameCodec.encode(opcode: .binary, payload: data))
     }
 
     /// Raw bytes (the 101 response) before any frame.
@@ -215,7 +266,7 @@ final class WebSocketConnection: @unchecked Sendable {
     }
 
     /// Blocking read loop; returns once the socket is done. The caller then closes it.
-    func run(initialBytes: Data, session: RealtimeTranscriptionSession) {
+    func run(initialBytes: Data, session: any RealtimeSocketSession) {
         var timeout = timeval(tv_sec: RealtimeEndpoint.idleTimeoutSeconds, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         var sendTimeout = timeval(tv_sec: RealtimeEndpoint.sendTimeoutSeconds, tv_usec: 0)
@@ -233,8 +284,8 @@ final class WebSocketConnection: @unchecked Sendable {
                     switch message {
                     case .text(let text):
                         session.handle(text: text)
-                    case .binary:
-                        session.handleBinary()
+                    case .binary(let data):
+                        session.handle(binary: data)
                     case .ping(let payload):
                         _ = write(WebSocketFrameCodec.encode(opcode: .pong, payload: payload))
                     case .pong:
@@ -262,50 +313,52 @@ final class WebSocketConnection: @unchecked Sendable {
     }
 }
 
-/// Serves upgraded `/v1/realtime` sockets for the HTTP server.
-final class RealtimeTranscriptionServer: @unchecked Sendable {
-    /// Open sockets beyond this get a 503 before the upgrade; each one holds a
-    /// thread, and all of them share one serialized model.
-    static let maxConnections = 8
-
-    private let backend: any RealtimeASRServing
-    private let vad: SileroVAD?
-    private let smartTurn: SmartTurn?
+/// Serves upgraded `/v1/realtime` sockets for an HTTP server: one thread per socket,
+/// at most `maxConnections` at a time.
+package final class RealtimeSocketServer: @unchecked Sendable {
+    package let maxConnections: Int
+    private let label: String
+    private let log: @Sendable (String) -> Void
+    private let makeSession: (WebSocketConnection) -> any RealtimeSocketSession
     private let registry = RealtimeConnectionRegistry()
     private let slotLock = NSLock()
     private var activeConnections = 0
 
-    /// `smartTurn` is the process-wide semantic_vad scorer; nil disables semantic_vad.
-    init(backend: any RealtimeASRServing, vad: SileroVAD?, smartTurn: SmartTurn?) {
-        self.backend = backend
-        self.vad = vad
-        self.smartTurn = smartTurn
+    /// `makeSession` builds the session for a socket that just upgraded; it sends through the connection.
+    package init(
+        maxConnections: Int,
+        label: String,
+        log: @escaping @Sendable (String) -> Void,
+        makeSession: @escaping (WebSocketConnection) -> any RealtimeSocketSession
+    ) {
+        self.maxConnections = maxConnections
+        self.label = label
+        self.log = log
+        self.makeSession = makeSession
     }
 
     /// Claims a socket slot for `serve`, which releases it. False at the cap.
-    func reserveConnection() -> Bool {
+    package func reserveConnection() -> Bool {
         slotLock.lock()
         defer { slotLock.unlock() }
-        guard activeConnections < Self.maxConnections else { return false }
+        guard activeConnections < maxConnections else { return false }
         activeConnections += 1
         return true
     }
 
-    static var capacityResponse: HTTPResponse {
-        RealtimeEndpoint.errorResponse(
-            status: 503, "Too many realtime sessions (max \(maxConnections)); try again later."
-        )
+    package var capacityRejection: RealtimeEndpoint.Rejection {
+        .init(status: 503, message: "Too many \(label) sessions (max \(maxConnections)); try again later.")
     }
 
     /// Wakes every open realtime socket so shutdown can finish.
-    func closeAll() {
+    package func closeAll() {
         registry.closeAll()
     }
 
     /// Completes the 101 handshake and runs the session until the socket ends.
     /// Call only after `reserveConnection()` succeeded. Blocks, closes `fd`, and
     /// releases the slot before returning.
-    func serve(fd: Int32, accept: String, subprotocol: String?, initialBytes: Data) {
+    package func serve(fd: Int32, accept: String, subprotocol: String?, initialBytes: Data) {
         let connection = WebSocketConnection(fd: fd)
         defer {
             connection.closeSocket()
@@ -316,12 +369,7 @@ final class RealtimeTranscriptionServer: @unchecked Sendable {
         let response = WebSocketHandshake.switchingProtocolsResponse(accept: accept, subprotocol: subprotocol)
         guard connection.sendRaw(response) else { return }
 
-        let session = RealtimeTranscriptionSession(
-            backend: backend,
-            scorer: vad.map { SileroRealtimeScorer(vad: $0) },
-            turnScorer: smartTurn,
-            send: { [connection] text in connection.sendText(text) }
-        )
+        let session = makeSession(connection)
         registry.add(connection)
         defer { registry.remove(connection) }
         log("Realtime socket opened")

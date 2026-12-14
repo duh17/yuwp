@@ -26,7 +26,7 @@ let package = Package(
                 "YuwpModelCatalog",
             ],
             path: "Sources",
-            exclude: ["NativeASR", "NativeTTS", "FishRealtime", "NativeMusic", "yuwp-music", "YuwpHTTPServerSupport", "ASRServerSupport", "ASRIPC", "asr-test", "tts-test", "yuwp-tts", "asr-bench", "cohere-bench", "asr-stream-test", "yuwp-asr", "align-test", "asr-stitch-debug", "NemotronTranscribe", "CohereTranscribe", "YuwpVocabulary", "YuwpModelCatalog"]
+            exclude: ["NativeASR", "NativeTTS", "FishRealtime", "NativeMusic", "yuwp-music", "YuwpHTTPServerSupport", "YuwpRealtimeSupport", "ASRServerSupport", "ASRIPC", "asr-test", "tts-test", "yuwp-tts", "asr-bench", "cohere-bench", "asr-stream-test", "yuwp-asr", "align-test", "asr-stitch-debug", "NemotronTranscribe", "CohereTranscribe", "YuwpVocabulary", "YuwpModelCatalog"]
         ),
         .target(
             name: "YuwpModelCatalog",
@@ -39,6 +39,11 @@ let package = Package(
         .target(
             name: "YuwpVocabulary",
             path: "Sources/YuwpVocabulary"
+        ),
+        .target(
+            name: "YuwpRealtimeSupport",
+            dependencies: ["NativeASR"],
+            path: "Sources/YuwpRealtimeSupport"
         ),
         .target(
             name: "NativeASR",
@@ -145,6 +150,7 @@ let package = Package(
                 "FishRealtime",
                 .product(name: "MLX", package: "mlx-swift"),
                 "YuwpHTTPServerSupport",
+                "YuwpRealtimeSupport",
             ],
             path: "Sources/yuwp-tts"
         ),
@@ -169,7 +175,7 @@ let package = Package(
         ),
         .target(
             name: "ASRServerSupport",
-            dependencies: ["NativeASR", "NemotronTranscribe", "CohereTranscribe", "ASRIPC", "YuwpVocabulary", "YuwpModelCatalog"],
+            dependencies: ["NativeASR", "NemotronTranscribe", "CohereTranscribe", "ASRIPC", "YuwpVocabulary", "YuwpModelCatalog", "YuwpRealtimeSupport"],
             path: "Sources/ASRServerSupport"
         ),
         .executableTarget(
@@ -189,7 +195,7 @@ let package = Package(
         ),
         .testTarget(
             name: "YuwpTests",
-            dependencies: ["Yuwp", "NativeASR", "NemotronTranscribe", "CohereTranscribe", "NativeTTS", "FishRealtime", "NativeMusic", "ASRServerSupport", "ASRIPC", "YuwpHTTPServerSupport", "yuwp_tts", "YuwpVocabulary", "YuwpModelCatalog"],
+            dependencies: ["Yuwp", "NativeASR", "NemotronTranscribe", "CohereTranscribe", "NativeTTS", "FishRealtime", "NativeMusic", "ASRServerSupport", "ASRIPC", "YuwpHTTPServerSupport", "YuwpRealtimeSupport", "yuwp_tts", "YuwpVocabulary", "YuwpModelCatalog"],
             path: "Tests",
             exclude: ["fixtures"]
         ),

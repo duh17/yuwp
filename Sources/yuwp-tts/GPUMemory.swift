@@ -1,3 +1,4 @@
+import Foundation
 @preconcurrency import MLX
 
 /// Serializes a server's GPU work, one request at a time, and owns how much freed GPU memory MLX
@@ -30,6 +31,15 @@ actor InferenceGate {
         await withCheckedContinuation { continuation in
             waiters.append(continuation)
         }
+    }
+
+    /// Runs `body` inside the gate from a thread that may block (not the cooperative pool).
+    nonisolated func runBlocking<T>(_ body: () throws -> T) rethrows -> T {
+        let entered = DispatchSemaphore(value: 0)
+        Task { await self.enter(); entered.signal() }
+        entered.wait()
+        defer { Task { await self.leave() } }
+        return try body()
     }
 
     func leave() {

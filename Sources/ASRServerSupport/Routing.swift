@@ -1,5 +1,6 @@
 import Foundation
 import NativeASR
+import YuwpRealtimeSupport
 import YuwpVocabulary
 
 #if YUWP_INTERNAL_DIAGNOSTICS

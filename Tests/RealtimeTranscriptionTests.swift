@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import ASRServerSupport
+@testable import YuwpRealtimeSupport
 
 // MARK: - Doubles
 
@@ -562,10 +563,10 @@ struct RealtimeEndpointTests {
     ]
 
     private func classify(_ path: String, headers: [String: String]) -> RealtimeEndpoint.Classification {
-        RealtimeEndpoint.classify(HTTPRequest(method: "GET", path: path, headers: headers, body: Data()))
+        RealtimeEndpoint.classifyTranscription(HTTPRequest(method: "GET", path: path, headers: headers, body: Data()))
     }
 
-    private func rejection(_ classification: RealtimeEndpoint.Classification) -> HTTPResponse? {
+    private func rejection(_ classification: RealtimeEndpoint.Classification) -> RealtimeEndpoint.Rejection? {
         if case .reject(let response) = classification { return response }
         return nil
     }
@@ -691,7 +692,7 @@ struct RealtimeTranscriptionSessionTests {
         session.handle(text: json(["type": "response.create", "event_id": "e2"]))
         session.handle(text: json(["type": "input_audio_buffer.append", "audio": "@@@"]))
         session.handle(text: json(["type": "session.update", "session": ["type": "realtime"]]))
-        session.handleBinary()
+        session.handle(binary: Data())
         let codes = log.every("error").compactMap { ($0["error"] as? [String: Any])?["code"] as? String }
         #expect(codes == ["invalid_json", "unknown_event", "invalid_value", "unsupported_session_type", "invalid_frame"])
         #expect((log.every("error")[1]["error"] as? [String: Any])?["event_id"] as? String == "e2")
