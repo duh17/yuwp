@@ -368,7 +368,9 @@ final class Drama3BackboneLayer: Module {
     /// Single-token decode, traced once and replayed so MLX fuses the elementwise work between
     /// matmuls. Linear layers: [x, conv, recurrent] -> [h, conv, recurrent]. Full-attention layers
     /// compile around RoPE, the growing KV cache and SDPA: `decodeBefore` [x] -> [q, k, v, gate]
-    /// (pre-RoPE), `decodeAfter` [x, attention, gate] -> [h]. Created on first use.
+    /// (pre-RoPE), `decodeAfter` [x, attention, gate] -> [h]. Created on first use and stored only
+    /// then: storing a function into an optional wraps it in a reabstraction thunk, so re-storing it
+    /// every step nested one thunk per token until a long utterance overflowed the thread's stack.
     private var decodeLinear: (([MLXArray]) -> [MLXArray])?
     private var decodeBefore: (([MLXArray]) -> [MLXArray])?
     private var decodeAfter: (([MLXArray]) -> [MLXArray])?
@@ -403,28 +405,31 @@ final class Drama3BackboneLayer: Module {
     func decode(_ x: MLXArray, cache: Drama3BackboneCache, index: Int) -> MLXArray {
         let (inputNorm, postAttentionNorm, mlp) = (inputNorm, postAttentionNorm, mlp)
         if let linearAttention, let state = cache.linear[index], let conv = state.conv, let recurrent = state.recurrent {
-            let step = decodeLinear ?? compile(inputs: [], outputs: []) { args in
-                let (mixed, conv, recurrent) = linearAttention.forward(inputNorm(args[0]), conv: args[1], recurrent: args[2])
-                let h = args[0] + mixed
-                return [h + mlp(postAttentionNorm(h)), conv, recurrent]
+            if decodeLinear == nil {
+                decodeLinear = compile(inputs: [], outputs: []) { args in
+                    let (mixed, conv, recurrent) = linearAttention.forward(inputNorm(args[0]), conv: args[1], recurrent: args[2])
+                    let h = args[0] + mixed
+                    return [h + mlp(postAttentionNorm(h)), conv, recurrent]
+                }
             }
-            decodeLinear = step
+            guard let step = decodeLinear else { preconditionFailure("set above") }
             let out = step([x, conv, recurrent])
             state.conv = out[1]
             state.recurrent = out[2]
             return out[0]
         }
         if let fullAttention, let kv = cache.full[index] {
-            let before = decodeBefore ?? compile(inputs: [], outputs: []) { args in
-                let p = fullAttention.projections(inputNorm(args[0]))
-                return [p.queries, p.keys, p.values, p.gate]
+            if decodeBefore == nil {
+                decodeBefore = compile(inputs: [], outputs: []) { args in
+                    let p = fullAttention.projections(inputNorm(args[0]))
+                    return [p.queries, p.keys, p.values, p.gate]
+                }
+                decodeAfter = compile(inputs: [], outputs: []) { args in
+                    let h = args[0] + fullAttention.output(args[1], gate: args[2])
+                    return [h + mlp(postAttentionNorm(h))]
+                }
             }
-            let after = decodeAfter ?? compile(inputs: [], outputs: []) { args in
-                let h = args[0] + fullAttention.output(args[1], gate: args[2])
-                return [h + mlp(postAttentionNorm(h))]
-            }
-            decodeBefore = before
-            decodeAfter = after
+            guard let before = decodeBefore, let after = decodeAfter else { preconditionFailure("set above") }
             let p = before([x])
             let attention = fullAttention.attend(queries: p[0], keys: p[1], values: p[2], cache: kv)
             return after([x, attention, p[3]])[0]

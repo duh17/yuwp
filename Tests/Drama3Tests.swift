@@ -139,9 +139,10 @@ struct Drama3Tests {
         #expect(candidateHead?(MLXArray.zeros([2, dim], dtype: .bfloat16)) == nil)
     }
 
-    @Test func compiledDecodeMatchesTheEagerLayersBitForBit() throws {
+    /// A random-weight 8-bit backbone with the real layer kinds, small enough to need no model files.
+    private static func tinyBackbone(layerTypes: [String]) throws -> (Drama3Config.Backbone, Drama3Backbone) {
         let config = try Drama3Config.Backbone.parse(textConfig: [
-            "layer_types": ["linear_attention", "full_attention", "linear_attention", "full_attention"],
+            "layer_types": layerTypes,
             "hidden_size": 128, "vocab_size": 64, "num_attention_heads": 4, "num_key_value_heads": 2,
             "head_dim": 64, "rms_norm_eps": 1e-6, "linear_num_key_heads": 2, "linear_num_value_heads": 4,
             "linear_key_head_dim": 32, "linear_value_head_dim": 32, "linear_conv_kernel_dim": 4,
@@ -152,6 +153,12 @@ struct Drama3Tests {
         let backbone = Drama3Backbone(config)
         backbone.update(parameters: backbone.parameters().mapValues { (MLXRandom.normal($0.shape) * 0.2).asType(.bfloat16) })
         quantize(model: backbone, groupSize: 64, bits: 8) { _, module in !(module is Embedding) }
+        return (config, backbone)
+    }
+
+    @Test func compiledDecodeMatchesTheEagerLayersBitForBit() throws {
+        let (config, backbone) = try Self.tinyBackbone(
+            layerTypes: ["linear_attention", "full_attention", "linear_attention", "full_attention"])
         let eager = Drama3BackboneCache(config: config)
         let compiled = Drama3BackboneCache(config: config)
         let prompt = (MLXRandom.normal([1, 5, 128]) * 0.5).asType(.bfloat16)
@@ -166,6 +173,29 @@ struct Drama3Tests {
             eval(expected, actual)
             #expect(arrayEqual(expected, actual).item(Bool.self), "decode step \(step)")
         }
+    }
+
+    /// A long utterance decodes on a thread with a small stack, as the server's GCD and cooperative
+    /// threads (512 KB) are: each compiled decode closure used to gain a nested call per token, so
+    /// about 6,500 frames into a reply serving died of a stack overflow (SIGBUS).
+    @Test func longDecodeKeepsTheStackFlat() throws {
+        let (config, backbone) = try Self.tinyBackbone(layerTypes: ["linear_attention", "full_attention"])
+        let cache = Drama3BackboneCache(config: config)
+        eval(backbone(embeddings: (MLXRandom.normal([1, 4, 128]) * 0.5).asType(.bfloat16), cache: cache))
+        let inputs = (MLXRandom.normal([16, 1, 1, 128]) * 0.5).asType(.bfloat16)
+        let done = DispatchSemaphore(value: 0)
+        let thread = Thread {
+            for step in 0 ..< 3_000 {
+                let h = backbone(embeddings: inputs[step % 16], cache: cache)
+                if step % 16 == 15 { eval(h) }
+            }
+            done.signal()
+        }
+        // 128 KB: the first trace needs about 26 KB here; the old nesting needed over 250 KB by now.
+        thread.stackSize = 128 << 10
+        thread.start()
+        done.wait()
+        #expect(cache.offset == 4 + 3_000)
     }
 
     private static var codecPath: String {
