@@ -36,9 +36,6 @@ func realtimeCaptionsEndpoint(_ raw: String?) -> URL? {
 }
 
 final class RealtimeCaptionRelay: RealtimeCaptioning, @unchecked Sendable {
-    /// The transcription socket refuses a commit with less audio: such a turn is cleared instead.
-    static let minCommitSamples = 1_600
-
     private let emit: @Sendable (String, [String: Any]) -> Void
     private let log: @Sendable (String) -> Void
     private let lock = NSLock()
@@ -127,8 +124,9 @@ final class RealtimeCaptionRelay: RealtimeCaptioning, @unchecked Sendable {
             return
         }
         turnOpen = false
-        let commits = turnSamples >= Self.minCommitSamples
-        // A cleared turn's audio produces no transcription item.
+        let commits = turnSamples >= RealtimeLimits.minCommitSamples16k
+        // The transcription socket refuses a shorter commit, so the turn is cleared
+        // instead, and a cleared turn's audio produces no transcription item.
         if !commits { unmatched.removeLast() }
         lock.unlock()
         send(commits ? "input_audio_buffer.commit" : "input_audio_buffer.clear", [:])

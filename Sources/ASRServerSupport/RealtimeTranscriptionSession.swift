@@ -21,8 +21,8 @@ struct RealtimeFeedResult {
 protocol RealtimeASRServing: AnyObject, Sendable {
     /// `model` is the client's `transcription.model`; an installed Yuwp model id
     /// picks the item's stop-pass model, anything else keeps the configured one.
-    /// `liveLanguages` (non-nil) runs the item live on `model` instead.
-    func createRealtimeItem(language: String?, systemContext: String?, model: String?, liveLanguages: [String]?) -> String
+    /// `liveLanguages` (non-nil) runs the item live on `model` instead; nil when it cannot.
+    func createRealtimeItem(language: String?, systemContext: String?, model: String?, liveLanguages: [String]?) -> String?
     /// Why items cannot run live on `model` (`transcription.yuwp_live`); nil when they can.
     func liveRefusal(model: String?) -> String?
     func feedRealtimeItem(_ sid: String, pcmData: Data) -> RealtimeFeedResult?
@@ -388,10 +388,13 @@ final class RealtimeTranscriptionSession: RealtimeSocketSession, @unchecked Send
             abandon(job)
             return
         }
-        let sid = job.sessionID ?? backend.createRealtimeItem(
+        guard let sid = job.sessionID ?? backend.createRealtimeItem(
             language: job.language, systemContext: job.systemContext, model: job.model,
             liveLanguages: job.liveLanguages
-        )
+        ) else {
+            job.failed = true
+            return
+        }
         job.sessionID = sid
         job.sampleCount += samples.count
         guard let fed = backend.feedRealtimeItem(sid, pcmData: Self.pcm16(samples)) else {

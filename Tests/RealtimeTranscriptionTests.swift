@@ -28,7 +28,7 @@ private final class FakeRealtimeBackend: RealtimeASRServing, @unchecked Sendable
 
     func liveRefusal(model: String?) -> String? { liveRefusal }
 
-    func createRealtimeItem(language: String?, systemContext: String?, model: String?, liveLanguages: [String]?) -> String {
+    func createRealtimeItem(language: String?, systemContext: String?, model: String?, liveLanguages: [String]?) -> String? {
         lock.lock(); defer { lock.unlock() }
         let sid = "s\(created.count)"
         created.append((language, systemContext, liveLanguages))
