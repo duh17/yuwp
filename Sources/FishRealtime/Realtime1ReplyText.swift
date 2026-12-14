@@ -1,0 +1,72 @@
+import Foundation
+
+/// Splits a streaming Thinker reply (the prompt opens `<think>`) into its reasoning and speakable
+/// chunks of the spoken part after `</think>`, so speech can start at the first complete sentence.
+///
+/// A reply that turns into a tool call or other markup stops yielding speech, like the reference
+/// `speakable_text`, which speaks nothing when the spoken part carries markup.
+public struct Realtime1ReplyText: Sendable {
+    public private(set) var text = ""
+    private var emitted = 0
+    private var blocked = false
+
+    static let closeThink = "</think>"
+    static let markers = ["<think", "</think", "<tool", "</tool", "<function", "</function", "<parameter", "</parameter", "<|"]
+    static let sentenceEnds: Set<Character> = [".", "!", "?", "。", "！", "？", "\n"]
+
+    public init() {}
+
+    public var thinking: String {
+        let body = text.range(of: Self.closeThink).map { String(text[..<$0.lowerBound]) } ?? text
+        return body.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The spoken part so far; nil while still reasoning.
+    public var spoken: String? {
+        guard let close = text.range(of: Self.closeThink) else { return nil }
+        return String(text[close.upperBound...].drop(while: \.isWhitespace))
+    }
+
+    /// Takes the whole decoded reply so far; returns speakable chunks it completed.
+    public mutating func update(_ decoded: String) -> [String] {
+        text = decoded
+        return take(final: false)
+    }
+
+    /// End of the reply: the unspoken rest, if any.
+    public mutating func finish() -> [String] {
+        take(final: true)
+    }
+
+    private mutating func take(final: Bool) -> [String] {
+        guard !blocked, let spoken else { return [] }
+        let lowered = spoken.lowercased()
+        if Self.markers.contains(where: { lowered.contains($0) }) {
+            blocked = true
+            return []
+        }
+        let remaining = spoken.dropFirst(emitted)
+        var cut: Substring.Index?
+        if final {
+            cut = remaining.endIndex
+        } else {
+            // A sentence ends at a terminator followed by whitespace and then more text that is not
+            // markup, so a reply that turns into a tool call is not half spoken.
+            var index = remaining.startIndex
+            while index < remaining.endIndex {
+                let next = remaining.index(after: index)
+                if Self.sentenceEnds.contains(remaining[index]),
+                   let following = remaining[next...].firstIndex(where: { !$0.isWhitespace }),
+                   following > next || remaining[index] == "\n",
+                   remaining[following] != "<" {
+                    cut = next
+                }
+                index = next
+            }
+        }
+        guard let cut else { return [] }
+        emitted += remaining.distance(from: remaining.startIndex, to: cut)
+        let chunk = remaining[..<cut].trimmingCharacters(in: .whitespacesAndNewlines)
+        return chunk.isEmpty ? [] : [chunk]
+    }
+}

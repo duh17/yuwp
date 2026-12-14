@@ -6,18 +6,18 @@ import Foundation
 // MARK: - Audio Encoder Config
 
 public struct AudioEncoderConfig: Codable, Sendable {
-    let numMelBins: Int
-    let encoderLayers: Int
-    let encoderAttentionHeads: Int
-    let encoderFfnDim: Int
-    let dModel: Int
-    let dropout: Float
-    let maxSourcePositions: Int
-    let nWindow: Int
-    let outputDim: Int
-    let nWindowInfer: Int
-    let convChunksize: Int
-    let downsampleHiddenSize: Int
+    public let numMelBins: Int
+    public let encoderLayers: Int
+    public let encoderAttentionHeads: Int
+    public let encoderFfnDim: Int
+    public let dModel: Int
+    public let dropout: Float
+    public let maxSourcePositions: Int
+    public let nWindow: Int
+    public let outputDim: Int
+    public let nWindowInfer: Int
+    public let convChunksize: Int
+    public let downsampleHiddenSize: Int
 
     enum CodingKeys: String, CodingKey {
         case numMelBins = "num_mel_bins"

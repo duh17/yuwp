@@ -334,6 +334,24 @@ Mac Studio M3 Ultra, one sentence (ASR transcript matched the input on every run
 
 The weights use the Fish Audio Research License; check it before anything beyond personal use.
 
+### Fish Audio Realtime1-Mini Thinker (speech in, spoken reply out)
+
+`yuwp-tts` also runs [Fish Audio Realtime1-Mini-Thinker](https://huggingface.co/fishaudio/realtime1-mini-thinker): a causal streaming audio encoder in front of the same 35B-A3B backbone as Drama 3. It listens to raw speech, reasons inside `<think>…</think>`, and replies with text or a tool call. `converse` runs one spoken turn with Drama 3 in the same process. The user WAV is fed in 1 s blocks at real-time pace; each block is encoded once and prefilled as it arrives. Each finished sentence of the reply goes to Drama 3 streaming synthesis while the Thinker keeps decoding:
+
+```bash
+hf download fishaudio/realtime1-mini-thinker
+.build/out/Products/Release/yuwp-tts convert-realtime1 \
+  --src ~/.cache/huggingface/hub/models--fishaudio--realtime1-mini-thinker/snapshots/<rev> \
+  --out "$HOME/Library/Application Support/Yuwp/models/realtime1-thinker-mlx-8bit" --bits 8
+
+.build/out/Products/Release/yuwp-tts converse \
+  --thinker "$HOME/Library/Application Support/Yuwp/models/realtime1-thinker-mlx-8bit" \
+  --model "$HOME/Library/Application Support/Yuwp/models/drama3-mlx-8bit" \
+  --input question.wav --out reply.wav [--voice elena] [--json] [--warmup]
+```
+
+Sampling uses the live voice-agent defaults (`temperature 0.6, top_p 0.9, top_k 30`). Without `--voice`, the first sentence's Drama 3 voice is the reference for the rest of the reply. `--json` reports per-block encode and prefill times, time to first token, first spoken token and first audio, decode speed, Drama 3 real-time factor, and memory. `--warmup` runs the turn once first and reports it as `cold`. `scripts/realtime1_parity.py` compares mel, encoder rows, prompt IDs and first-token logits with the PyTorch reference (`converse --dump`; `--thinker` may be the bf16 snapshot). The weights use the Fish Audio Community License.
+
 ### YuE2 music (CLI only)
 
 `yuwp-music` runs a native Swift/MLX port of [YuE2-3B](https://huggingface.co/m-a-p/YuE2-3B): style tags and lyrics in, a 48 kHz stereo song out. YuE2 first writes an ABC score (melody, plus chords in `full` mode), generates 25 Hz semantic codec ids from it, solves acoustic latents with midpoint flow matching, and decodes them with the Oobleck VAE. It loads the converted [`vanch007/mlx-Yue2-3B`](https://huggingface.co/vanch007/mlx-Yue2-3B) layout (`ar-bf16`, `ar-8bit`, `nar-bf16`, `qwen.tiktoken`, `vae/`). `--precision 8bit|4bit|bf16` picks the token-generation weights (default 8-bit); without an `ar-4bit` file, 4-bit quantizes the bf16 weights at load. Flow matching always uses bf16. Runtime inference does not use Python.

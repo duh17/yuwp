@@ -134,7 +134,7 @@ func reflectPadIndices(length: Int, padding: Int) -> [Int32] {
 
 /// Compute Slaney-style mel filterbank matrix.
 /// - Returns: shape (nMels, nFft/2+1)
-func computeMelFilters(sampleRate: Int, nFft: Int, nMels: Int, fMin: Float, fMax: Float) -> MLXArray {
+public func computeMelFilters(sampleRate: Int, nFft: Int, nMels: Int, fMin: Float, fMax: Float) -> MLXArray {
     func hzToMel(_ hz: Float) -> Float {
         let fSp: Float = 200.0 / 3.0
         let minLogHz: Float = 1000.0

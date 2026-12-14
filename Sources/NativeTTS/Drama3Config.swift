@@ -48,6 +48,56 @@ public struct Drama3Config: Sendable, Equatable {
         public func isLinearLayer(_ index: Int) -> Bool {
             (index + 1) % fullAttentionInterval != 0
         }
+
+        /// Parses a `fish_omni` `text_config` (the Qwen3.5-MoE backbone shared by Drama 3 and the
+        /// Realtime1 Thinker).
+        public static func parse(textConfig text: [String: Any]) throws -> Backbone {
+            guard let layerTypes = text["layer_types"] as? [String],
+                  let firstFull = layerTypes.firstIndex(of: "full_attention")
+            else { throw Drama3Error.invalidConfig("text_config.layer_types needs a full_attention layer") }
+            let interval = firstFull + 1
+            for (index, type) in layerTypes.enumerated() where (type == "full_attention") != ((index + 1) % interval == 0) {
+                throw Drama3Error.invalidConfig("text_config.layer_types is not periodic")
+            }
+            let rope = text["rope_parameters"] as? [String: Any] ?? [:]
+            let headDim = try Drama3Config.int(text, "head_dim")
+            let partial = (rope["partial_rotary_factor"] as? NSNumber)?.floatValue ?? 0.25
+            guard text["attn_output_gate"] as? Bool ?? true, text["shared_expert_gate"] as? Bool ?? true else {
+                throw Drama3Error.invalidConfig("backbone must use gated attention output and a gated shared expert")
+            }
+            return Backbone(
+                hiddenSize: try Drama3Config.int(text, "hidden_size"),
+                layerCount: layerTypes.count,
+                vocabularySize: try Drama3Config.int(text, "vocab_size"),
+                attentionHeads: try Drama3Config.int(text, "num_attention_heads"),
+                kvHeads: try Drama3Config.int(text, "num_key_value_heads"),
+                headDim: headDim,
+                rotaryDim: Int(Float(headDim) * partial),
+                ropeTheta: (rope["rope_theta"] as? NSNumber)?.floatValue ?? 10_000_000,
+                rmsNormEps: try Drama3Config.float(text, "rms_norm_eps"),
+                fullAttentionInterval: interval,
+                linearKeyHeads: try Drama3Config.int(text, "linear_num_key_heads"),
+                linearValueHeads: try Drama3Config.int(text, "linear_num_value_heads"),
+                linearKeyHeadDim: try Drama3Config.int(text, "linear_key_head_dim"),
+                linearValueHeadDim: try Drama3Config.int(text, "linear_value_head_dim"),
+                linearConvKernel: try Drama3Config.int(text, "linear_conv_kernel_dim"),
+                expertCount: try Drama3Config.int(text, "num_experts"),
+                expertsPerToken: try Drama3Config.int(text, "num_experts_per_tok"),
+                moeIntermediateSize: try Drama3Config.int(text, "moe_intermediate_size"),
+                sharedExpertIntermediateSize: try Drama3Config.int(text, "shared_expert_intermediate_size"),
+                normTopKProbability: text["norm_top_k_prob"] as? Bool ?? true
+            )
+        }
+    }
+
+    static func int(_ dict: [String: Any], _ key: String) throws -> Int {
+        guard let value = dict[key] as? NSNumber else { throw Drama3Error.invalidConfig("\(key) missing") }
+        return value.intValue
+    }
+
+    static func float(_ dict: [String: Any], _ key: String) throws -> Float {
+        guard let value = dict[key] as? NSNumber else { throw Drama3Error.invalidConfig("\(key) missing") }
+        return value.floatValue
     }
 
     public struct Tower: Sendable, Equatable {
@@ -96,53 +146,7 @@ public struct Drama3Config: Sendable, Equatable {
               let decoder = root["audio_decoder_config"] as? [String: Any]
         else { throw Drama3Error.invalidConfig("text_config and audio_decoder_config are required") }
 
-        func int(_ dict: [String: Any], _ key: String) throws -> Int {
-            guard let value = dict[key] as? NSNumber else { throw Drama3Error.invalidConfig("\(key) missing") }
-            return value.intValue
-        }
-        func float(_ dict: [String: Any], _ key: String) throws -> Float {
-            guard let value = dict[key] as? NSNumber else { throw Drama3Error.invalidConfig("\(key) missing") }
-            return value.floatValue
-        }
-
-        guard let layerTypes = text["layer_types"] as? [String],
-              let firstFull = layerTypes.firstIndex(of: "full_attention")
-        else { throw Drama3Error.invalidConfig("text_config.layer_types needs a full_attention layer") }
-        let interval = firstFull + 1
-        for (index, type) in layerTypes.enumerated() where (type == "full_attention") != ((index + 1) % interval == 0) {
-            throw Drama3Error.invalidConfig("text_config.layer_types is not periodic")
-        }
-        let rope = text["rope_parameters"] as? [String: Any] ?? [:]
-        let headDim = try int(text, "head_dim")
-        let partial = (rope["partial_rotary_factor"] as? NSNumber)?.floatValue ?? 0.25
-        guard text["attn_output_gate"] as? Bool ?? true, text["shared_expert_gate"] as? Bool ?? true else {
-            throw Drama3Error.invalidConfig("backbone must use gated attention output and a gated shared expert")
-        }
-        let backbone = Backbone(
-            hiddenSize: try int(text, "hidden_size"),
-            layerCount: layerTypes.count,
-            vocabularySize: try int(text, "vocab_size"),
-            attentionHeads: try int(text, "num_attention_heads"),
-            kvHeads: try int(text, "num_key_value_heads"),
-            headDim: headDim,
-            rotaryDim: Int(Float(headDim) * partial),
-            ropeTheta: (rope["rope_theta"] as? NSNumber)?.floatValue ?? 10_000_000,
-            rmsNormEps: try float(text, "rms_norm_eps"),
-            fullAttentionInterval: interval,
-            linearKeyHeads: try int(text, "linear_num_key_heads"),
-            linearValueHeads: try int(text, "linear_num_value_heads"),
-            linearKeyHeadDim: try int(text, "linear_key_head_dim"),
-            linearValueHeadDim: try int(text, "linear_value_head_dim"),
-            linearConvKernel: try int(text, "linear_conv_kernel_dim"),
-            expertCount: try int(text, "num_experts"),
-            expertsPerToken: try int(text, "num_experts_per_tok"),
-            moeIntermediateSize: try int(text, "moe_intermediate_size"),
-            sharedExpertIntermediateSize: try int(text, "shared_expert_intermediate_size"),
-            normTopKProbability: text["norm_top_k_prob"] as? Bool ?? true
-        )
-        guard layerTypes.count == backbone.layerCount else {
-            throw Drama3Error.invalidConfig("layer_types length mismatch")
-        }
+        let backbone = try Backbone.parse(textConfig: text)
 
         let towerHeadDim = try int(decoder, "head_dim")
         let tower = Tower(

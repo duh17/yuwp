@@ -6,6 +6,7 @@ import MLXNN
 
 // Qwen3.5-MoE text backbone of Drama 3: 3 gated-delta (linear attention) layers per gated
 // full-attention layer, every layer a 256-expert top-8 MoE with a gated shared expert.
+// The Fish Audio Realtime1 Thinker (FishRealtime) runs the same backbone.
 // Converted weights already carry +1-shifted RMSNorm gammas.
 
 final class Drama3LinearAttentionState {
@@ -13,12 +14,12 @@ final class Drama3LinearAttentionState {
     var recurrent: MLXArray?
 }
 
-final class Drama3BackboneCache {
+public final class Drama3BackboneCache {
     var linear: [Drama3LinearAttentionState?]
     var full: [KVCacheSimple?]
-    var offset = 0
+    public internal(set) var offset = 0
 
-    init(config: Drama3Config.Backbone) {
+    public init(config: Drama3Config.Backbone) {
         linear = (0 ..< config.layerCount).map { config.isLinearLayer($0) ? Drama3LinearAttentionState() : nil }
         full = (0 ..< config.layerCount).map { config.isLinearLayer($0) ? nil : KVCacheSimple() }
     }
@@ -343,14 +344,14 @@ final class Drama3BackboneLayer: Module {
     }
 }
 
-final class Drama3Backbone: Module {
-    let config: Drama3Config.Backbone
+public final class Drama3Backbone: Module {
+    public let config: Drama3Config.Backbone
 
-    @ModuleInfo(key: "embed_tokens") var embedTokens: Embedding
+    @ModuleInfo(key: "embed_tokens") public var embedTokens: Embedding
     @ModuleInfo(key: "layers") var layers: [Drama3BackboneLayer]
     @ModuleInfo(key: "norm") var norm: RMSNorm
 
-    init(_ config: Drama3Config.Backbone) {
+    public init(_ config: Drama3Config.Backbone) {
         self.config = config
         _embedTokens.wrappedValue = Embedding(embeddingCount: config.vocabularySize, dimensions: config.hiddenSize)
         _layers.wrappedValue = (0 ..< config.layerCount).map { Drama3BackboneLayer(config, index: $0) }
@@ -359,7 +360,7 @@ final class Drama3Backbone: Module {
     }
 
     /// Final-norm hidden states [B, L, hidden] for input embeddings; advances the caches.
-    func callAsFunction(embeddings: MLXArray, cache: Drama3BackboneCache) -> MLXArray {
+    public func callAsFunction(embeddings: MLXArray, cache: Drama3BackboneCache) -> MLXArray {
         var h = embeddings
         for (index, layer) in layers.enumerated() {
             h = layer(h, cache: cache, index: index)

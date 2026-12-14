@@ -36,10 +36,10 @@ final class SinusoidalPositionEmbedding: Module {
 
 // MARK: - Audio Attention
 
-final class AudioAttention: Module {
-    let numHeads: Int
-    let headDim: Int
-    let scaling: Float
+public final class AudioAttention: Module {
+    public let numHeads: Int
+    public let headDim: Int
+    public let scaling: Float
 
     @ModuleInfo(key: "q_proj") var qProj: Linear
     @ModuleInfo(key: "k_proj") var kProj: Linear
@@ -59,40 +59,45 @@ final class AudioAttention: Module {
         _outProj.wrappedValue = Linear(embedDim, embedDim, bias: true)
     }
 
+    /// Unscaled query, key and value projections, each [batch, length, heads, headDim].
+    public func projections(_ x: MLXArray) -> (q: MLXArray, k: MLXArray, v: MLXArray) {
+        let (bsz, seqLen) = (x.shape[0], x.shape[1])
+        return (
+            qProj(x).reshaped(bsz, seqLen, numHeads, headDim),
+            kProj(x).reshaped(bsz, seqLen, numHeads, headDim),
+            vProj(x).reshaped(bsz, seqLen, numHeads, headDim)
+        )
+    }
+
+    /// Output projection of attended values [batch, heads, length, headDim].
+    public func output(_ attended: MLXArray) -> MLXArray {
+        let (bsz, seqLen) = (attended.shape[0], attended.shape[2])
+        return outProj(attended.transposed(0, 2, 1, 3).reshaped(bsz, seqLen, numHeads * headDim))
+    }
+
     func callAsFunction(_ x: MLXArray, mask: MLXArray? = nil) -> MLXArray {
-        let (bsz, seqLen, embedDim) = (x.shape[0], x.shape[1], x.shape[2])
-
-        let q = (qProj(x) * scaling)
-            .reshaped(bsz, seqLen, numHeads, headDim)
-            .transposed(0, 2, 1, 3)
-        let k = kProj(x)
-            .reshaped(bsz, seqLen, numHeads, headDim)
-            .transposed(0, 2, 1, 3)
-        let v = vProj(x)
-            .reshaped(bsz, seqLen, numHeads, headDim)
-            .transposed(0, 2, 1, 3)
-
+        let (q, k, v) = projections(x)
         let maskMode: MLXFast.ScaledDotProductAttentionMaskMode = mask.map { .array($0) } ?? .none
         let out = MLXFast.scaledDotProductAttention(
-            queries: q, keys: k, values: v, scale: 1.0, mask: maskMode
+            queries: (q * scaling).transposed(0, 2, 1, 3),
+            keys: k.transposed(0, 2, 1, 3),
+            values: v.transposed(0, 2, 1, 3),
+            scale: 1.0, mask: maskMode
         )
-
-        return outProj(
-            out.transposed(0, 2, 1, 3).reshaped(bsz, seqLen, embedDim)
-        )
+        return output(out)
     }
 }
 
 // MARK: - Audio Encoder Layer
 
-final class AudioEncoderLayer: Module {
-    @ModuleInfo(key: "self_attn") var selfAttn: AudioAttention
+public final class AudioEncoderLayer: Module {
+    @ModuleInfo(key: "self_attn") public var selfAttn: AudioAttention
     @ModuleInfo(key: "self_attn_layer_norm") var selfAttnNorm: LayerNorm
     @ModuleInfo var fc1: Linear
     @ModuleInfo var fc2: Linear
     @ModuleInfo(key: "final_layer_norm") var finalNorm: LayerNorm
 
-    init(config: AudioEncoderConfig) {
+    public init(config: AudioEncoderConfig) {
         let d = config.dModel
         _selfAttn.wrappedValue = AudioAttention(config: config)
         _selfAttnNorm.wrappedValue = LayerNorm(dimensions: d)
@@ -102,10 +107,15 @@ final class AudioEncoderLayer: Module {
     }
 
     func callAsFunction(_ x: MLXArray, mask: MLXArray? = nil) -> MLXArray {
+        callAsFunction(x) { selfAttn($0, mask: mask) }
+    }
+
+    /// Pre-norm layer whose self-attention is `attention` (input: the normed hidden states).
+    public func callAsFunction(_ x: MLXArray, attention: (MLXArray) -> MLXArray) -> MLXArray {
         var h = x
         let r1 = h
         h = selfAttnNorm(h)
-        h = selfAttn(h, mask: mask)
+        h = attention(h)
         h = r1 + h
 
         let r2 = h

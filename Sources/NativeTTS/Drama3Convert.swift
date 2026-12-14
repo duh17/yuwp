@@ -41,7 +41,7 @@ public enum Drama3Convert {
             }
         }
 
-        var writer = ShardWriter(directory: output)
+        var writer = ShardWriter(directory: output, prefix: "drama3")
         var consumed = Set<String>()
 
         // Non-expert tensors first, in a stable order.
@@ -84,6 +84,14 @@ public enum Drama3Convert {
         let codec = try convertCodec(TorchCheckpointReader.load(url: source.appendingPathComponent("codec.pth")))
         try MLX.save(arrays: codec, url: output.appendingPathComponent(codecFileName))
 
+        try copyTokenizerFiles(source: source, output: output)
+        try writeConfig(source: source, output: output, bits: bits)
+
+        return Drama3ConvertResult(tensorCount: weightMap, codecTensorCount: codec.count, outputDirectory: output)
+    }
+
+    public static func copyTokenizerFiles(source: URL, output: URL) throws {
+        let fm = FileManager.default
         for file in ["tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "chat_template.jinja", "LICENSE"] {
             let from = source.appendingPathComponent(file)
             let to = output.appendingPathComponent(file)
@@ -91,12 +99,9 @@ public enum Drama3Convert {
             if fm.fileExists(atPath: to.path) { try fm.removeItem(at: to) }
             try fm.copyItem(at: from.resolvingSymlinksInPath(), to: to)
         }
-        try writeConfig(source: source, output: output, bits: bits)
-
-        return Drama3ConvertResult(tensorCount: weightMap, codecTensorCount: codec.count, outputDirectory: output)
     }
 
-    static func sourceShardFiles(_ source: URL) throws -> [URL] {
+    public static func sourceShardFiles(_ source: URL) throws -> [URL] {
         let indexURL = source.appendingPathComponent("model.safetensors.index.json")
         guard let data = try? Data(contentsOf: indexURL),
               let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -141,7 +146,8 @@ public enum Drama3Convert {
         return zeroCenteredNormSuffixes.contains { name.hasSuffix($0) }
     }
 
-    static func transform(mapped: String, value: MLXArray) throws -> MLXArray {
+    /// Backbone tensor fix-ups for the runtime: +1 on zero-centered norm gammas, MLX conv1d layout.
+    public static func transform(mapped: String, value: MLXArray) throws -> MLXArray {
         if value.dtype == .uint8 {
             throw Drama3Error.conversionFailed("\(mapped) is FP8 outside the routed experts")
         }
@@ -201,7 +207,7 @@ public enum Drama3Convert {
         return quantizable.contains { name.hasSuffix($0) } ? requested : nil
     }
 
-    static func quantizedTensors(name: String, value: MLXArray, bits: Int?) -> [String: MLXArray] {
+    public static func quantizedTensors(name: String, value: MLXArray, bits: Int?) -> [String: MLXArray] {
         guard let bits = quantizationBits(for: name, requested: bits),
               value.ndim >= 2, value.dim(-1) % quantGroupSize == 0
         else { return [name: value] }
@@ -214,18 +220,21 @@ public enum Drama3Convert {
 
     // MARK: Output
 
-    struct ShardWriter {
+    public struct ShardWriter {
         let directory: URL
+        let prefix: String
         var pending: [String: MLXArray] = [:]
         var pendingBytes = 0
         var shardNames: [String] = []
         var weightMap: [String: String] = [:]
 
-        init(directory: URL) {
+        /// Shards are named `<prefix>-00001.safetensors`, ….
+        public init(directory: URL, prefix: String) {
             self.directory = directory
+            self.prefix = prefix
         }
 
-        mutating func add(_ tensors: [String: MLXArray]) throws {
+        public mutating func add(_ tensors: [String: MLXArray]) throws {
             for (name, value) in tensors {
                 pending[name] = value
                 pendingBytes += value.nbytes
@@ -237,7 +246,7 @@ public enum Drama3Convert {
 
         mutating func flush() throws {
             guard !pending.isEmpty else { return }
-            let name = String(format: "drama3-%05d.safetensors", shardNames.count + 1)
+            let name = String(format: "%@-%05d.safetensors", prefix, shardNames.count + 1)
             eval(Array(pending.values))
             try MLX.save(arrays: pending, url: directory.appendingPathComponent(name))
             for key in pending.keys { weightMap[key] = name }
@@ -246,7 +255,7 @@ public enum Drama3Convert {
             pendingBytes = 0
         }
 
-        mutating func finish(indexName: String) throws -> Int {
+        public mutating func finish(indexName: String) throws -> Int {
             try flush()
             let index: [String: Any] = ["metadata": ["format": "mlx"], "weight_map": weightMap]
             let data = try JSONSerialization.data(withJSONObject: index, options: [.prettyPrinted, .sortedKeys])
@@ -255,7 +264,7 @@ public enum Drama3Convert {
         }
     }
 
-    static func writeConfig(source: URL, output: URL, bits: Int?) throws {
+    public static func writeConfig(source: URL, output: URL, bits: Int?) throws {
         let data = try Data(contentsOf: source.appendingPathComponent("config.json"))
         guard var root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw Drama3Error.invalidConfig("config.json")

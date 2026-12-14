@@ -187,12 +187,25 @@ public final class Drama3Engine: @unchecked Sendable {
         }
         let config = try Drama3Config.load(directory: directory)
         let model = Drama3Model(config)
-        let weights = try loadConvertedWeights(directory)
-        if config.quantizationBits != nil {
+        let weights = try loadConvertedWeights(directory, indexName: Drama3Convert.weightIndexFileName)
+        try loadWeights(weights, into: model, quantizationGroupSize: config.quantizationBits == nil ? nil : config.quantizationGroupSize)
+
+        let codec = try FishCodec.load(url: directory.appendingPathComponent(Drama3Convert.codecFileName))
+        let tokenizer = try await AutoTokenizer.from(modelFolder: directory)
+        guard tokenizer.convertTokenToId("<|semantic:0|>") == config.semanticBeginID else {
+            throw Drama3Error.invalidConfig("tokenizer <|semantic:0|> does not match semantic_start_token_id")
+        }
+        return Drama3Engine(config: config, model: model, codec: codec, tokenizer: tokenizer)
+    }
+
+    /// Quantizes `model` wherever `weights` carries `.scales` (bits read from the packed shape), checks
+    /// that the weights cover the graph exactly, and loads them.
+    public static func loadWeights(_ weights: [String: MLXArray], into model: Module, quantizationGroupSize: Int?) throws {
+        if let groupSize = quantizationGroupSize {
             quantize(model: model) { path, _ -> (groupSize: Int, bits: Int)? in
                 guard let scales = weights[path + ".scales"], let weight = weights[path + ".weight"] else { return nil }
-                let inputs = scales.dim(-1) * config.quantizationGroupSize
-                return (config.quantizationGroupSize, weight.dim(-1) * 32 / inputs)
+                let inputs = scales.dim(-1) * groupSize
+                return (groupSize, weight.dim(-1) * 32 / inputs)
             }
         }
         let modelKeys = Set(model.parameters().flattened().map(\.0))
@@ -205,21 +218,14 @@ public final class Drama3Engine: @unchecked Sendable {
         try model.update(parameters: ModuleParameters.unflattened(weights), verify: .all)
         model.train(false)
         eval(model.parameters())
-
-        let codec = try FishCodec.load(url: directory.appendingPathComponent(Drama3Convert.codecFileName))
-        let tokenizer = try await AutoTokenizer.from(modelFolder: directory)
-        guard tokenizer.convertTokenToId("<|semantic:0|>") == config.semanticBeginID else {
-            throw Drama3Error.invalidConfig("tokenizer <|semantic:0|> does not match semantic_start_token_id")
-        }
-        return Drama3Engine(config: config, model: model, codec: codec, tokenizer: tokenizer)
     }
 
-    static func loadConvertedWeights(_ directory: URL) throws -> [String: MLXArray] {
-        let indexURL = directory.appendingPathComponent(Drama3Convert.weightIndexFileName)
+    public static func loadConvertedWeights(_ directory: URL, indexName: String) throws -> [String: MLXArray] {
+        let indexURL = directory.appendingPathComponent(indexName)
         let data = try Data(contentsOf: indexURL)
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let weightMap = root["weight_map"] as? [String: String]
-        else { throw Drama3Error.missingWeights(Drama3Convert.weightIndexFileName) }
+        else { throw Drama3Error.missingWeights(indexName) }
         var weights: [String: MLXArray] = [:]
         for shard in Set(weightMap.values).sorted() {
             for (key, value) in try MLX.loadArrays(url: directory.appendingPathComponent(shard)) {
