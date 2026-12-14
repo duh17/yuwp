@@ -139,6 +139,35 @@ struct Drama3Tests {
         #expect(candidateHead?(MLXArray.zeros([2, dim], dtype: .bfloat16)) == nil)
     }
 
+    @Test func compiledDecodeMatchesTheEagerLayersBitForBit() throws {
+        let config = try Drama3Config.Backbone.parse(textConfig: [
+            "layer_types": ["linear_attention", "full_attention", "linear_attention", "full_attention"],
+            "hidden_size": 128, "vocab_size": 64, "num_attention_heads": 4, "num_key_value_heads": 2,
+            "head_dim": 64, "rms_norm_eps": 1e-6, "linear_num_key_heads": 2, "linear_num_value_heads": 4,
+            "linear_key_head_dim": 32, "linear_value_head_dim": 32, "linear_conv_kernel_dim": 4,
+            "num_experts": 16, "num_experts_per_tok": 4, "moe_intermediate_size": 64,
+            "shared_expert_intermediate_size": 64,
+        ])
+        MLXRandom.seed(11)
+        let backbone = Drama3Backbone(config)
+        backbone.update(parameters: backbone.parameters().mapValues { (MLXRandom.normal($0.shape) * 0.2).asType(.bfloat16) })
+        quantize(model: backbone, groupSize: 64, bits: 8) { _, module in !(module is Embedding) }
+        let eager = Drama3BackboneCache(config: config)
+        let compiled = Drama3BackboneCache(config: config)
+        let prompt = (MLXRandom.normal([1, 5, 128]) * 0.5).asType(.bfloat16)
+        eval(backbone(embeddings: prompt, cache: eager), backbone(embeddings: prompt, cache: compiled))
+        for step in 0 ..< 4 {
+            let x = (MLXRandom.normal([1, 1, 128]) * 0.5).asType(.bfloat16)
+            var h = x
+            for (index, layer) in backbone.layers.enumerated() { h = layer(h, cache: eager, index: index) }
+            eager.offset += 1
+            let expected = backbone.norm(h)
+            let actual = backbone(embeddings: x, cache: compiled)
+            eval(expected, actual)
+            #expect(arrayEqual(expected, actual).item(Bool.self), "decode step \(step)")
+        }
+    }
+
     private static var codecPath: String {
         NSHomeDirectory() + "/Library/Application Support/Yuwp/models/drama3-mlx-4bit/codec.safetensors"
     }

@@ -172,6 +172,14 @@ final class Drama3GatedDeltaNet: Module {
     }
 
     func callAsFunction(_ x: MLXArray, state: Drama3LinearAttentionState) -> MLXArray {
+        let (output, conv, recurrent) = forward(x, conv: state.conv, recurrent: state.recurrent)
+        state.conv = conv
+        state.recurrent = recurrent
+        return output
+    }
+
+    /// Output plus the next conv and recurrent states; nil states start from zeros.
+    func forward(_ x: MLXArray, conv: MLXArray?, recurrent: MLXArray?) -> (MLXArray, MLXArray, MLXArray) {
         let B = x.dim(0)
         let S = x.dim(1)
         let qkv = inProjQKV(x)
@@ -179,9 +187,9 @@ final class Drama3GatedDeltaNet: Module {
         let b = inProjB(x)
         let a = inProjA(x)
 
-        let convState = state.conv ?? MLXArray.zeros([B, convKernel - 1, convDim], dtype: x.dtype)
+        let convState = conv ?? MLXArray.zeros([B, convKernel - 1, convDim], dtype: x.dtype)
         let convInput = concatenated([convState, qkv], axis: 1)
-        state.conv = convInput[0..., (convInput.dim(1) - (convKernel - 1))...]
+        let nextConv = convInput[0..., (convInput.dim(1) - (convKernel - 1))...]
         let convOut = silu(conv1d(convInput))
 
         let parts = split(convOut, indices: [keyDim, 2 * keyDim], axis: -1)
@@ -195,11 +203,10 @@ final class Drama3GatedDeltaNet: Module {
 
         let beta = sigmoid(b)
         let g = exp(-exp(aLog.asType(.float32)) * softplus(a + dtBias))
-        let recurrent = state.recurrent
+        let recurrent = recurrent
             ?? MLXArray.zeros([B, valueHeads, valueHeadDim, keyHeadDim], dtype: .float32)
         let (out, newState) = Drama3GatedDelta.update(q: q, k: k, v: v, g: g, beta: beta, state: recurrent)
-        state.recurrent = newState
-        return outProj(norm(out, gate: z).reshaped(B, S, -1))
+        return (outProj(norm(out, gate: z).reshaped(B, S, -1)), nextConv, newState)
     }
 }
 
@@ -233,25 +240,38 @@ final class Drama3FullAttention: Module {
     }
 
     func callAsFunction(_ x: MLXArray, cache: KVCacheSimple) -> MLXArray {
+        let p = projections(x)
+        return output(attend(queries: p.queries, keys: p.keys, values: p.values, cache: cache), gate: p.gate)
+    }
+
+    /// Normed queries and keys before RoPE, values [B, heads, L, headDim], and the output gate.
+    func projections(_ x: MLXArray) -> (queries: MLXArray, keys: MLXArray, values: MLXArray, gate: MLXArray) {
         let B = x.dim(0)
         let L = x.dim(1)
         let queryAndGate = qProj(x).reshaped(B, L, heads, 2 * headDim)
         let halves = split(queryAndGate, parts: 2, axis: -1)
         let gate = halves[1].reshaped(B, L, heads * headDim)
-        var queries = qNorm(halves[0]).transposed(0, 2, 1, 3)
-        var keys = kNorm(kProj(x).reshaped(B, L, kvHeads, headDim)).transposed(0, 2, 1, 3)
+        let queries = qNorm(halves[0]).transposed(0, 2, 1, 3)
+        let keys = kNorm(kProj(x).reshaped(B, L, kvHeads, headDim)).transposed(0, 2, 1, 3)
         let values = vProj(x).reshaped(B, L, kvHeads, headDim).transposed(0, 2, 1, 3)
+        return (queries, keys, values, gate)
+    }
+
+    /// RoPE at the cache offset, the cache update and SDPA: the part whose shapes grow every token.
+    func attend(queries: MLXArray, keys: MLXArray, values: MLXArray, cache: KVCacheSimple) -> MLXArray {
         let offset = cache.offset
-        queries = MLXFast.RoPE(queries, dimensions: rotaryDim, traditional: false, base: ropeTheta, scale: 1, offset: offset)
-        keys = MLXFast.RoPE(keys, dimensions: rotaryDim, traditional: false, base: ropeTheta, scale: 1, offset: offset)
+        let queries = MLXFast.RoPE(queries, dimensions: rotaryDim, traditional: false, base: ropeTheta, scale: 1, offset: offset)
+        let keys = MLXFast.RoPE(keys, dimensions: rotaryDim, traditional: false, base: ropeTheta, scale: 1, offset: offset)
         let (allKeys, allValues) = cache.update(keys: keys, values: values)
-        let output = MLXFast.scaledDotProductAttention(
+        return MLXFast.scaledDotProductAttention(
             queries: queries, keys: allKeys, values: allValues,
-            scale: 1 / Float(headDim).squareRoot(), mask: L > 1 ? .causal : .none
+            scale: 1 / Float(headDim).squareRoot(), mask: queries.dim(2) > 1 ? .causal : .none
         )
-        .transposed(0, 2, 1, 3)
-        .reshaped(B, L, heads * headDim)
-        return oProj(output * sigmoid(gate))
+    }
+
+    func output(_ attention: MLXArray, gate: MLXArray) -> MLXArray {
+        let merged = attention.transposed(0, 2, 1, 3).reshaped(attention.dim(0), attention.dim(2), heads * headDim)
+        return oProj(merged * sigmoid(gate))
     }
 }
 
@@ -317,6 +337,14 @@ final class Drama3BackboneLayer: Module {
     @ModuleInfo(key: "post_attention_layernorm") var postAttentionNorm: RMSNorm
     @ModuleInfo(key: "mlp") var mlp: Drama3SparseMoE
 
+    /// Single-token decode, traced once and replayed so MLX fuses the elementwise work between
+    /// matmuls. Linear layers: [x, conv, recurrent] -> [h, conv, recurrent]. Full-attention layers
+    /// compile around RoPE, the growing KV cache and SDPA: `decodeBefore` [x] -> [q, k, v, gate]
+    /// (pre-RoPE), `decodeAfter` [x, attention, gate] -> [h]. Created on first use.
+    private var decodeLinear: (([MLXArray]) -> [MLXArray])?
+    private var decodeBefore: (([MLXArray]) -> [MLXArray])?
+    private var decodeAfter: (([MLXArray]) -> [MLXArray])?
+
     init(_ config: Drama3Config.Backbone, index: Int) {
         isLinear = config.isLinearLayer(index)
         if isLinear {
@@ -342,6 +370,39 @@ final class Drama3BackboneLayer: Module {
         let h = x + mixed
         return h + mlp(postAttentionNorm(h))
     }
+
+    /// One decode token; same results as `callAsFunction`. Closures capture submodules, not `self`.
+    func decode(_ x: MLXArray, cache: Drama3BackboneCache, index: Int) -> MLXArray {
+        let (inputNorm, postAttentionNorm, mlp) = (inputNorm, postAttentionNorm, mlp)
+        if let linearAttention, let state = cache.linear[index], let conv = state.conv, let recurrent = state.recurrent {
+            let step = decodeLinear ?? compile(inputs: [], outputs: []) { args in
+                let (mixed, conv, recurrent) = linearAttention.forward(inputNorm(args[0]), conv: args[1], recurrent: args[2])
+                let h = args[0] + mixed
+                return [h + mlp(postAttentionNorm(h)), conv, recurrent]
+            }
+            decodeLinear = step
+            let out = step([x, conv, recurrent])
+            state.conv = out[1]
+            state.recurrent = out[2]
+            return out[0]
+        }
+        if let fullAttention, let kv = cache.full[index] {
+            let before = decodeBefore ?? compile(inputs: [], outputs: []) { args in
+                let p = fullAttention.projections(inputNorm(args[0]))
+                return [p.queries, p.keys, p.values, p.gate]
+            }
+            let after = decodeAfter ?? compile(inputs: [], outputs: []) { args in
+                let h = args[0] + fullAttention.output(args[1], gate: args[2])
+                return [h + mlp(postAttentionNorm(h))]
+            }
+            decodeBefore = before
+            decodeAfter = after
+            let p = before([x])
+            let attention = fullAttention.attend(queries: p[0], keys: p[1], values: p[2], cache: kv)
+            return after([x, attention, p[3]])[0]
+        }
+        return self(x, cache: cache, index: index)
+    }
 }
 
 public final class Drama3Backbone: Module {
@@ -362,8 +423,9 @@ public final class Drama3Backbone: Module {
     /// Final-norm hidden states [B, L, hidden] for input embeddings; advances the caches.
     public func callAsFunction(embeddings: MLXArray, cache: Drama3BackboneCache) -> MLXArray {
         var h = embeddings
+        let decoding = embeddings.dim(1) == 1 && cache.offset > 0
         for (index, layer) in layers.enumerated() {
-            h = layer(h, cache: cache, index: index)
+            h = decoding ? layer.decode(h, cache: cache, index: index) : layer(h, cache: cache, index: index)
         }
         cache.offset += embeddings.dim(1)
         return norm(h)
