@@ -577,9 +577,13 @@ final class ThinkerVoiceEngine: RealtimeVoiceEngine {
 
     func finishUserTurn(speculative: Bool) throws {
         turnEnded = Date()
-        draftCheckpoint = speculative ? try session.checkpointUserAudio() : nil
         nextReplyIsDraft = speculative
-        finalBlock = try mlx.run { try discardingOnFailure { try session.finishUserAudio() } }
+        let (checkpoint, block) = try mlx.run {
+            let checkpoint = speculative ? try session.checkpointUserAudio() : nil
+            return (checkpoint, try discardingOnFailure { try session.finishUserAudio() })
+        }
+        draftCheckpoint = checkpoint
+        finalBlock = block
         finalBlockDone = Date()
     }
 

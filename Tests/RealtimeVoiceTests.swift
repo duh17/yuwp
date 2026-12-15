@@ -666,27 +666,43 @@ extension RealtimeVoiceSessionTests {
         session.close()
     }
 
-    /// No accepted response.create comes for a held update (the client asked while the user still
-    /// spoke and was refused): it goes in before the next user turn, never lost.
-    @Test func aHeldPiUpdateGoesBeforeTheNextUserTurnWhenNoResponseCreateComes() throws {
+    /// The user cuts into a reply that handed off while Pi's answer waits, and Oppi's request to say
+    /// it is refused while they speak. The answer waits across the new turn and its reply, with the
+    /// message after it, for the next accepted response.create; the kept call's output still goes
+    /// next to its call, before them.
+    @Test func aHeldPiUpdateWaitsAcrossNewTurnsForAnAcceptedResponseCreate() throws {
         let engine = FakeVoiceEngine()
+        engine.chunks = 500
+        engine.handsOff = true
+        engine.toolCalls = [Self.delegate]
         let (session, wire) = makeSession(engine)
         session.handle(binary: pcm(0.5, seconds: 0.5))
-        session.handle(text: Self.piSays("Done."))
+        session.handle(binary: pcm(0, seconds: 0.4))
+        waitUntil { wire.types.contains("audio") }
+        session.handle(text: Self.piSays("One."))
+        engine.chunks = 3
+
+        session.handle(binary: pcm(0.5, seconds: 0.3))
         session.handle(text: json(["type": "response.create"]))
         session.handle(binary: pcm(0, seconds: 0.4))
         session.waitUntilIdle()
         #expect(wire.every("error").compactMap { ($0["error"] as? [String: Any])?["code"] as? String } == ["user_speaking"])
-        #expect(!engine.calls.contains { $0.hasPrefix("text:") })
-
-        session.handle(binary: pcm(0.5, seconds: 0.5))
-        session.handle(binary: pcm(0, seconds: 0.4))
+        let callID = try #require(wire.every("response.function_call_arguments.done").first?["call_id"] as? String)
+        session.handle(text: json(["type": "conversation.item.create", "item": [
+            "type": "function_call_output", "call_id": callID, "output": "{\"status\":\"delegated\"}",
+        ]]))
+        session.handle(text: Self.piSays("Two."))
         session.waitUntilIdle()
-        let calls = engine.calls.filter { $0 != "feed" }
-        #expect(calls.filter { $0.hasPrefix("text:") } == ["text:[Pi says] Done."])
-        let text = try #require(calls.firstIndex(of: "text:[Pi says] Done."))
-        #expect(Array(calls[text...].prefix(2)) == ["text:[Pi says] Done.", "beginUserTurn"])
-        #expect(calls.filter { $0 == "beginUserTurn" }.count == 2)
+        #expect(!engine.calls.contains { $0.hasPrefix("text:") })
+        #expect(engine.calls.filter { $0 == "beginUserTurn" }.count == 2)
+        #expect(engine.calls.last == "tool:{\"status\":\"delegated\"}")
+
+        session.handle(text: json(["type": "response.create", "response": ["metadata": ["oppi_source": "pi_update"]]]))
+        session.waitUntilIdle()
+        #expect(Array(engine.calls.suffix(5)) == [
+            "tool:{\"status\":\"delegated\"}", "text:[Pi says] One.", "text:[Pi says] Two.", "respond:start", "respond:done",
+        ])
+        #expect(wire.every("error").count == 1)
         session.close()
     }
 }

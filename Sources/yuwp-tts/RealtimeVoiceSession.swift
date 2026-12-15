@@ -451,10 +451,11 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
     private var captions: (any RealtimeCaptioning)?
     /// Function calls this session's responses made, by call ID.
     private var callIDs: Set<String> = []
-    /// Messages (Oppi's `[Pi says]` updates) that came while the user spoke or a response ran.
-    /// They join the conversation at the client's next accepted `response.create`, the request to
-    /// say them, so each is the last thing the Thinker sees then; or before the next user turn when
-    /// that starts first. Never earlier: the turn's own reply answers the user.
+    /// Messages (Oppi's `[Pi says]` updates) that came while the user spoke or a response ran, and
+    /// any after them. They join the conversation, in order, only at the client's next accepted
+    /// `response.create`, the request to say them, so each is the last thing the Thinker sees then;
+    /// they wait across new user turns for it. Never earlier: a turn's own reply answers the user,
+    /// and Pi's text before a newer turn got relays lost, repeated or made up.
     private var heldMessages: [String] = []
     /// When the reply audio sent so far ends playing on the client: 24 kHz from its first byte, as
     /// Oppi's adapter estimates it. The ATD hears the assistant as playing from a response's
@@ -658,7 +659,7 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
             }
             let text = texts.joined(separator: "\n")
             if text.hasPrefix("[Pi says]"), timeline?.piSays == nil { timeline?.piSays = now() }
-            if userItemID != nil || activeResponse != nil {
+            if userItemID != nil || activeResponse != nil || !heldMessages.isEmpty {
                 heldMessages.append(text)
             } else {
                 addMessages([text])
@@ -948,8 +949,6 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
             "item_id": itemID,
         ])
         captions?.beginTurn(itemID: itemID)
-        // No response.create came for them: they go before this turn, never lost.
-        releaseHeldMessages()
         worker.async { [self] in
             userTurnFailed = false
             do { try engine.beginUserTurn() } catch {
