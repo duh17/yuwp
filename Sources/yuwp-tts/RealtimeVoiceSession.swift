@@ -1170,7 +1170,7 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
             let itemID = "item_" + RealtimeWire.randomID()
             let arguments = realtimeToolArguments(call, types: config.tools.first { $0.name == call.name }?.parameterTypes ?? [:])
             callIDs.insert(callID)
-            if timeline?.delegateSent == nil { timeline?.delegateSent = now() }
+            if timeline?.replyID == response.id, timeline?.delegateSent == nil { timeline?.delegateSent = now() }
             emit("response.function_call_arguments.done", [
                 "response_id": response.id, "item_id": itemID, "output_index": output.count,
                 "call_id": callID, "name": call.name, "arguments": arguments,

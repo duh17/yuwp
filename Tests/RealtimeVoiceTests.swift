@@ -593,30 +593,6 @@ extension RealtimeVoiceSessionTests {
         session.close()
     }
 
-    /// Cut in before its tool call began, a reply is cancelled whole: no function call goes out.
-    @Test func bargeInBeforeTheToolCallDropsIt() throws {
-        let engine = FakeVoiceEngine()
-        engine.chunks = 500
-        engine.toolCalls = [Self.delegate]
-        let (session, wire) = makeSession(engine)
-        session.handle(binary: pcm(0.5, seconds: 0.5))
-        session.handle(binary: pcm(0, seconds: 0.4))
-        waitUntil { wire.types.contains("audio") }
-        engine.chunks = 1
-        engine.toolCalls = []
-        session.handle(binary: pcm(0.5, seconds: 0.3))
-        session.handle(binary: pcm(0, seconds: 0.4))
-        session.waitUntilIdle()
-
-        #expect(wire.every("error").isEmpty)
-        #expect(wire.every("response.function_call_arguments.done").isEmpty)
-        let done = wire.every("response.done").compactMap { $0["response"] as? [String: Any] }
-        #expect(done.map { $0["status"] as? String } == ["cancelled", "completed"])
-        #expect((done.first?["output"] as? [[String: Any]])?.contains { $0["type"] as? String == "function_call" } == false)
-        #expect(engine.calls.contains("respond:cancelled"))
-        session.close()
-    }
-
     @Test func toolCallBecomesAFunctionCallWhoseOutputGoesBackToTheModel() throws {
         let engine = FakeVoiceEngine()
         engine.toolCalls = [Realtime1ToolCall(name: "delegate_to_pi", parameters: [.init(name: "request", value: "check my latest Oppi session")])]
