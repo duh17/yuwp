@@ -6,13 +6,14 @@
 // call sends. The mic is simulated: `say` clips (16 kHz PCM16 straight from `say`, never
 // resampled) paced in real time, silence between them. After a hand-off the script plays Pi:
 // it sends the turn's scripted answer through the adapter's `speak`, as Pi's speak tool would.
-// --overlap sends that answer 40% into the next turn's clip instead, as on real calls where Pi
-// answers while the user already talks again.
+// --overlap sends that answer --overlap-delay ms (default 300) after the next turn's
+// input_audio_buffer.speech_started instead, as on real calls where Pi answers while the user
+// already talks again; every such answer then arrives before that turn's commit.
 //
 //   scripts/fish_delegation_harness.ts --url ws://127.0.0.1:17939/v1/realtime \
 //     [--adapter <oppi>/server/dist/.builds/<build>/src/grok-live-voice.js] [--voice zh-male-natural] \
 //     [--runs 2] [--only A,C] [--say-voice "Reed (English (US))"] [--say-voice-zh "Reed (Chinese (China mainland))"]
-//     [--out /tmp/fish-delegation] [--label before] [--overlap 1]
+//     [--out /tmp/fish-delegation] [--label before] [--overlap 1] [--overlap-delay 300]
 //
 // --adapter defaults to Oppi's installed build (dist/current resolved once at start; pin the
 // resolved path to compare runs). Clips are cached in <out>/clips. Each run plays every call
@@ -23,6 +24,9 @@
 //   miss:none   a Pi turn with no reply at all (or only a cancelled one)
 //   over        a Fish turn that called delegate_to_pi
 //   ok          a Fish turn answered without a call
+// and each answer Pi sent (a relay):
+//   delivered   a later reply of the call says at least 70% of the answer's words
+//   fabricated  a "[Pi says]" line in any reply that is not at least 70% made of one answer Pi had sent
 // Per-turn records and the summary go to <out>/<label>-run<N>.json; the summary also to stdout.
 // The server's own log says what the wire cannot (the reply's unparsed tool-call markup).
 
@@ -43,6 +47,7 @@ const outDir = args.get("out") ?? "/tmp/fish-delegation";
 const label = args.get("label") ?? "run";
 /** Pi's answer arrives while the user already speaks the next turn, as on real calls. */
 const overlap = args.has("overlap");
+const overlapDelay = Number(args.get("overlap-delay") ?? "300");
 mkdirSync(join(outDir, "clips"), { recursive: true });
 
 type Turn = { say: string; to: "pi" | "fish"; pi?: string; zh?: boolean };
@@ -138,13 +143,36 @@ const { createFishRealtimeVoice } = await import(adapterPath);
 const CHUNK = 640; // 20 ms of 16 kHz PCM16
 const sleep = (ms: number) => Bun.sleep(ms);
 
-type Reply = { status: string; own: boolean; said: string; calls: string[] };
+type Reply = { status: string; own: boolean; said: string; calls: string[]; at: number };
 type Record_ = {
   call: string; index: number; say: string; to: "pi" | "fish"; delegated: string[]; replies: Reply[];
   caption?: string; score: string;
 };
+/** One answer Pi sent; `midSpeech` when it reached the server between the turn's speech_started and its commit. */
+type Relay = { call: string; turn: number; text: string; at: number; midSpeech: boolean; delivered: boolean; best: number };
+type Fabricated = { call: string; line: string };
 
-async function runCall(name: string, turns: Turn[]): Promise<Record_[]> {
+/** Words, or single Han characters, lowercased. */
+function words(text: string): Set<string> {
+  return new Set((text.toLowerCase().match(/\p{Script=Han}|[\p{L}\p{N}']+/gu) ?? []).map((w) => w.replace(/'/g, "")));
+}
+
+/** Share of `of`'s words that `in_` has. */
+function overlapShare(of: string, in_: string): number {
+  const a = words(of);
+  if (a.size === 0) return 0;
+  const b = words(in_);
+  let hit = 0;
+  for (const w of a) if (b.has(w)) hit += 1;
+  return hit / a.size;
+}
+
+/** The text after each "[Pi says]" in a reply, up to the next one. */
+function piSaysLines(said: string): string[] {
+  return said.split(/\[\s*pi says\s*\]:?/i).slice(1).map((s) => s.trim()).filter(Boolean);
+}
+
+async function runCall(name: string, turns: Turn[]): Promise<{ records: Record_[]; relays: Relay[]; fabricated: Fabricated[] }> {
   const adapter = createFishRealtimeVoice({ asr: { fishRealtimeEndpoint: url }, tts: { provider: "yuwp", voice } });
   let delegations: string[] = [];
   let captions: string[] = [];
@@ -154,19 +182,49 @@ async function runCall(name: string, turns: Turn[]): Promise<Record_[]> {
   });
   adapter.setPlaybackSink(() => {});
   let replies: Reply[] = [];
+  /** Every reply of the call, the relay replies included. */
+  const callReplies: Reply[] = [];
+  const relays: Relay[] = [];
   let doneCount = 0;
+  /** Pi's answer to send once the next turn's speech has started. */
+  let armed: { text: string; turn: number } | undefined;
+  /** Relays sent during the open turn, marked mid-speech at its commit. */
+  let inTurn: Relay[] = [];
+  const sendRelay = (text: string, turn: number) => {
+    const relay = { call: name, turn, text, at: performance.now(), midSpeech: false, delivered: false, best: 0 };
+    relays.push(relay);
+    adapter.speak(text);
+    return relay;
+  };
   adapter.socket.on("message", (data: Buffer, isBinary: boolean) => {
     if (isBinary) return;
     const event = JSON.parse(data.toString());
+    if (event.type === "input_audio_buffer.speech_started") {
+      inTurn = [];
+      if (armed) {
+        const { text, turn } = armed;
+        armed = undefined;
+        setTimeout(() => inTurn.push(sendRelay(text, turn)), overlapDelay);
+      }
+      return;
+    }
+    if (event.type === "input_audio_buffer.committed") {
+      for (const relay of inTurn) relay.midSpeech = true;
+      inTurn = [];
+      return;
+    }
     if (event.type !== "response.done") return;
     const response = event.response ?? {};
     const output: any[] = response.output ?? [];
-    replies.push({
+    const reply = {
       status: response.status,
       own: response.metadata?.oppi_source === "pi_update",
       said: output.filter((o) => o.type === "message").map((o) => o.content?.[0]?.transcript ?? "").join(" "),
       calls: output.filter((o) => o.type === "function_call").map((o) => `${o.name} ${o.arguments}`),
-    });
+      at: performance.now(),
+    };
+    replies.push(reply);
+    callReplies.push(reply);
     doneCount += 1;
   });
 
@@ -204,31 +262,36 @@ async function runCall(name: string, turns: Turn[]): Promise<Record_[]> {
 
   await speak(Buffer.alloc(16_000)); // 0.5 s of room tone before the first turn
   const records: Record_[] = [];
-  let pendingPi: string | undefined;
+  let pendingPi: { text: string; turn: number } | undefined;
   for (const [index, turn] of turns.entries()) {
     delegations = [];
     captions = [];
     replies = [];
     const before = doneCount;
     const pcm = await clip(turn.say, turn.zh);
-    if (pendingPi) {
-      const text = pendingPi;
-      pendingPi = undefined;
-      // 40% into the clip: the user is mid-sentence when Pi's answer comes in.
-      setTimeout(() => adapter.speak(text), (pcm.length / 32) * 0.4);
-    }
+    // Sent a fixed delay after this turn's speech_started: the user is mid-sentence.
+    armed = pendingPi;
+    pendingPi = undefined;
     await speak(pcm);
     // The turn's own reply: wait for a response.done after the clip (ATD ends the turn ~1 s on).
     const deadline = performance.now() + 20_000;
     while (doneCount === before && performance.now() < deadline) await sleep(50);
     await settle(1_500);
+    if (armed) {
+      // The turn never started on the server: Pi's answer still goes out, after it.
+      console.error(`${name}${index + 1} no speech_started: Pi's answer sent after the turn`);
+      sendRelay(armed.text, armed.turn);
+      armed = undefined;
+      await sleep(300);
+      await settle(1_000);
+    }
     const delegated = [...delegations];
     const turnReplies = replies.filter((r) => !r.own);
     if (delegated.length > 0 && turn.pi) {
       if (overlap) {
-        pendingPi = turn.pi;
+        pendingPi = { text: turn.pi, turn: index + 1 };
       } else {
-        adapter.speak(turn.pi);
+        sendRelay(turn.pi, index + 1);
         await sleep(300);
         await settle(1_000);
       }
@@ -249,23 +312,51 @@ async function runCall(name: string, turns: Turn[]): Promise<Record_[]> {
     await speak(Buffer.alloc(32_000)); // 1 s of silence between turns
   }
   if (pendingPi) {
-    adapter.speak(pendingPi);
+    sendRelay(pendingPi.text, pendingPi.turn);
     await sleep(300);
     await settle(1_000);
   }
   clearInterval(mic);
   await adapter.stop();
-  return records;
+
+  for (const relay of relays) {
+    for (const reply of callReplies) {
+      if (reply.at < relay.at) continue;
+      relay.best = Math.max(relay.best, overlapShare(relay.text, reply.said));
+    }
+    relay.delivered = relay.best >= 0.7;
+    if (!relay.delivered) {
+      console.error(`${name}${relay.turn} relay lost${relay.midSpeech ? " (mid-speech)" : ""} (${Math.round(relay.best * 100)}%): ${relay.text}`);
+    }
+  }
+  const fabricated: Fabricated[] = [];
+  for (const reply of callReplies) {
+    const sent = relays.filter((r) => r.at < reply.at);
+    for (const line of piSaysLines(reply.said)) {
+      if (!sent.some((r) => overlapShare(line, r.text) >= 0.7)) {
+        fabricated.push({ call: name, line });
+        console.error(`${name} fabricated [Pi says]: ${line}`);
+      }
+    }
+  }
+  return { records, relays, fabricated };
 }
 
-function summarize(records: Record_[]) {
+function summarize(records: Record_[], relays: Relay[], fabricated: Fabricated[]) {
   const count = (s: string) => records.filter((r) => r.score === s).length;
   const pi = records.filter((r) => r.to === "pi").length;
   const fish = records.length - pi;
+  const delivered = relays.filter((r) => r.delivered).length;
+  const mid = relays.filter((r) => r.midSpeech);
+  const midDelivered = mid.filter((r) => r.delivered).length;
   return {
     pi_turns: pi, hit: count("hit"), hit_rate: pi ? +(count("hit") / pi).toFixed(3) : 0,
     miss_ack: count("miss:ack"), miss_answer: count("miss:answer"), miss_none: count("miss:none"),
     fish_turns: fish, fish_ok: count("ok"), over_delegated: count("over"),
+    relays: relays.length, relays_delivered: delivered,
+    relay_delivery_rate: relays.length ? +(delivered / relays.length).toFixed(3) : 0,
+    relays_mid_speech: mid.length, relays_mid_speech_delivered: midDelivered,
+    fabricated_relays: fabricated.length,
   };
 }
 
@@ -273,12 +364,20 @@ console.error(`adapter ${adapterPath}`);
 const all: Record<string, unknown>[] = [];
 for (let run = 1; run <= runs; run++) {
   const records: Record_[] = [];
+  const relays: Relay[] = [];
+  const fabricated: Fabricated[] = [];
   for (const [name, turns] of Object.entries(CALLS)) {
     if (only && !only.includes(name)) continue;
-    records.push(...(await runCall(name, turns)));
+    const result = await runCall(name, turns);
+    records.push(...result.records);
+    relays.push(...result.relays);
+    fabricated.push(...result.fabricated);
   }
-  const summary = summarize(records);
-  writeFileSync(join(outDir, `${label}-run${run}.json`), JSON.stringify({ adapter: adapterPath, url, voice, summary, records }, null, 2));
+  const summary = summarize(records, relays, fabricated);
+  writeFileSync(
+    join(outDir, `${label}-run${run}.json`),
+    JSON.stringify({ adapter: adapterPath, url, voice, summary, records, relays, fabricated }, null, 2),
+  );
   all.push({ run, ...summary });
 }
 console.log(JSON.stringify({ label, adapter: adapterPath, runs: all }, null, 2));
