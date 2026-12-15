@@ -641,9 +641,10 @@ struct RealtimeTurnSummaryTests {
         }
         for index in 0 ... 2 { send(index, at: at(Double(index))) }
         clock.set(at(2, plus: 0.01))
-        transport.server(transcription + "delta", ["item_id": "asr_1", "delta": "What is"])
+        transport.server(transcription + "updated", ["item_id": "asr_1", "transcript": "What is"])
         for index in 3 ... 7 { send(index, at: at(Double(index))) }
-        transport.server(transcription + "delta", ["item_id": "asr_1", "delta": " the"])
+        // The whole partial carries the newest word, so the last word is up before the commit.
+        transport.server(transcription + "updated", ["item_id": "asr_1", "transcript": "What is the time"])
         send(8, at: at(8))
         clock.set(at(8, plus: 0.3))
         transport.server(transcription + "completed", ["item_id": "asr_1", "transcript": "What is the time?"])
@@ -680,7 +681,7 @@ struct RealtimeTurnSummaryTests {
             "delegate_sent": 960, "tool_output": 1_960, "pi_says_received": 3_960,
             "pi_first_audio": 3_960, "pi_playout_end": 4_560,
             "caption_first": -950, "caption_last_before_commit": 640, "caption_completed": 1_260,
-            "caption_commit_chars": 11, "caption_commit_words": 3, "caption_final_chars": 17, "caption_final_words": 4,
+            "caption_commit_chars": 16, "caption_commit_words": 4, "caption_final_chars": 17, "caption_final_words": 4,
             "barge_in": 4_360, "backchannels": 1,
         ]
         for (key, value) in expected.sorted(by: { $0.key < $1.key }) {
