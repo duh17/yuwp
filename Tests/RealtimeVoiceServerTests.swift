@@ -232,4 +232,47 @@ struct Realtime1DraftRollbackTests {
         #expect(drafted.messages.count == straight.messages.count)
         #expect(allClose(logits, expected, rtol: 1e-4, atol: 1e-4).item(Bool.self))
     }
+
+    /// Pi answers while the user is already asking the next thing, and a draft runs and is thrown
+    /// away: the Thinker answers the user's words last, exactly as if Pi's answer had come first.
+    @Test(.enabled(if: thinkerDirectory != nil))
+    func updateWhileTheUserSpeaksGoesBeforeTheirMessageThroughADraft() async throws {
+        let thinker = try await Self.tinyThinker(try #require(Self.thinkerDirectory))
+        let speech = (0 ..< 38_400).map { 0.3 * sin(Float($0) * 0.029) }
+        let pause = 20_800
+        var greedy = Realtime1Sampling()
+        greedy.temperature = 0
+
+        let straight = thinker.makeSession()
+        try straight.setSystem(instructions: "Be brief.", tools: [])
+        try straight.addUserText("[Pi says] Done.")
+        try straight.beginUserAudio()
+        _ = try straight.feed(speech)
+        _ = try straight.finishUserAudio()
+        let expected = try straight.beginReply(sampling: greedy).firstTokenLogits()
+
+        // Pi's answer before the draft, or while the draft runs.
+        for duringDraft in [false, true] {
+            let drafted = thinker.makeSession()
+            try drafted.setSystem(instructions: "Be brief.", tools: [])
+            try drafted.beginUserAudio()
+            _ = try drafted.feed(Array(speech[..<pause]))
+            if !duringDraft { try drafted.addUserText("[Pi says] Done.") }
+            let checkpoint = try drafted.checkpointUserAudio()
+            _ = try drafted.finishUserAudio()
+            if duringDraft { try drafted.addUserText("[Pi says] Done.") }
+            let draft = try drafted.beginReply(sampling: greedy)
+            for _ in 0 ..< 4 { _ = draft.next() }
+            draft.cancel()
+            try drafted.addAssistant(Realtime1AssistantTurn(content: "A draft."))
+            drafted.restore(checkpoint)
+            _ = try drafted.feed(Array(speech[pause...]))
+            _ = try drafted.finishUserAudio()
+            let logits = try drafted.beginReply(sampling: greedy).firstTokenLogits()
+
+            #expect(drafted.promptIDs == straight.promptIDs)
+            #expect(drafted.messages.count == 2)
+            #expect(allClose(logits, expected, rtol: 1e-4, atol: 1e-4).item(Bool.self))
+        }
+    }
 }

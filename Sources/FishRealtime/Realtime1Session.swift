@@ -78,14 +78,14 @@ public final class Realtime1Session {
         system = Realtime1Prompt.system(instructions: instructions, tools: tools)
     }
 
-    /// A typed user message (a new user query). While a spoken message is open it follows that message.
+    /// A typed user message (a new user query). While a spoken message is open it goes before that message.
     public func addUserText(_ text: String) throws {
         guard !text.contains("<|") else { throw Realtime1Error.invalidInput("message text must not contain <| tokens") }
         history.append(.user(text))
         sinceCheckpoint?.added.append(.user(text))
     }
 
-    /// A function result for the last reply's tool call. While a spoken message is open it follows that message.
+    /// A function result for the last reply's tool call. While a spoken message is open it goes before that message.
     public func addToolOutput(_ output: String) throws {
         guard !output.contains("<|") else { throw Realtime1Error.invalidInput("tool output must not contain <| tokens") }
         history.append(.tool(output))
@@ -202,8 +202,10 @@ public final class Realtime1Session {
     }
 
     /// Undoes everything since `checkpoint`: the spoken message is open again where it was and the
-    /// cache holds what it held then. Typed messages and tool results added since stay, after it,
-    /// and old exchanges trimmed since stay trimmed.
+    /// cache holds what it held then. Typed messages and tool results added since stay, waiting to
+    /// go before it, and old exchanges trimmed since stay trimmed. When the draft prefilled waiting
+    /// messages, the open message's tokens in the cache are stale until the next reply's `sync`
+    /// rewinds past them to put those messages first, as it must anyway.
     public func restore(_ checkpoint: Checkpoint) {
         var audio = checkpoint.openAudio
         audio.encoder.keys = checkpoint.encoderKeys

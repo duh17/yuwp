@@ -589,7 +589,7 @@ final class ThinkerVoiceEngine: RealtimeVoiceEngine {
     }
 
     func addUserText(_ text: String) throws {
-        // Typed while the user speaks, it follows their spoken message and that turn's timings stand.
+        // Typed while the user speaks, it goes before their spoken message and that turn's timings stand.
         if !session.isUserAudioOpen {
             blocks.removeAll()
             finalBlock = nil

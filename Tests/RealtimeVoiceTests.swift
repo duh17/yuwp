@@ -98,8 +98,9 @@ struct Realtime1PromptTests {
         }
     }
 
-    /// Oppi sends `[Pi says]` items and function outputs as soon as it has them, also while the user talks.
-    @Test func messagesAddedWhileTheUserSpeaksFollowTheirSpokenMessage() {
+    /// Oppi sends `[Pi says]` items and function outputs as soon as it has them, also while the user
+    /// talks. They go before the spoken message, so the reply answers the user's new words.
+    @Test func messagesAddedWhileTheUserSpeaksGoBeforeTheirSpokenMessage() {
         var list = Realtime1MessageList()
         list.append(.user("hi"))
         list.openAudio()
@@ -107,12 +108,12 @@ struct Realtime1PromptTests {
         list.append(.user("[Pi says] Done."))
         #expect(Self.describe(list.messages) == ["user:hi"])
         list.closeAudio(Realtime1UserAudio(blocks: [], seconds: 1))
-        #expect(Self.describe(list.messages) == ["user:hi", "audio", "tool:delegated", "user:[Pi says] Done."])
+        #expect(Self.describe(list.messages) == ["user:hi", "tool:delegated", "user:[Pi says] Done.", "audio"])
 
         list.openAudio()
         list.append(.user("[Pi says] More."))
         list.closeAudio(nil)
-        #expect(Self.describe(list.messages).suffix(2) == ["user:[Pi says] Done.", "user:[Pi says] More."])
+        #expect(Self.describe(list.messages).suffix(2) == ["audio", "user:[Pi says] More."])
     }
 
     @Test func trimmingKeepsTheLastUserQueryAndWhatFollowsIt() {

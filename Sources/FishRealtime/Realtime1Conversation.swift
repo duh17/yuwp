@@ -101,7 +101,9 @@ public enum Realtime1Message {
 }
 
 /// The conversation's messages. Typed messages and tool results that arrive while a spoken user
-/// message is open wait and follow it, whether it is kept or dropped.
+/// message is open wait, and go before it once it ends, whether it is kept or dropped: the user
+/// item exists from its commit on, as in OpenAI Realtime, so the Thinker answers what the user
+/// said last, not a `[Pi says]` update that came in while they talked.
 struct Realtime1MessageList {
     private(set) var messages: [Realtime1Message] = []
     private(set) var isAudioOpen = false
@@ -118,9 +120,9 @@ struct Realtime1MessageList {
     /// Ends the open spoken message: `audio` when it is kept, nil when it is dropped.
     mutating func closeAudio(_ audio: Realtime1UserAudio?) {
         isAudioOpen = false
-        if let audio { messages.append(.userAudio(audio)) }
         messages += waiting
         waiting.removeAll()
+        if let audio { messages.append(.userAudio(audio)) }
     }
 
     mutating func removeFirst(_ count: Int) {
