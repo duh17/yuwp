@@ -3,8 +3,8 @@ import Foundation
 /// Splits a streaming Thinker reply (the prompt opens `<think>`) into its reasoning and speakable
 /// chunks of the spoken part after `</think>`, so speech can start at the first complete sentence.
 ///
-/// A reply that turns into a tool call or other markup stops yielding speech, like the reference
-/// `speakable_text`, which speaks nothing when the spoken part carries markup.
+/// Speech ends where a tool call or other markup starts: what comes before it is said at once (a
+/// short "Let me check." before a hand-off), the markup and anything after it never are.
 public struct Realtime1ReplyText: Sendable {
     public private(set) var text = ""
     private var emitted = 0
@@ -40,18 +40,20 @@ public struct Realtime1ReplyText: Sendable {
 
     private mutating func take(final: Bool) -> [String] {
         guard !blocked, let spoken else { return [] }
-        let lowered = spoken.lowercased()
-        if Self.markers.contains(where: { lowered.contains($0) }) {
+        var speakable = Substring(spoken)
+        var final = final
+        if let markup = Self.markers.compactMap({ spoken.range(of: $0, options: .caseInsensitive)?.lowerBound }).min() {
+            speakable = spoken[..<markup]
             blocked = true
-            return []
+            final = true
         }
-        let remaining = spoken.dropFirst(emitted)
+        let remaining = speakable.dropFirst(emitted)
         var cut: Substring.Index?
         if final {
             cut = remaining.endIndex
         } else {
             // A sentence ends at a terminator followed by whitespace and then more text that is not
-            // markup, so a reply that turns into a tool call is not half spoken.
+            // markup, so text that runs into a tool call is said whole once the markup starts.
             var index = remaining.startIndex
             while index < remaining.endIndex {
                 let next = remaining.index(after: index)

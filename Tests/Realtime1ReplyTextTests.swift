@@ -13,10 +13,25 @@ struct Realtime1ReplyTextTests {
         #expect(reply.finish() == ["It is about 3.5 hours away"])
     }
 
-    @Test func toolCallIsNeverSpoken() {
+    @Test func speaksTheTextBeforeAToolCallAndNeverTheCall() {
         var reply = Realtime1ReplyText()
         #expect(reply.update("x</think>\n\nLet me check. ").isEmpty)
-        #expect(reply.update("x</think>\n\nLet me check. <tool_call>\n<function=lookup>").isEmpty)
+        // The call starting ends the spoken part: it goes out at once, not at the end of the reply.
+        #expect(reply.update("x</think>\n\nLet me check. <tool_call>") == ["Let me check."])
+        #expect(reply.update("x</think>\n\nLet me check. <tool_call>\n<function=lookup>\nDone. Ok.").isEmpty)
+        #expect(reply.finish().isEmpty)
+    }
+
+    @Test func earlierSentencesAreNotRepeatedWhenACallFollows() {
+        var reply = Realtime1ReplyText()
+        #expect(reply.update("x</think>\n\nSure thing. One sec") == ["Sure thing."])
+        #expect(reply.update("x</think>\n\nSure thing. One sec\n<TOOL_CALL>") == ["One sec"])
+        #expect(reply.finish().isEmpty)
+    }
+
+    @Test func aBareToolCallSaysNothing() {
+        var reply = Realtime1ReplyText()
+        #expect(reply.update("x</think>\n\n<tool_call>\n<function=lookup>").isEmpty)
         #expect(reply.finish().isEmpty)
     }
 }
