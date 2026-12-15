@@ -314,6 +314,17 @@ final class RealtimeVoiceServer: @unchecked Sendable {
             done.wait()
         }
         guard let thinker = try box.result?.get() else { throw Realtime1Error.missingWeights(thinkerURL.path) }
+        // One short turn builds the Metal kernels, so the first call's reply does not pay for them.
+        try mlx.run {
+            let session = thinker.makeSession()
+            try session.beginUserAudio()
+            _ = try session.feed([Float](repeating: 0, count: Realtime1Config.sampleRate))
+            _ = try session.finishUserAudio()
+            let decoder = try session.beginReply()
+            for _ in 0 ..< 4 { _ = decoder.next() }
+            decoder.cancel()
+            MLX.Memory.clearCache()
+        }
         let seconds = Date().timeIntervalSince(start)
         statsLock.lock()
         lastLoadSeconds = seconds

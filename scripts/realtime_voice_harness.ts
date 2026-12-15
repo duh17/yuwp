@@ -385,7 +385,9 @@ call.startMic();
   call.startReply();
   const firstDone = call.next("response.done");
   await call.speak(args.get("story")!);
-  while (!call.firstAudioAt) await Bun.sleep(5);
+  // A model that passes the story to Pi says nothing: give up on the barge-in after a minute.
+  const storyDeadline = now() + 60_000;
+  while (!call.firstAudioAt && now() < storyDeadline) await Bun.sleep(5);
   await Bun.sleep(2_000);
   const before = call.saveReply("c-story-before-barge-in");
   const bargeStarted = call.next("input_audio_buffer.speech_started");
