@@ -268,8 +268,9 @@ package struct RealtimeTurnTracker {
         case speechStarted(startSample: Int)
         /// Audio of the open turn, in order, starting with the prefix padding.
         case audio([Float])
-        /// The turn ended; its audio is all out.
-        case speechStopped(endSample: Int)
+        /// The turn ended at `endSample`; its audio is all out. `speechEndSample` is just past the
+        /// turn's last speech-like frame, which the silence before the end is measured from.
+        case speechStopped(endSample: Int, speechEndSample: Int)
         /// Semantic VAD scored the turn and keeps waiting.
         case turnPending(probability: Float, remainingSilenceSamples: Int, endSample: Int)
         /// Speech resumed after a `turnPending`.
@@ -399,7 +400,7 @@ package struct RealtimeTurnTracker {
                 outbound.append(contentsOf: frame)
                 flushOutbound()
                 self.turnAudio.removeAll(keepingCapacity: true)
-                events.append(.speechStopped(endSample: consumedSamples))
+                events.append(.speechStopped(endSample: consumedSamples, speechEndSample: detector.lastSpeechEnd))
             case .turnPending(let completion, let remainingSilence):
                 outbound.append(contentsOf: frame)
                 events.append(.turnPending(

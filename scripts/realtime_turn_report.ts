@@ -8,6 +8,8 @@
 // audio-arrival clock). Prints one row per turn and the median of each column. A log from before
 // `turn-summary` is rebuilt from its `stage:` / `draft stages:` / `turn stages:` lines instead, with
 // offsets from `speech_stopped` (the commit), and the fields that format lacks are named.
+// `caption_completed` and `caption_final_*` are absent from a turn when the user started the next
+// turn before its caption completed: the late caption no longer matches the logged turn.
 
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -151,7 +153,8 @@ function median(values: number[]): number | undefined {
   return sorted.length % 2 ? sorted[mid] : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
 }
 
-function print(rows: Row[]) {
+/** Prints `title` over the table: what the offsets are measured from. */
+function print(rows: Row[], title: string) {
   const shown = columns.filter(([key]) => rows.some((row) => row[key] !== undefined));
   const cell = (value: unknown) => (value === undefined ? "-" : String(value));
   const medians: Row = { turn: "median" };
@@ -162,6 +165,7 @@ function print(rows: Row[]) {
   }
   const table = [shown.map(([, header]) => header), ...[...rows, medians].map((row) => shown.map(([key]) => cell(row[key])))];
   const widths = shown.map((_, i) => Math.max(...table.map((r) => r[i].length)));
+  console.log(title);
   for (const [i, r] of table.entries()) {
     console.log(r.map((c, j) => c.padStart(widths[j])).join("  "));
     if (i === 0 || i === table.length - 2) console.log(widths.map((w) => "-".repeat(w)).join("  "));
@@ -171,17 +175,21 @@ function print(rows: Row[]) {
 
 const rows = summaries();
 if (rows.length > 0) {
-  console.log(`${path}: ${rows.length} turns; ms from the true end of speech (${[...new Set(rows.map((r) => r.speech))].join(", ")} voice)\n`);
-  print(rows);
+  console.log(`${path}: ${rows.length} turns (${[...new Set(rows.map((r) => r.speech))].join(", ")} voice)\n`);
+  const shown = print(rows, "ms from the true end of speech");
+  if (["caption_first", "caption_completed"].some((key) => shown.includes(key))) {
+    console.log(
+      "\ncapdone, capw and cap- are '-' when the user started the next turn before the caption completed.",
+    );
+  }
 } else {
   const old = legacy();
   if (old.length === 0) {
     console.log(`${path}: no turn-summary or stage lines`);
     process.exit(1);
   }
-  console.log(`${path}: no turn-summary lines (log from before them); ${old.length} turns rebuilt from stage lines.`);
-  console.log("Offsets are ms from speech_stopped (the ATD's end of turn), not the true end of speech.\n");
-  const shown = print(old);
+  console.log(`${path}: no turn-summary lines (log from before them); ${old.length} turns rebuilt from stage lines.\n`);
+  const shown = print(old, "ms from speech_stopped (the commit), not true end of speech");
   const missing = columns.map(([key]) => key).filter((key) => !shown.includes(key));
   console.log(`\nNot in this log format: speech_end_at (true end of speech), ${missing.join(", ")}.`);
 }

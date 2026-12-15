@@ -1,27 +1,4 @@
 import Foundation
-import YuwpRealtimeSupport
-
-/// Server VAD's Silero scorer, keeping where the last frame at or over `threshold` ends on the audio
-/// timeline. Used under the session's lock.
-final class VoicedFrameScorer: RealtimeVoiceActivityScoring {
-    private let base: any RealtimeVoiceActivityScoring
-    /// Where the frames of the next `score` call start.
-    var firstSample = 0
-    var threshold: Float = 0.5
-    private(set) var lastVoicedEnd: Int?
-
-    init(_ base: any RealtimeVoiceActivityScoring) {
-        self.base = base
-    }
-
-    func score(frames: [Float]) -> [Float?] {
-        let probabilities = base.score(frames: frames)
-        if !probabilities.isEmpty, let last = probabilities.lastIndex(where: { ($0 ?? 0) >= threshold }) {
-            lastVoicedEnd = firstSample + (last + 1) * frames.count / probabilities.count
-        }
-        return probabilities
-    }
-}
 
 /// Stage times of one reply, on the wall clock, from the engine.
 struct RealtimeReplyStages {

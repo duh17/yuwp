@@ -316,7 +316,7 @@ final class RealtimeTranscriptionSession: RealtimeSocketSession, @unchecked Send
                 ])
             case .audio(let audio):
                 appendToItem(audio)
-            case .speechStopped(let endSample):
+            case .speechStopped(let endSample, _):
                 guard let item = openItem else { break }
                 emit("input_audio_buffer.speech_stopped", [
                     "audio_end_ms": endSample * 1_000 / Self.sampleRate,

@@ -694,6 +694,31 @@ struct RealtimeTurnSummaryTests {
         #expect(summaries.last?["turn"] as? Int == 2)
         #expect(summaries.last?["atd_end"] == nil)
     }
+
+    /// Server VAD: the end of speech is the detector's last speech-like frame, also when the append
+    /// that ends the turn already holds the next turn's speech.
+    @Test func serverVADTurnEndsSpeechAtTheDetectorsLastSpeechFrame() throws {
+        let arrival = Date(timeIntervalSince1970: 1_000_000)
+        let lines = LogLines()
+        let (session, wire) = makeSession(FakeVoiceEngine(), log: { lines.append($0) }, now: { arrival })
+        // 0.5 s speech, 0.4 s silence (the 200 ms silence ends the turn), 0.2 s of the next turn.
+        session.handle(binary: pcm(0.5, seconds: 0.5) + pcm(0, seconds: 0.4) + pcm(0.5, seconds: 0.2))
+        session.waitUntilIdle()
+        session.close()
+
+        #expect(wire.every("error").isEmpty)
+        let summaries = lines.summaries
+        #expect(summaries.count == 2)
+        let turn = try #require(summaries.first)
+        // 576-sample frames: the last loud one ends at 14 * 576 = 8_064; the append ends at 17_600.
+        let speechEnd = arrival.addingTimeInterval(-Double(17_600 - 8_064) / 16_000)
+        #expect(turn["speech"] as? String == "silero")
+        #expect(turn["end_by"] as? String == "vad")
+        #expect(turn["speech_end_at"] as? Int == Int((speechEnd.timeIntervalSince1970 * 1_000).rounded()))
+        #expect(turn["speech_start"] as? Int == -504)
+        #expect(turn["atd_end"] as? Int == 596)
+        #expect(summaries.last?["turn"] as? Int == 2)
+    }
 }
 
 // MARK: - Live captions

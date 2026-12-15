@@ -153,8 +153,8 @@ struct RealtimeTurnDetector: Equatable {
     let threshold: Float
     let endRule: EndRule
     private(set) var active = false
-    /// Sample index just past the latest speech-like frame.
-    private var lastSpeechEnd = 0
+    /// Sample index just past the latest speech-like frame: after `speechStopped`, the turn's end of speech.
+    private(set) var lastSpeechEnd = 0
     /// Semantic VAD: trailing silence (samples) at which the turn is scored next.
     private var nextScoreSilence = 0
     /// Semantic VAD: silence (samples) the latest score requires; nil before a

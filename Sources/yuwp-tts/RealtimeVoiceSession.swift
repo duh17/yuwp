@@ -466,9 +466,6 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
     private var voiceOnsetAt: Date?
     private var lastVoiceAt: Date?
 
-    // Server VAD turn taking.
-    /// Silero frames as the tracker scores them, keeping the last voiced one.
-    private let voicedFrames: VoicedFrameScorer?
     /// The audio-arrival clock: 16 kHz samples received, and when the latest arrived.
     private var receivedSamples = 0
     private var receivedAt = Date.distantPast
@@ -501,7 +498,6 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
         self.log = log
         self.now = now
         tracker = RealtimeTurnTracker(config.turnDetection)
-        voicedFrames = if case .vad(let scorer, _) = turnTaking { VoicedFrameScorer(scorer) } else { nil }
     }
 
     // MARK: Lifecycle
@@ -675,20 +671,18 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
         let samples = config.inputRate == 24_000 ? resampler.process(wire) : wire
         guard !samples.isEmpty else { return }
         switch turnTaking {
-        case .vad(_, let turnScorer):
-            if let voicedFrames { trackVoiceActivity(samples, scorer: voicedFrames, turnScorer: turnScorer) }
+        case .vad(let scorer, let turnScorer):
+            trackVoiceActivity(samples, scorer: scorer, turnScorer: turnScorer)
         case .atd(let source):
             queueTurnChunks(samples, source: source)
         }
     }
 
     private func trackVoiceActivity(
-        _ samples: [Float], scorer: VoicedFrameScorer, turnScorer: (any RealtimeTurnCompletionScoring)?
+        _ samples: [Float], scorer: any RealtimeVoiceActivityScoring, turnScorer: (any RealtimeTurnCompletionScoring)?
     ) {
         receivedSamples += samples.count
         receivedAt = now()
-        scorer.firstSample = tracker.consumedSamples
-        scorer.threshold = Float(tracker.turnDetection.threshold)
         let events = tracker.ingest(samples, scorer: scorer) { [log] audio, silence in
             guard let turnScorer else { return nil }
             do { return try turnScorer.completionProbability(audio) } catch {
@@ -703,9 +697,8 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
                 userSpeechStarted(atSample: startSample, speechStart: start, speechEnd: start, source: "silero")
             case .audio(let audio):
                 routeTurnAudio(audio)
-            case .speechStopped(let endSample):
-                let voicedEnd = min(scorer.lastVoicedEnd ?? endSample, endSample)
-                commitTurn(endSample: endSample, endBy: "vad", speechEnd: wallClock(ofSample: voicedEnd))
+            case .speechStopped(let endSample, let speechEndSample):
+                commitTurn(endSample: endSample, endBy: "vad", speechEnd: wallClock(ofSample: speechEndSample))
             case .turnPending, .turnResumed:
                 break
             }
