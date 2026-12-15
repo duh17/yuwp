@@ -38,6 +38,8 @@ private final class RealtimeItemJob: @unchecked Sendable {
     let systemContext: String?
     let model: String?
     let liveLanguages: [String]?
+    /// `yuwp.transcription.updated`: each new partial goes out whole.
+    let emitsUpdated: Bool
     var sessionID: String?
     var emitted = ""
     /// The previous decode's partial text, for `RealtimeStableText`.
@@ -47,9 +49,13 @@ private final class RealtimeItemJob: @unchecked Sendable {
     private let lock = NSLock()
     private var isCancelled = false
 
-    init(id: String, language: String?, systemContext: String?, model: String?, liveLanguages: [String]?) {
+    init(
+        id: String, language: String?, systemContext: String?, model: String?, liveLanguages: [String]?,
+        emitsUpdated: Bool
+    ) {
         self.model = model
         self.liveLanguages = liveLanguages
+        self.emitsUpdated = emitsUpdated
         self.id = id
         self.language = language
         self.systemContext = systemContext
@@ -347,7 +353,8 @@ final class RealtimeTranscriptionSession: RealtimeSocketSession, @unchecked Send
             language: config.language,
             systemContext: config.prompt,
             model: config.model,
-            liveLanguages: config.liveLanguages
+            liveLanguages: config.liveLanguages,
+            emitsUpdated: config.emitsUpdatedTranscripts
         ))
     }
 
@@ -409,8 +416,15 @@ final class RealtimeTranscriptionSession: RealtimeSocketSession, @unchecked Send
         // Agreement needs two decodes; a feed short of a chunk repeats the last text.
         guard fed.decodedChunks > 0 else { return }
         let stable = RealtimeStableText.prefix(previous: job.lastPartial, current: fed.text)
+        let changed = fed.text != job.lastPartial
         job.lastPartial = fed.text
         emitDelta(job, text: stable)
+        // Deltas hold back the newest word until the next one; a caption shows it now.
+        if job.emitsUpdated, changed {
+            emit("conversation.item.input_audio_transcription.updated", [
+                "item_id": job.id, "content_index": 0, "transcript": fed.text,
+            ])
+        }
     }
 
     private func finishItem(_ job: RealtimeItemJob) {

@@ -5,7 +5,8 @@ import YuwpRealtimeSupport
 // hears, goes to the dictation server's transcription socket (yuwp-asr `/v1/realtime`) with manual
 // commits at this session's own turn boundaries. Its items run live on the dictation server's
 // already-loaded Cohere Transcribe 2 (`yuwp_live`), in English and Chinese; a server that cannot
-// do that turns captions off. Its transcripts come back as
+// do that turns captions off. Its whole text so far, newest word included
+// (`yuwp.transcription.updated`), and its final text come back as
 // `conversation.item.input_audio_transcription.updated` / `.completed` on this session's items.
 // Captions are display only: they never reach the Thinker, and a missing or failed dictation
 // server only turns them off.
@@ -49,7 +50,6 @@ final class RealtimeCaptionRelay: RealtimeCaptioning, @unchecked Sendable {
     private var unmatched: [String] = []
     /// Transcription item → this session's item.
     private var items: [String: String] = [:]
-    private var transcripts: [String: String] = [:]
 
     /// `connect` opens the transport; it reports each server event to `onText` and a lost or
     /// refused connection to `onFailure`. `emit` sends a caption event on the session's socket.
@@ -67,6 +67,8 @@ final class RealtimeCaptionRelay: RealtimeCaptioning, @unchecked Sendable {
         // Manual commits: this session decides the turns. Audio arrives at 16 kHz.
         send("session.update", ["session": [
             "type": "transcription",
+            // Whole partials rather than deltas, which hold back the newest word.
+            "include": ["yuwp.transcription.updated"],
             "audio": ["input": [
                 "format": ["type": "audio/pcm", "rate": 16_000] as [String: Any],
                 "transcription": Self.transcription,
@@ -195,22 +197,18 @@ final class RealtimeCaptionRelay: RealtimeCaptioning, @unchecked Sendable {
         }
         guard let itemID = items[source] else { return nil }
         switch type.dropFirst(prefix.count) {
-        case "delta":
-            guard let delta = event["delta"] as? String, !delta.isEmpty else { return nil }
-            let transcript = (transcripts[itemID] ?? "") + delta
-            transcripts[itemID] = transcript
+        case "updated":
+            guard let transcript = event["transcript"] as? String, !transcript.isEmpty else { return nil }
             return ("conversation.item.input_audio_transcription.updated", [
                 "item_id": itemID, "content_index": 0, "transcript": transcript,
             ])
         case "completed":
             items[source] = nil
-            transcripts[itemID] = nil
             return ("conversation.item.input_audio_transcription.completed", [
                 "item_id": itemID, "content_index": 0, "transcript": event["transcript"] as? String ?? "",
             ])
         case "failed":
             items[source] = nil
-            transcripts[itemID] = nil
             return nil
         default:
             return nil

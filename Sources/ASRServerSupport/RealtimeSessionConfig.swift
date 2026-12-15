@@ -23,7 +23,10 @@ struct RealtimeSessionConfig: Equatable {
 
     /// Yuwp extension: semantic_vad reports `turn_pending` / `turn_resumed`.
     static let turnDetectionEventsInclude = "yuwp.turn_detection.events"
-    static let supportedIncludes: Set<String> = [turnDetectionEventsInclude]
+    /// Yuwp extension: each item's whole text so far, newest word included, as
+    /// `conversation.item.input_audio_transcription.updated`.
+    static let updatedTranscriptsInclude = "yuwp.transcription.updated"
+    static let supportedIncludes: Set<String> = [turnDetectionEventsInclude, updatedTranscriptsInclude]
     /// OpenAI includes this server accepts without acting on (transcripts carry no logprobs).
     static let acceptedUnsupportedIncludes: Set<String> = ["item.input_audio_transcription.logprobs"]
     /// `yuwp_languages` when `yuwp_live` turns on without them.
@@ -31,6 +34,10 @@ struct RealtimeSessionConfig: Equatable {
 
     var emitsTurnDetectionEvents: Bool {
         include?.contains(Self.turnDetectionEventsInclude) == true
+    }
+
+    var emitsUpdatedTranscripts: Bool {
+        include?.contains(Self.updatedTranscriptsInclude) == true
     }
 }
 

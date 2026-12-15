@@ -822,23 +822,28 @@ struct RealtimeCaptionTests {
         relay.beginTurn(itemID: "item_c")
         relay.append(samples(seconds: 0.3))
 
-        transport.server(Self.transcription + "delta", ["item_id": "asr_1", "delta": "What is"])
+        // Deltas hold back the newest word; the whole partials carry it, and only they show.
+        transport.server(Self.transcription + "delta", ["item_id": "asr_1", "delta": "What"])
+        transport.server(Self.transcription + "updated", ["item_id": "asr_1", "transcript": "What is"])
         transport.server("input_audio_buffer.committed", ["item_id": "asr_1"])
-        transport.server(Self.transcription + "delta", ["item_id": "asr_1", "delta": " the"])
+        transport.server(Self.transcription + "updated", ["item_id": "asr_1", "transcript": "What is the capital"])
+        transport.server(Self.transcription + "delta", ["item_id": "asr_1", "delta": " is the capital?"])
         transport.server(Self.transcription + "completed", ["item_id": "asr_1", "transcript": "What is the capital?"])
-        transport.server(Self.transcription + "delta", ["item_id": "asr_2", "delta": "Thanks"])
+        transport.server(Self.transcription + "updated", ["item_id": "asr_2", "transcript": "Thanks"])
         relay.endTurn()
         transport.server(Self.transcription + "completed", ["item_id": "asr_2", "transcript": "Thanks."])
 
         #expect(sink.emitted == [
             "updated item_a: What is",
-            "updated item_a: What is the",
+            "updated item_a: What is the capital",
             "completed item_a: What is the capital?",
             "updated item_c: Thanks",
             "completed item_c: Thanks.",
         ])
         // Manual turns at 16 kHz; each turn's audio, then its commit (or clear).
-        let input = (try #require(transport.first?["session"] as? [String: Any])["audio"] as? [String: Any])?["input"] as? [String: Any]
+        let session = try #require(transport.first?["session"] as? [String: Any])
+        #expect(session["include"] as? [String] == ["yuwp.transcription.updated"])
+        let input = (session["audio"] as? [String: Any])?["input"] as? [String: Any]
         #expect(input?["turn_detection"] is NSNull)
         #expect((input?["format"] as? [String: Any])?["rate"] as? Int == 16_000)
         // Live on the dictation server's Cohere Transcribe 2, in English and Chinese.
@@ -902,7 +907,7 @@ struct RealtimeCaptionTests {
         }
         session.handle(binary: pcm(0.5, seconds: 0.5))
         session.handle(binary: pcm(0, seconds: 0.4))
-        transport.server(Self.transcription + "delta", ["item_id": "asr_1", "delta": "Hello"])
+        transport.server(Self.transcription + "updated", ["item_id": "asr_1", "transcript": "Hello"])
         transport.server(Self.transcription + "completed", ["item_id": "asr_1", "transcript": "Hello."])
         session.waitUntilIdle()
 

@@ -301,6 +301,12 @@ struct RealtimeSessionConfigTests {
         #expect(!cleared.emitsTurnDetectionEvents)
         #expect(cleared.sessionJSON(id: "s")["include"] is NSNull)
         #expect(try apply(["include": []]).get().sessionJSON(id: "s")["include"] is NSNull)
+
+        let updated = RealtimeSessionConfig.updatedTranscriptsInclude
+        let both = try apply(["include": [updated, events]]).get()
+        #expect(both.emitsUpdatedTranscripts && both.emitsTurnDetectionEvents)
+        #expect(both.sessionJSON(id: "s")["include"] as? [String] == [updated, events])
+        #expect(!config.emitsUpdatedTranscripts)
     }
 
     @Test func openAILogprobsIncludeIsAcceptedNotEchoedAndTheRestApplies() throws {
@@ -662,6 +668,7 @@ struct RealtimeTranscriptionSessionTests {
         // freezes on a revision and adds up to the final transcript.
         let deltas = log.every("conversation.item.input_audio_transcription.delta").compactMap { $0["delta"] as? String }
         #expect(deltas == ["I", " want to", " check where my", " live voice."])
+        #expect(log.every("conversation.item.input_audio_transcription.updated").isEmpty)
         let completed = log.first("conversation.item.input_audio_transcription.completed")
         #expect(completed?["transcript"] as? String == "I want to check where my live voice.")
         #expect(completed?["item_id"] as? String == itemID)
@@ -674,6 +681,35 @@ struct RealtimeTranscriptionSessionTests {
         // Item audio: 100 ms padding (rounded to frames) + speech + trailing silence up to the cut.
         let fed = backend.fedSamples["s0"] ?? 0
         #expect(fed >= 16 * (400 + 200) && fed <= 16 * (400 + 400 + 100))
+    }
+
+    /// A caption shows the newest word as it is heard; deltas hold it back until the next one.
+    @Test func optedInUpdatedTranscriptsCarryTheWholePartialWithItsNewestWord() {
+        let backend = FakeRealtimeBackend(
+            partials: ["What", "What is the", nil, "What is the capital of", "What is the capital of Italy"],
+            finalText: "What is the capital of Italy?"
+        )
+        let (session, log) = makeSession(backend: backend)
+        session.handle(text: sessionUpdate(
+            turnDetection: NSNull(), include: [RealtimeSessionConfig.updatedTranscriptsInclude]
+        ))
+        for _ in 0 ..< 5 { session.handle(text: append(ms: 100, loud: true)) }
+        session.waitUntilIdle()
+
+        let updated = log.every("conversation.item.input_audio_transcription.updated")
+        #expect(updated.compactMap { $0["transcript"] as? String } == [
+            "What", "What is the", "What is the capital of", "What is the capital of Italy",
+        ])
+        let deltas = log.every("conversation.item.input_audio_transcription.delta").compactMap { $0["delta"] as? String }
+        #expect(deltas.joined() == "What is the capital of")
+
+        session.handle(text: json(["type": "input_audio_buffer.commit"]))
+        session.waitUntilIdle()
+        let itemID = log.first("input_audio_buffer.committed")?["item_id"] as? String
+        #expect(itemID != nil)
+        #expect(updated.allSatisfy { $0["item_id"] as? String == itemID })
+        #expect(log.first("conversation.item.input_audio_transcription.completed")?["transcript"] as? String
+            == "What is the capital of Italy?")
     }
 
     @Test func manualCommitNeedsAudioThenCompletesAndChainsItems() {
