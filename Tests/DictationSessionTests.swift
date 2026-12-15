@@ -30,8 +30,10 @@ struct DictationSessionTests {
         return (session, stt, audio, injector, events)
     }
 
+    /// Polls until `condition` holds. The deadline only guards against a hang: in a full parallel
+    /// run the main actor can stall for longer than an animation frame.
     private func waitForCondition(
-        timeoutNanoseconds: UInt64 = 500_000_000,
+        timeoutNanoseconds: UInt64 = 5_000_000_000,
         pollNanoseconds: UInt64 = 20_000_000,
         _ condition: @escaping () -> Bool
     ) async {
