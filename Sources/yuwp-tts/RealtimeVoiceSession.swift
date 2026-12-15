@@ -451,6 +451,11 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
     private var captions: (any RealtimeCaptioning)?
     /// Function calls this session's responses made, by call ID.
     private var callIDs: Set<String> = []
+    /// Messages (Oppi's `[Pi says]` updates) that came while the user spoke or a response ran.
+    /// They join the conversation at the client's next accepted `response.create`, the request to
+    /// say them, so each is the last thing the Thinker sees then; or before the next user turn when
+    /// that starts first. Never earlier: the turn's own reply answers the user.
+    private var heldMessages: [String] = []
     /// When the reply audio sent so far ends playing on the client: 24 kHz from its first byte, as
     /// Oppi's adapter estimates it. The ATD hears the assistant as playing from a response's
     /// commit until then.
@@ -583,7 +588,9 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
             createItem(event["item"], clientEventID: clientEventID)
         case "response.create":
             let response = event["response"] as? [String: Any]
-            let created = requestResponse(metadata: response?["metadata"] ?? NSNull(), clientEventID: clientEventID)
+            let created = requestResponse(
+                metadata: response?["metadata"] ?? NSNull(), clientEventID: clientEventID, releasingHeldMessages: true
+            )
             if let created, timeline?.piSays != nil, timeline?.piResponseID == nil { timeline?.piResponseID = created.id }
         case let type?:
             emitError(.init("Unknown or unsupported event type '\(type)'.", code: "unknown_event", param: "type"), clientEventID: clientEventID)
@@ -651,8 +658,10 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
             }
             let text = texts.joined(separator: "\n")
             if text.hasPrefix("[Pi says]"), timeline?.piSays == nil { timeline?.piSays = now() }
-            worker.async { [self] in
-                do { try engine.addUserText(text) } catch { emitFromWorker(error) }
+            if userItemID != nil || activeResponse != nil {
+                heldMessages.append(text)
+            } else {
+                addMessages([text])
             }
         case "function_call_output":
             guard let callID = item["call_id"] as? String, callIDs.contains(callID), let output = item["output"] as? String else {
@@ -671,6 +680,22 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
                 "item.type must be 'message' or 'function_call_output'.", code: "invalid_value", param: "item.type"
             ), clientEventID: clientEventID)
         }
+    }
+
+    /// Call with `lock` held.
+    private func addMessages(_ texts: [String]) {
+        worker.async { [self] in
+            for text in texts {
+                do { try engine.addUserText(text) } catch { emitFromWorker(error) }
+            }
+        }
+    }
+
+    /// Call with `lock` held.
+    private func releaseHeldMessages() {
+        guard !heldMessages.isEmpty else { return }
+        addMessages(heldMessages)
+        heldMessages.removeAll()
     }
 
     // MARK: Audio and turns
@@ -923,6 +948,8 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
             "item_id": itemID,
         ])
         captions?.beginTurn(itemID: itemID)
+        // No response.create came for them: they go before this turn, never lost.
+        releaseHeldMessages()
         worker.async { [self] in
             userTurnFailed = false
             do { try engine.beginUserTurn() } catch {
@@ -993,8 +1020,9 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
 
     // MARK: Responses
 
+    /// `releasingHeldMessages`: the client asked, so the held messages go in first.
     @discardableResult
-    private func requestResponse(metadata: Any, clientEventID: String?) -> Response? {
+    private func requestResponse(metadata: Any, clientEventID: String?, releasingHeldMessages: Bool = false) -> Response? {
         if let active = activeResponse, !active.cancelled {
             emitError(.init(
                 "Conversation already has an active response in progress.", code: "conversation_already_has_active_response"
@@ -1007,6 +1035,7 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
             ), clientEventID: clientEventID)
             return nil
         }
+        if releasingHeldMessages { releaseHeldMessages() }
         let previous = activeResponse
         let response = Response(metadata: metadata, voice: config.voice ?? defaultVoice)
         activeResponse = response

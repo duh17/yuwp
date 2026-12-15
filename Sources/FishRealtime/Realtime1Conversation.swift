@@ -100,36 +100,6 @@ public enum Realtime1Message {
     }
 }
 
-/// The conversation's messages. Typed messages and tool results that arrive while a spoken user
-/// message is open wait, and go before it once it ends, whether it is kept or dropped: the user
-/// item exists from its commit on, as in OpenAI Realtime, so the Thinker answers what the user
-/// said last, not a `[Pi says]` update that came in while they talked.
-struct Realtime1MessageList {
-    private(set) var messages: [Realtime1Message] = []
-    private(set) var isAudioOpen = false
-    private var waiting: [Realtime1Message] = []
-
-    mutating func append(_ message: Realtime1Message) {
-        if isAudioOpen { waiting.append(message) } else { messages.append(message) }
-    }
-
-    mutating func openAudio() {
-        isAudioOpen = true
-    }
-
-    /// Ends the open spoken message: `audio` when it is kept, nil when it is dropped.
-    mutating func closeAudio(_ audio: Realtime1UserAudio?) {
-        isAudioOpen = false
-        messages += waiting
-        waiting.removeAll()
-        if let audio { messages.append(.userAudio(audio)) }
-    }
-
-    mutating func removeFirst(_ count: Int) {
-        messages.removeFirst(count)
-    }
-}
-
 /// A finished spoken user message, kept so the prompt can be rebuilt without re-encoding.
 public final class Realtime1UserAudio {
     public let id = UUID()

@@ -15,6 +15,14 @@ private func realtimeLog(_ message: String) {
     fputs("[realtime] \(message)\n", stderr)
 }
 
+/// `YUWP_DIAGNOSTIC_LOGGING`, as yuwp-asr reads it: on, the log also quotes what replies said.
+private let realtimeDiagnosticLogging: Bool = {
+    let raw = ProcessInfo.processInfo.environment["YUWP_DIAGNOSTIC_LOGGING"]?
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+        .lowercased()
+    return raw == "1" || raw == "true" || raw == "yes" || raw == "on"
+}()
+
 private func modelsDirectory(_ name: String) -> URL? {
     FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
         .appendingPathComponent("Yuwp/models/\(name)", isDirectory: true)
@@ -58,18 +66,25 @@ func realtimeTTSEndpoint(_ raw: String?) -> URL? {
     return url
 }
 
-/// A reply's outcome for the log: the words it said and its tool calls, plus the markup of a tool
-/// call that did not parse. Never the reasoning, which restates what the user said.
-func realtimeReplyOutcome(decoded text: String, turn: Realtime1AssistantTurn) -> String {
+/// A reply's outcome for the log: how many words it said (for a reply cut off, how many it decoded
+/// and how many of those were spoken), its tool calls parsed and opened, and whether tool-call
+/// markup failed to parse. `diagnostic` also quotes the speech and that markup, which can hold the
+/// user's own words, so it stays off in the always-on log. Never the reasoning.
+func realtimeReplyOutcome(decoded text: String, turn: Realtime1AssistantTurn, spoken: [String]?, diagnostic: Bool) -> String {
     guard let close = text.range(of: "</think>") else { return "still reasoning when it ended; 0 tool calls" }
     let body = text[close.upperBound...]
     let markup = body.firstIndex(of: "<")
     let said = body[..<(markup ?? body.endIndex)].trimmingCharacters(in: .whitespacesAndNewlines)
-    var line = "said \(said.debugDescription); \(turn.toolCalls.count) tool calls"
     let opened = body.components(separatedBy: "<tool_call>").count - 1
-    if let markup, opened != turn.toolCalls.count || turn.content.contains("<") {
-        line += "; unparsed \(String(body[markup...].prefix(400)).debugDescription)"
-    }
+    let unparsed = markup != nil && (opened != turn.toolCalls.count || turn.content.contains("<"))
+    func words(_ text: String) -> Int { text.split(whereSeparator: \.isWhitespace).count }
+    let spokenText = spoken?.joined(separator: " ")
+    var line = spokenText.map { "decoded \(words(said)) words, spoke \(words($0)) words" } ?? "said \(words(said)) words"
+    line += "; \(turn.toolCalls.count) tool calls parsed, \(opened) opened; unparsed markup \(unparsed ? "yes" : "no")"
+    guard diagnostic else { return line }
+    line += "; \(spokenText == nil ? "said" : "decoded") \(said.debugDescription)"
+    if let spokenText { line += "; spoken \(spokenText.debugDescription)" }
+    if unparsed, let markup { line += "; unparsed \(String(body[markup...].prefix(400)).debugDescription)" }
     return line
 }
 
@@ -572,7 +587,25 @@ final class ThinkerVoiceEngine: RealtimeVoiceEngine {
         guard let checkpoint = draftCheckpoint else { return }
         draftCheckpoint = nil
         mlx.run { session.restore(checkpoint) }
+        rebuildOpenTurn()
         finalBlock = nil
+    }
+
+    /// A message went before the open spoken message: the cache behind it is rebuilt now, while the
+    /// user still talks, one GPU job per piece so ATD chunks run between them, and the turn's end
+    /// and its replies prefill only their own tokens.
+    private func rebuildOpenTurn() {
+        guard session.needsRebuild else { return }
+        let start = Date()
+        let before = session.prefilledTokens
+        var jobs = 0
+        while session.needsRebuild {
+            mlx.run { session.rebuildStep() }
+            jobs += 1
+        }
+        realtimeLog(String(
+            format: "rebuild: %d tokens in %d jobs, %.0f ms", session.prefilledTokens - before, jobs, Date().timeIntervalSince(start) * 1_000
+        ))
     }
 
     func commitDraft() {
@@ -596,10 +629,12 @@ final class ThinkerVoiceEngine: RealtimeVoiceEngine {
             turnEnded = Date()
         }
         try session.addUserText(text)
+        rebuildOpenTurn()
     }
 
     func addToolOutput(_ output: String) throws {
         try session.addToolOutput(output)
+        rebuildOpenTurn()
     }
 
     func respond(
@@ -726,7 +761,7 @@ final class ThinkerVoiceEngine: RealtimeVoiceEngine {
         decoder.cancel()
 
         var turn = Realtime1AssistantTurn(decoded: text)
-        let outcome = realtimeReplyOutcome(decoded: text, turn: turn)
+        let outcome = realtimeReplyOutcome(decoded: text, turn: turn, spoken: cancelled ? spoken : nil, diagnostic: realtimeDiagnosticLogging)
         if cancelled {
             // The user cut in: the conversation keeps what was said, and no tool call.
             turn.content = spoken.joined(separator: " ")

@@ -233,46 +233,72 @@ struct Realtime1DraftRollbackTests {
         #expect(allClose(logits, expected, rtol: 1e-4, atol: 1e-4).item(Bool.self))
     }
 
-    /// Pi answers while the user is already asking the next thing, and a draft runs and is thrown
-    /// away: the Thinker answers the user's words last, exactly as if Pi's answer had come first.
+    /// A function output comes in while the user is already asking the next thing: it goes before
+    /// their spoken message, and the cache behind that message is rebuilt at once, while they still
+    /// talk, whether it arrives before a draft or during one that is thrown away. The rest of the
+    /// turn and its reply then prefill only their own tokens, and the Thinker answers exactly as if
+    /// the output had come first.
     @Test(.enabled(if: thinkerDirectory != nil))
-    func updateWhileTheUserSpeaksGoesBeforeTheirMessageThroughADraft() async throws {
+    func outputWhileTheUserSpeaksIsPrefilledBeforeTheirMessageAtOnce() async throws {
         let thinker = try await Self.tinyThinker(try #require(Self.thinkerDirectory))
         let speech = (0 ..< 38_400).map { 0.3 * sin(Float($0) * 0.029) }
         let pause = 20_800
         var greedy = Realtime1Sampling()
         greedy.temperature = 0
+        let handOff = Realtime1AssistantTurn(content: "Let me check.", toolCalls: [
+            Realtime1ToolCall(name: "delegate_to_pi", parameters: [.init(name: "request", value: "Check my notebook.")]),
+        ])
+        let output = "{\"status\":\"delegated\"}"
+        func session() throws -> Realtime1Session {
+            let session = thinker.makeSession()
+            try session.setSystem(instructions: "Be brief.", tools: [])
+            try session.addUserText("Check my notebook.")
+            try session.addAssistant(handOff)
+            try session.prefillMessages()
+            return session
+        }
 
-        let straight = thinker.makeSession()
-        try straight.setSystem(instructions: "Be brief.", tools: [])
-        try straight.addUserText("[Pi says] Done.")
+        let straight = try session()
+        try straight.addToolOutput(output)
         try straight.beginUserAudio()
-        _ = try straight.feed(speech)
+        _ = try straight.feed(Array(speech[..<pause]))
+        let straightRest = straight.prefilledTokens
+        _ = try straight.feed(Array(speech[pause...]))
         _ = try straight.finishUserAudio()
         let expected = try straight.beginReply(sampling: greedy).firstTokenLogits()
+        let restTokens = straight.prefilledTokens - straightRest
 
-        // Pi's answer before the draft, or while the draft runs.
-        for duringDraft in [false, true] {
-            let drafted = thinker.makeSession()
-            try drafted.setSystem(instructions: "Be brief.", tools: [])
-            try drafted.beginUserAudio()
-            _ = try drafted.feed(Array(speech[..<pause]))
-            if !duringDraft { try drafted.addUserText("[Pi says] Done.") }
-            let checkpoint = try drafted.checkpointUserAudio()
-            _ = try drafted.finishUserAudio()
-            if duringDraft { try drafted.addUserText("[Pi says] Done.") }
-            let draft = try drafted.beginReply(sampling: greedy)
-            for _ in 0 ..< 4 { _ = draft.next() }
-            draft.cancel()
-            try drafted.addAssistant(Realtime1AssistantTurn(content: "A draft."))
-            drafted.restore(checkpoint)
-            _ = try drafted.feed(Array(speech[pause...]))
-            _ = try drafted.finishUserAudio()
-            let logits = try drafted.beginReply(sampling: greedy).firstTokenLogits()
+        enum Arrival { case beforeDraft, withoutDraft, duringDraft }
+        for arrival in [Arrival.withoutDraft, .beforeDraft, .duringDraft] {
+            let live = try session()
+            try live.beginUserAudio()
+            _ = try live.feed(Array(speech[..<pause]))
+            if arrival != .duringDraft {
+                try live.addToolOutput(output)
+                #expect(live.needsRebuild)
+                while live.needsRebuild { live.rebuildStep() }
+            }
+            if arrival != .withoutDraft {
+                let checkpoint = try live.checkpointUserAudio()
+                _ = try live.finishUserAudio()
+                if arrival == .duringDraft { try live.addToolOutput(output) }
+                let draft = try live.beginReply(sampling: greedy)
+                for _ in 0 ..< 4 { _ = draft.next() }
+                draft.cancel()
+                try live.addAssistant(Realtime1AssistantTurn(content: "A draft."))
+                live.restore(checkpoint)
+                #expect(live.needsRebuild == (arrival == .duringDraft))
+                while live.needsRebuild { live.rebuildStep() }
+            }
+            let liveRest = live.prefilledTokens
+            _ = try live.feed(Array(speech[pause...]))
+            _ = try live.finishUserAudio()
+            let logits = try live.beginReply(sampling: greedy).firstTokenLogits()
 
-            #expect(drafted.promptIDs == straight.promptIDs)
-            #expect(drafted.messages.count == 2)
-            #expect(allClose(logits, expected, rtol: 1e-4, atol: 1e-4).item(Bool.self))
+            #expect(live.prefilledTokens - liveRest == restTokens, "\(arrival)")
+            #expect(live.promptIDs == straight.promptIDs, "\(arrival)")
+            #expect(live.messages.count == 4)
+            #expect(allClose(logits, expected, rtol: 1e-4, atol: 1e-4).item(Bool.self), "\(arrival)")
         }
     }
 }

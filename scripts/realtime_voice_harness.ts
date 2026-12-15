@@ -14,7 +14,7 @@
 // Steps: (a) question -> spoken reply; (b) delegated request -> delegate_to_pi call ->
 // function_call_output, then a `[Pi says]` item + response.create -> spoken; (c) barge-in while
 // a long reply plays; (d) the interrupting turn is answered in the same session; (e) a
-// `[Pi says]` item sent while the user is still talking; (f) a barge-in on a reply still waiting
+// `[Pi says]` item sent while the user is still talking, then response.create after the turn's reply; (f) a barge-in on a reply still waiting
 // for the GPU (a long speech job holds it), then the new turn at once; (g) a browser upgrade from
 // another origin is refused; (h) with --short, a call of many short turns: first audio per turn,
 // and with --server-log the server's memory footprint and reply prefill per turn; (i) with
@@ -420,7 +420,8 @@ call.startMic();
   };
 }
 
-// (e) Pi's update arrives while the user is still talking; the turn's reply carries it.
+// (e) Pi's update arrives while the user is still talking: the turn's reply answers the user, and
+// the update waits for the response.create Oppi sends after that reply, which says it.
 {
   call.startReply();
   const errorsBefore = call.errors.length;
@@ -430,12 +431,18 @@ call.startMic();
   await started;
   call.send({ type: "conversation.item.create", item: { type: "message", role: "user", content: [{ type: "input_text", text: `[Pi says] ${PI_SAYS_MID}` }] } });
   const response = await done;
+  const turnReply = { status: response.response.status, transcript: call.transcript, ...call.saveReply("e-turn-reply") };
+  call.startReply();
+  const relayDone = call.next("response.done", 120_000);
+  call.send({ type: "response.create", response: { metadata: { oppi_source: "pi_update", oppi_response: "oppi-response-2" } } });
+  const relay = await relayDone;
   results.e_pi_says_mid_speech = {
-    status: response.response.status,
+    turn_reply: turnReply,
+    status: relay.response.status,
     errors: call.errors.slice(errorsBefore),
     expected_text: PI_SAYS_MID,
     transcript: call.transcript,
-    function_calls: response.response.output.filter((o: any) => o.type === "function_call").map((o: any) => o.arguments),
+    function_calls: relay.response.output.filter((o: any) => o.type === "function_call").map((o: any) => o.arguments),
     ...call.saveReply("e-pi-says-mid-speech"),
   };
 }

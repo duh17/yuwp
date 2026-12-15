@@ -21,6 +21,9 @@ struct Realtime1EncodedBlock {
 ///
 /// User speech is fed live: each completed 1 s conv block is encoded once (causal, never revised)
 /// and prefilled right away, so the end of the user's speech leaves only the last partial block.
+/// A spoken message joins the conversation when it ends, so a message added while it is open goes
+/// before it: the cache is then rebuilt behind the open message (`rebuildStep`) while the user still
+/// talks, and the reply prefills only its own prompt.
 /// Not thread-safe: run every call on one thread, under the server's inference lock.
 public final class Realtime1Session {
     /// The reference service's context budget; older exchanges are dropped to stay under it.
@@ -30,13 +33,16 @@ public final class Realtime1Session {
     let cache: Drama3BackboneCache
     private let empty: Drama3BackboneCheckpoint
     public private(set) var system: String?
-    private var history = Realtime1MessageList()
-    public var messages: [Realtime1Message] { history.messages }
+    /// The conversation without the open spoken message, which joins it when it ends.
+    public private(set) var messages: [Realtime1Message] = []
     /// What the cache holds, block by block: the system block (when present) then one per message.
     private var prefilled: [PrefilledBlock] = []
     /// The cache holds tokens past the last prefilled block: an open user message or a reply.
     private var dirty = false
     private var openAudio: OpenAudio?
+    /// A message went before the open spoken message: what of the cache behind it is still to
+    /// prefill again. Nil when the cache is current.
+    private var rebuild: Rebuild?
     /// From `checkpointUserAudio` to `restore` or `releaseCheckpoint`: the typed messages and tool
     /// results added since, which `restore` keeps, and the old messages trimmed since, which it drops.
     private var sinceCheckpoint: (added: [Realtime1Message], trimmed: Int)?
@@ -63,6 +69,13 @@ public final class Realtime1Session {
         var blocks: [Realtime1EncodedBlock] = []
     }
 
+    private enum Rebuild {
+        /// The messages and the open message's header.
+        case messages
+        /// The open message's encoded blocks from this index on.
+        case blocks(from: Int)
+    }
+
     init(thinker: Realtime1Thinker) {
         self.thinker = thinker
         cache = Drama3BackboneCache(config: thinker.config.backbone)
@@ -78,24 +91,30 @@ public final class Realtime1Session {
         system = Realtime1Prompt.system(instructions: instructions, tools: tools)
     }
 
-    /// A typed user message (a new user query). While a spoken message is open it goes before that message.
+    /// A typed user message (a new user query). While a spoken message is open it goes before that
+    /// message, and the cache needs a rebuild (`needsRebuild`).
     public func addUserText(_ text: String) throws {
         guard !text.contains("<|") else { throw Realtime1Error.invalidInput("message text must not contain <| tokens") }
-        history.append(.user(text))
-        sinceCheckpoint?.added.append(.user(text))
+        add(.user(text))
     }
 
-    /// A function result for the last reply's tool call. While a spoken message is open it goes before that message.
+    /// A function result for the last reply's tool call. While a spoken message is open it goes
+    /// before that message, and the cache needs a rebuild (`needsRebuild`).
     public func addToolOutput(_ output: String) throws {
         guard !output.contains("<|") else { throw Realtime1Error.invalidInput("tool output must not contain <| tokens") }
-        history.append(.tool(output))
-        sinceCheckpoint?.added.append(.tool(output))
+        add(.tool(output))
+    }
+
+    private func add(_ message: Realtime1Message) {
+        messages.append(message)
+        sinceCheckpoint?.added.append(message)
+        if openAudio != nil { rebuild = .messages }
     }
 
     /// The assistant turn of the last reply, as far as it got.
     public func addAssistant(_ turn: Realtime1AssistantTurn) throws {
         try requireNoOpenAudio()
-        history.append(.assistant(turn))
+        messages.append(.assistant(turn))
     }
 
     /// Prefills every message added since the last prefill, so later work starts from a warm cache.
@@ -124,11 +143,43 @@ public final class Realtime1Session {
         prefill(text: "<|im_start|>user\n")
         dirty = true
         openAudio = OpenAudio(encoder: thinker.model.audioEncoder.newCache())
-        history.openAudio()
+    }
+
+    /// A message went before the open spoken message and the cache behind it is not rebuilt yet.
+    public var needsRebuild: Bool { rebuild != nil }
+
+    /// One piece of the rebuild after a message went before the open spoken message: first a rewind
+    /// to the last message still in the cache, those messages and the spoken message's header, then
+    /// one encoded block per call. Each piece is one GPU job, so other work can run between them.
+    /// `feed`, `finishUserAudio` and `checkpointUserAudio` finish whatever is left first.
+    public func rebuildStep() {
+        guard let step = rebuild, let audio = openAudio else {
+            rebuild = nil
+            return
+        }
+        let next: Int
+        switch step {
+        case .messages:
+            // The open message's tokens are past the last block, so the sync rewinds.
+            dirty = true
+            sync(queryFollows: true)
+            prefill(text: "<|im_start|>user\n")
+            dirty = true
+            next = 0
+        case .blocks(let from):
+            prefill(rows: audio.blocks[from].rows, suffix: "")
+            next = from + 1
+        }
+        rebuild = next < audio.blocks.count ? .blocks(from: next) : nil
+    }
+
+    private func finishRebuild() {
+        while rebuild != nil { rebuildStep() }
     }
 
     /// Appends live 16 kHz mono samples; encodes and prefills every conv block they complete.
     public func feed(_ samples: [Float]) throws -> [Realtime1BlockTiming] {
+        finishRebuild()
         guard var audio = openAudio else { throw Realtime1Error.invalidInput("no spoken user message is open") }
         let encoderTokens = Realtime1Config.tokensPerBlock * ((audio.mel.sampleCount + samples.count) / Realtime1Config.sampleRate + 1)
         guard encoderTokens <= thinker.config.encoder.maxPositions else {
@@ -149,6 +200,7 @@ public final class Realtime1Session {
     /// Ends the spoken message: pads the audio like the reference, prefills the last partial block
     /// and the message end, and keeps it in the conversation.
     public func finishUserAudio() throws -> Realtime1BlockTiming {
+        finishRebuild()
         guard let open = openAudio else { throw Realtime1Error.invalidInput("no spoken user message is open") }
         let padding = (Realtime1Config.padMultiple - open.mel.sampleCount % Realtime1Config.padMultiple) % Realtime1Config.padMultiple
         if padding > 0 { _ = try feed([Float](repeating: 0, count: padding)) }
@@ -166,14 +218,14 @@ public final class Realtime1Session {
         let message = Realtime1UserAudio(blocks: audio.blocks, seconds: Double(audio.mel.sampleCount) / Double(Realtime1Config.sampleRate))
         appendBlock(key: Self.audioKey(message))
         dirty = false
-        history.closeAudio(message)
+        messages.append(.userAudio(message))
         return timing
     }
 
     /// Drops the open spoken message; messages added while it was open stay.
     public func discardUserAudio() {
         openAudio = nil
-        history.closeAudio(nil)
+        rebuild = nil
     }
 
     // MARK: Drafts
@@ -183,7 +235,7 @@ public final class Realtime1Session {
         fileprivate let cache: Drama3BackboneCheckpoint
         fileprivate let promptIDs: [Int]
         fileprivate let prefilled: [PrefilledBlock]
-        fileprivate let history: Realtime1MessageList
+        fileprivate let messages: [Realtime1Message]
         fileprivate let openAudio: OpenAudio
         fileprivate let encoderKeys: [MLXArray?]
         fileprivate let encoderValues: [MLXArray?]
@@ -193,30 +245,32 @@ public final class Realtime1Session {
     /// Marks the open spoken message so a reply drafted from it (`finishUserAudio`, `beginReply`,
     /// `addAssistant`) can be undone with `restore`.
     public func checkpointUserAudio() throws -> Checkpoint {
+        finishRebuild()
         guard let audio = openAudio else { throw Realtime1Error.invalidInput("no spoken user message is open") }
         sinceCheckpoint = ([], 0)
         return Checkpoint(
-            cache: cache.checkpoint(), promptIDs: promptIDs, prefilled: prefilled, history: history, openAudio: audio,
+            cache: cache.checkpoint(), promptIDs: promptIDs, prefilled: prefilled, messages: messages, openAudio: audio,
             encoderKeys: audio.encoder.keys, encoderValues: audio.encoder.values, encoderPosition: audio.encoder.position
         )
     }
 
-    /// Undoes everything since `checkpoint`: the spoken message is open again where it was and the
-    /// cache holds what it held then. Typed messages and tool results added since stay, waiting to
-    /// go before it, and old exchanges trimmed since stay trimmed. When the draft prefilled waiting
-    /// messages, the open message's tokens in the cache are stale until the next reply's `sync`
-    /// rewinds past them to put those messages first, as it must anyway.
+    /// Undoes everything since `checkpoint`: the spoken message is open again where it was. Typed
+    /// messages and tool results added since stay, before it, and old exchanges trimmed since stay
+    /// trimmed. The cache holds what it held then, or, when messages were added or the draft
+    /// rebuilt it after a trim, needs a rebuild (`needsRebuild`).
     public func restore(_ checkpoint: Checkpoint) {
         var audio = checkpoint.openAudio
         audio.encoder.keys = checkpoint.encoderKeys
         audio.encoder.values = checkpoint.encoderValues
         audio.encoder.position = checkpoint.encoderPosition
         openAudio = audio
-        history = checkpoint.history
+        messages = checkpoint.messages
+        var added = false
         if let since = sinceCheckpoint {
             // Trims drop leading messages; here only those before the open spoken message exist.
-            history.removeFirst(min(since.trimmed, history.messages.count))
-            for message in since.added { history.append(message) }
+            messages.removeFirst(min(since.trimmed, messages.count))
+            messages += since.added
+            added = !since.added.isEmpty
         }
         sinceCheckpoint = nil
         let unchanged = checkpoint.cache.offset <= cache.offset
@@ -227,15 +281,13 @@ public final class Realtime1Session {
             promptIDs = checkpoint.promptIDs
             prefilled = checkpoint.prefilled
         } else {
-            // The draft trimmed old exchanges and rebuilt the cache: rebuild it with the message open.
+            // The draft trimmed old exchanges and rebuilt the cache: rebuild it from the start.
             cache.restore(empty)
             promptIDs = []
             prefilled = []
-            sync(queryFollows: true)
-            prefill(text: "<|im_start|>user\n")
-            for block in audio.blocks { prefill(rows: block.rows, suffix: "") }
         }
         dirty = true
+        rebuild = unchanged && !added ? nil : .messages
     }
 
     /// The reply drafted since `checkpointUserAudio` stays: no `restore` will follow.
@@ -268,7 +320,6 @@ public final class Realtime1Session {
     /// Rewinds to the last prefilled block that still matches the rendering, then prefills the rest.
     /// `queryFollows` renders the messages as a new user query after them will.
     private func sync(queryFollows: Bool = false) {
-        let messages = history.messages
         let lastQuery = queryFollows ? messages.count : Realtime1Prompt.lastQueryIndex(messages)
         var wanted: [(key: String, message: Int?)] = []
         if let system { wanted.append((system, nil)) }
@@ -321,9 +372,9 @@ public final class Realtime1Session {
         let reserve = Realtime1Sampling().maxTokens
         guard cache.offset > Self.contextTokens - reserve else { return }
         let tokens = prefilled.dropFirst(system == nil ? 0 : 1).map(\.tokens)
-        let drop = Self.trimCount(history.messages, tokens: tokens, target: Self.contextTokens / 2)
+        let drop = Self.trimCount(messages, tokens: tokens, target: Self.contextTokens / 2)
         if drop > 0 {
-            history.removeFirst(drop)
+            messages.removeFirst(drop)
             sinceCheckpoint?.trimmed += drop
         }
     }

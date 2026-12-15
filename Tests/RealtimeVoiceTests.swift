@@ -75,45 +75,29 @@ struct Realtime1PromptTests {
         #expect(cut.content.isEmpty)
     }
 
-    /// The log keeps what a reply said and markup that did not parse, never its reasoning.
-    @Test func replyOutcomeShowsSpeechAndUnparsedCallsButNotReasoning() {
-        func outcome(_ text: String) -> String { realtimeReplyOutcome(decoded: text, turn: Realtime1AssistantTurn(decoded: text)) }
-        let call = "<tool_call>\n<function=delegate_to_pi>\n<parameter=request>\nRun the tests\n</parameter>\n</function>\n</tool_call>"
-        #expect(outcome("secret plan\n</think>\n\nLet me check.\n\n" + call) == "said \"Let me check.\"; 1 tool calls")
-        #expect(outcome("secret plan\n</think>\n\nLet me check.") == "said \"Let me check.\"; 0 tool calls")
-        let json = "<tool_call>\n{\"name\": \"delegate_to_pi\"}\n</tool_call>"
-        #expect(outcome("x</think>\n\nOne sec.\n\n" + json) == "said \"One sec.\"; 0 tool calls; unparsed \(json.debugDescription)")
-        #expect(outcome("x</think>\n\n<function=delegate_to_pi>") == "said \"\"; 0 tool calls; unparsed \"<function=delegate_to_pi>\"")
-        #expect(outcome("secret plan, cut off") == "still reasoning when it ended; 0 tool calls")
-    }
-
-    private static func describe(_ messages: [Realtime1Message]) -> [String] {
-        messages.map {
-            switch $0 {
-            case .user(let text): "user:\(text)"
-            case .userAudio: "audio"
-            case .assistant(let turn): "assistant:\(turn.content)"
-            case .tool(let output): "tool:\(output)"
-            }
+    /// The always-on log counts a reply's words and tool calls and says whether markup failed to
+    /// parse. Only diagnostic logging quotes what it said and that markup, which can hold the
+    /// user's words; nothing ever logs the reasoning.
+    @Test func replyOutcomeCountsByDefaultAndQuotesOnlyForDiagnostics() {
+        func outcome(_ text: String, spoken: [String]? = nil, diagnostic: Bool = false) -> String {
+            realtimeReplyOutcome(decoded: text, turn: Realtime1AssistantTurn(decoded: text), spoken: spoken, diagnostic: diagnostic)
         }
-    }
-
-    /// Oppi sends `[Pi says]` items and function outputs as soon as it has them, also while the user
-    /// talks. They go before the spoken message, so the reply answers the user's new words.
-    @Test func messagesAddedWhileTheUserSpeaksGoBeforeTheirSpokenMessage() {
-        var list = Realtime1MessageList()
-        list.append(.user("hi"))
-        list.openAudio()
-        list.append(.tool("delegated"))
-        list.append(.user("[Pi says] Done."))
-        #expect(Self.describe(list.messages) == ["user:hi"])
-        list.closeAudio(Realtime1UserAudio(blocks: [], seconds: 1))
-        #expect(Self.describe(list.messages) == ["user:hi", "tool:delegated", "user:[Pi says] Done.", "audio"])
-
-        list.openAudio()
-        list.append(.user("[Pi says] More."))
-        list.closeAudio(nil)
-        #expect(Self.describe(list.messages).suffix(2) == ["audio", "user:[Pi says] More."])
+        let call = "<tool_call>\n<function=delegate_to_pi>\n<parameter=request>\nRun the tests\n</parameter>\n</function>\n</tool_call>"
+        #expect(outcome("secret plan\n</think>\n\nLet me check.\n\n" + call) == "said 3 words; 1 tool calls parsed, 1 opened; unparsed markup no")
+        #expect(outcome("secret plan\n</think>\n\nLet me check.\n\n" + call, diagnostic: true)
+            == "said 3 words; 1 tool calls parsed, 1 opened; unparsed markup no; said \"Let me check.\"")
+        let json = "<tool_call>\n{\"name\": \"delegate_to_pi\", \"request\": \"my words\"}\n</tool_call>"
+        let failed = "secret plan</think>\n\nOne sec.\n\n" + json
+        #expect(outcome(failed) == "said 2 words; 0 tool calls parsed, 1 opened; unparsed markup yes")
+        #expect(outcome(failed, diagnostic: true)
+            == "said 2 words; 0 tool calls parsed, 1 opened; unparsed markup yes; said \"One sec.\"; unparsed \(json.debugDescription)")
+        #expect(outcome("x</think>\n\n<function=delegate_to_pi>") == "said 0 words; 0 tool calls parsed, 0 opened; unparsed markup yes")
+        // Cut off: how much it decoded, and how much of that was spoken.
+        let cut = "secret plan</think>\n\nSure. Here is a long answer."
+        #expect(outcome(cut, spoken: ["Sure."]) == "decoded 6 words, spoke 1 words; 0 tool calls parsed, 0 opened; unparsed markup no")
+        #expect(outcome(cut, spoken: ["Sure."], diagnostic: true)
+            == "decoded 6 words, spoke 1 words; 0 tool calls parsed, 0 opened; unparsed markup no; decoded \"Sure. Here is a long answer.\"; spoken \"Sure.\"")
+        #expect(outcome("secret plan, cut off", diagnostic: true) == "still reasoning when it ended; 0 tool calls")
     }
 
     @Test func trimmingKeepsTheLastUserQueryAndWhatFollowsIt() {
@@ -635,6 +619,74 @@ extension RealtimeVoiceSessionTests {
         session.waitUntilIdle()
         #expect(engine.calls.contains("tool:{\"status\":\"delegated\"}"))
         #expect(wire.every("error").count == 1)
+        session.close()
+    }
+
+    private static func piSays(_ text: String) -> String {
+        json(["type": "conversation.item.create", "item": [
+            "type": "message", "role": "user", "content": [["type": "input_text", "text": "[Pi says] \(text)"]],
+        ] as [String: Any]])
+    }
+
+    /// Oppi sends Pi's answer as soon as it has it, also while the user asks the next thing or the
+    /// turn's reply plays, and asks for it to be said with response.create once that reply is done.
+    /// The turn's reply answers the user; Pi's answers join the conversation at that response.create,
+    /// last before the reply that says them. The function output goes in at once, next to its call.
+    @Test func piUpdatesWaitForTheResponseCreateThatSaysThem() throws {
+        let engine = FakeVoiceEngine()
+        engine.toolCalls = [Self.delegate]
+        let (session, wire) = makeSession(engine)
+        session.handle(binary: pcm(0.5, seconds: 0.5))
+        session.handle(binary: pcm(0, seconds: 0.4))
+        session.waitUntilIdle()
+        let callID = try #require(wire.every("response.function_call_arguments.done").first?["call_id"] as? String)
+        engine.toolCalls = []
+        engine.chunks = 30
+
+        session.handle(binary: pcm(0.5, seconds: 0.5))
+        session.handle(text: json(["type": "conversation.item.create", "item": [
+            "type": "function_call_output", "call_id": callID, "output": "{\"status\":\"delegated\"}",
+        ]]))
+        session.handle(text: Self.piSays("One."))
+        session.handle(binary: pcm(0, seconds: 0.4))
+        waitUntil { wire.types.filter { $0 == "audio" }.count > 3 }
+        session.handle(text: Self.piSays("Two."))
+        session.waitUntilIdle()
+
+        let calls = engine.calls.filter { $0 != "feed" }
+        let turn = try #require(calls.lastIndex(of: "beginUserTurn"))
+        #expect(Array(calls[turn...]) == [
+            "beginUserTurn", "tool:{\"status\":\"delegated\"}", "finishUserTurn", "respond:start", "respond:done",
+        ])
+
+        session.handle(text: json(["type": "response.create", "response": ["metadata": ["oppi_source": "pi_update"]]]))
+        session.waitUntilIdle()
+        #expect(Array(engine.calls.suffix(4)) == ["text:[Pi says] One.", "text:[Pi says] Two.", "respond:start", "respond:done"])
+        #expect(wire.every("error").isEmpty)
+        session.close()
+    }
+
+    /// No accepted response.create comes for a held update (the client asked while the user still
+    /// spoke and was refused): it goes in before the next user turn, never lost.
+    @Test func aHeldPiUpdateGoesBeforeTheNextUserTurnWhenNoResponseCreateComes() throws {
+        let engine = FakeVoiceEngine()
+        let (session, wire) = makeSession(engine)
+        session.handle(binary: pcm(0.5, seconds: 0.5))
+        session.handle(text: Self.piSays("Done."))
+        session.handle(text: json(["type": "response.create"]))
+        session.handle(binary: pcm(0, seconds: 0.4))
+        session.waitUntilIdle()
+        #expect(wire.every("error").compactMap { ($0["error"] as? [String: Any])?["code"] as? String } == ["user_speaking"])
+        #expect(!engine.calls.contains { $0.hasPrefix("text:") })
+
+        session.handle(binary: pcm(0.5, seconds: 0.5))
+        session.handle(binary: pcm(0, seconds: 0.4))
+        session.waitUntilIdle()
+        let calls = engine.calls.filter { $0 != "feed" }
+        #expect(calls.filter { $0.hasPrefix("text:") } == ["text:[Pi says] Done."])
+        let text = try #require(calls.firstIndex(of: "text:[Pi says] Done."))
+        #expect(Array(calls[text...].prefix(2)) == ["text:[Pi says] Done.", "beginUserTurn"])
+        #expect(calls.filter { $0 == "beginUserTurn" }.count == 2)
         session.close()
     }
 }
