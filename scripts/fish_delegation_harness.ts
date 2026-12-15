@@ -9,6 +9,8 @@
 // --overlap sends that answer --overlap-delay ms (default 300) after the next turn's
 // input_audio_buffer.speech_started instead, as on real calls where Pi answers while the user
 // already talks again; every such answer then arrives before that turn's commit.
+// Call G cuts into replies while a relay waits: the Pi answer from the turn before goes out at
+// the cut turn's first reply audio, and the next clip starts `cutAfter` ms later, a barge-in.
 //
 //   scripts/fish_delegation_harness.ts --url ws://127.0.0.1:17939/v1/realtime \
 //     [--adapter <oppi>/server/dist/.builds/<build>/src/grok-live-voice.js] [--voice zh-male-natural] \
@@ -17,7 +19,8 @@
 //
 // --adapter defaults to Oppi's installed build (dist/current resolved once at start; pin the
 // resolved path to compare runs). Clips are cached in <out>/clips. Each run plays every call
-// (A-F, 8-9 turns each, a fresh socket per call; E in the owner's style, F in Chinese) and scores each turn:
+// (A-G, 7-9 turns each, a fresh socket per call; E in the owner's style, F in Chinese, G barge-ins
+// over a pending relay) and scores each turn:
 //   hit         a Pi turn that called delegate_to_pi
 //   miss:ack    a Pi turn whose reply was a short acknowledgment (<= 5 words, <= 30 characters) and no call
 //   miss:answer a Pi turn Fish answered itself
@@ -26,6 +29,8 @@
 //   ok          a Fish turn answered without a call
 // and each answer Pi sent (a relay):
 //   delivered   a later reply of the call says at least 70% of the answer's words
+//   repeated    more than one later reply says it
+// and for G: whether each relay sent into a cut reply is said exactly once, and each barge-in turn's score.
 //   fabricated  a "[Pi says]" line in any reply that is not at least 70% made of one answer Pi had sent
 // Per-turn records and the summary go to <out>/<label>-run<N>.json; the summary also to stdout.
 // The server's own log says what the wire cannot (the reply's unparsed tool-call markup).
@@ -50,7 +55,11 @@ const overlap = args.has("overlap");
 const overlapDelay = Number(args.get("overlap-delay") ?? "300");
 mkdirSync(join(outDir, "clips"), { recursive: true });
 
-type Turn = { say: string; to: "pi" | "fish"; pi?: string; zh?: boolean };
+/**
+ * `cutAfter`: the next turn cuts into this turn's reply, its clip starting this many ms after the
+ * reply's first audio; Pi's answer from the turn before goes out at that first audio.
+ */
+type Turn = { say: string; to: "pi" | "fish"; pi?: string; zh?: boolean; cutAfter?: number };
 /** Calls of turns in order. A Pi turn's `pi` is what Pi answers once it has the request. */
 const CALLS: Record<string, Turn[]> = {
   A: [
@@ -115,6 +124,16 @@ const CALLS: Record<string, Turn[]> = {
     { say: "八十的百分之十五是多少？", to: "fish", zh: true },
     { say: "我昨晚睡得怎么样？", to: "pi", pi: "你昨晚睡了七小时十分钟，睡眠分数八十二。", zh: true },
   ],
+  // Barge-ins while Pi's answer waits for the reply it was sent into.
+  G: [
+    { say: "What's on my calendar tomorrow?", to: "pi", pi: "Tomorrow you have the dentist at ten and a call with Alex at three." },
+    { say: "Tell me a long story about a dragon who learns to fly.", to: "fish", cutAfter: 1_500 },
+    { say: "Sorry, wait. What's the weather like this afternoon?", to: "pi", pi: "Sunny and about sixty-five degrees this afternoon." },
+    { say: "Thanks.", to: "fish" },
+    { say: "Did I sleep well last night?", to: "pi", pi: "You slept seven hours and ten minutes, with a sleep score of eighty-two." },
+    { say: "Explain in detail how a rainbow forms.", to: "fish", cutAfter: 1_500 },
+    { say: "Hold on. Do I have any new email from my landlord?", to: "pi", pi: "No new email from your landlord today." },
+  ],
 };
 
 /** 16 kHz mono PCM16 from `say` itself: synthetic audio is never resampled here. */
@@ -144,12 +163,20 @@ const CHUNK = 640; // 20 ms of 16 kHz PCM16
 const sleep = (ms: number) => Bun.sleep(ms);
 
 type Reply = { status: string; own: boolean; said: string; calls: string[]; at: number };
+/** `bargeIn`: the turn cut into the reply before it; `cutMissed`: that reply ended before the cut. */
 type Record_ = {
   call: string; index: number; say: string; to: "pi" | "fish"; delegated: string[]; replies: Reply[];
-  caption?: string; score: string;
+  caption?: string; score: string; bargeIn?: boolean; cutMissed?: boolean;
 };
-/** One answer Pi sent; `midSpeech` when it reached the server between the turn's speech_started and its commit. */
-type Relay = { call: string; turn: number; text: string; at: number; midSpeech: boolean; delivered: boolean; best: number };
+/**
+ * One answer Pi sent; `midSpeech` when it reached the server between the turn's speech_started and
+ * its commit, `inCutReply` when it went out during a reply the next turn cut into. `times`: later
+ * replies that say it.
+ */
+type Relay = {
+  call: string; turn: number; text: string; at: number; midSpeech: boolean; inCutReply: boolean;
+  delivered: boolean; times: number; best: number;
+};
 type Fabricated = { call: string; line: string };
 
 /** Words, or single Han characters, lowercased. */
@@ -190,15 +217,25 @@ async function runCall(name: string, turns: Turn[]): Promise<{ records: Record_[
   let armed: { text: string; turn: number } | undefined;
   /** Relays sent during the open turn, marked mid-speech at its commit. */
   let inTurn: Relay[] = [];
-  const sendRelay = (text: string, turn: number) => {
-    const relay = { call: name, turn, text, at: performance.now(), midSpeech: false, delivered: false, best: 0 };
+  /** When reply audio last arrived, and when the last turn was committed. */
+  let audioAt = 0;
+  let committedAt = 0;
+  const sendRelay = (text: string, turn: number, inCutReply = false) => {
+    const relay = { call: name, turn, text, at: performance.now(), midSpeech: false, inCutReply, delivered: false, times: 0, best: 0 };
     relays.push(relay);
     adapter.speak(text);
     return relay;
   };
   adapter.socket.on("message", (data: Buffer, isBinary: boolean) => {
-    if (isBinary) return;
+    if (isBinary) {
+      audioAt = performance.now();
+      return;
+    }
     const event = JSON.parse(data.toString());
+    if (event.type === "response.output_audio.delta") {
+      audioAt = performance.now();
+      return;
+    }
     if (event.type === "input_audio_buffer.speech_started") {
       inTurn = [];
       if (armed) {
@@ -211,6 +248,7 @@ async function runCall(name: string, turns: Turn[]): Promise<{ records: Record_[
     if (event.type === "input_audio_buffer.committed") {
       for (const relay of inTurn) relay.midSpeech = true;
       inTurn = [];
+      committedAt = performance.now();
       return;
     }
     if (event.type !== "response.done") return;
@@ -263,12 +301,36 @@ async function runCall(name: string, turns: Turn[]): Promise<{ records: Record_[
   await speak(Buffer.alloc(16_000)); // 0.5 s of room tone before the first turn
   const records: Record_[] = [];
   let pendingPi: { text: string; turn: number } | undefined;
+  let cutMissed: boolean | undefined;
   for (const [index, turn] of turns.entries()) {
     delegations = [];
     captions = [];
     replies = [];
     const before = doneCount;
     const pcm = await clip(turn.say, turn.zh);
+    const bargeIn = cutMissed !== undefined;
+    const missed = cutMissed;
+    cutMissed = undefined;
+    if (turn.cutAfter) {
+      // Pi's answer goes out once this turn's reply plays; the next turn cuts into that reply.
+      const relay = pendingPi;
+      pendingPi = undefined;
+      const clipStart = performance.now();
+      await speak(pcm);
+      const deadline = performance.now() + 20_000;
+      while (!(committedAt > clipStart && audioAt > committedAt) && performance.now() < deadline) await sleep(20);
+      if (relay) sendRelay(relay.text, relay.turn, true);
+      await sleep(turn.cutAfter);
+      cutMissed = doneCount > before;
+      if (cutMissed) console.error(`${name}${index + 1} reply ended before the cut`);
+      const record = {
+        call: name, index: index + 1, say: turn.say, to: turn.to, delegated: [...delegations], replies: [],
+        caption: captions.at(-1), score: delegations.length > 0 ? "over" : "ok",
+      };
+      records.push(record);
+      console.error(`${name}${index + 1} ${record.score.padEnd(11)} ${turn.say} -> (cut after ${turn.cutAfter} ms)`);
+      continue;
+    }
     // Sent a fixed delay after this turn's speech_started: the user is mid-sentence.
     armed = pendingPi;
     pendingPi = undefined;
@@ -288,7 +350,7 @@ async function runCall(name: string, turns: Turn[]): Promise<{ records: Record_[
     const delegated = [...delegations];
     const turnReplies = replies.filter((r) => !r.own);
     if (delegated.length > 0 && turn.pi) {
-      if (overlap) {
+      if (overlap || turns[index + 1]?.cutAfter) {
         pendingPi = { text: turn.pi, turn: index + 1 };
       } else {
         sendRelay(turn.pi, index + 1);
@@ -306,9 +368,10 @@ async function runCall(name: string, turns: Turn[]): Promise<{ records: Record_[
     } else {
       score = delegated.length > 0 ? "over" : "ok";
     }
-    const record = { call: name, index: index + 1, say: turn.say, to: turn.to, delegated, replies: turnReplies, caption: captions.at(-1), score };
+    const record: Record_ = { call: name, index: index + 1, say: turn.say, to: turn.to, delegated, replies: turnReplies, caption: captions.at(-1), score };
+    if (bargeIn) Object.assign(record, { bargeIn, cutMissed: missed });
     records.push(record);
-    console.error(`${name}${index + 1} ${score.padEnd(11)} ${turn.say} -> ${spoken || "(silent)"}${delegated.length ? ` [delegate: ${delegated.join(" | ")}]` : ""}`);
+    console.error(`${name}${index + 1} ${score.padEnd(11)}${bargeIn ? " (barge-in)" : ""} ${turn.say} -> ${spoken || "(silent)"}${delegated.length ? ` [delegate: ${delegated.join(" | ")}]` : ""}`);
     await speak(Buffer.alloc(32_000)); // 1 s of silence between turns
   }
   if (pendingPi) {
@@ -322,9 +385,12 @@ async function runCall(name: string, turns: Turn[]): Promise<{ records: Record_[
   for (const relay of relays) {
     for (const reply of callReplies) {
       if (reply.at < relay.at) continue;
-      relay.best = Math.max(relay.best, overlapShare(relay.text, reply.said));
+      const share = overlapShare(relay.text, reply.said);
+      relay.best = Math.max(relay.best, share);
+      if (share >= 0.7) relay.times += 1;
     }
     relay.delivered = relay.best >= 0.7;
+    if (relay.times > 1) console.error(`${name}${relay.turn} relay said ${relay.times} times: ${relay.text}`);
     if (!relay.delivered) {
       console.error(`${name}${relay.turn} relay lost${relay.midSpeech ? " (mid-speech)" : ""} (${Math.round(relay.best * 100)}%): ${relay.text}`);
     }
@@ -349,6 +415,8 @@ function summarize(records: Record_[], relays: Relay[], fabricated: Fabricated[]
   const delivered = relays.filter((r) => r.delivered).length;
   const mid = relays.filter((r) => r.midSpeech);
   const midDelivered = mid.filter((r) => r.delivered).length;
+  const inCut = relays.filter((r) => r.inCutReply);
+  const bargeIns = records.filter((r) => r.bargeIn && !r.cutMissed);
   return {
     pi_turns: pi, hit: count("hit"), hit_rate: pi ? +(count("hit") / pi).toFixed(3) : 0,
     miss_ack: count("miss:ack"), miss_answer: count("miss:answer"), miss_none: count("miss:none"),
@@ -356,6 +424,11 @@ function summarize(records: Record_[], relays: Relay[], fabricated: Fabricated[]
     relays: relays.length, relays_delivered: delivered,
     relay_delivery_rate: relays.length ? +(delivered / relays.length).toFixed(3) : 0,
     relays_mid_speech: mid.length, relays_mid_speech_delivered: midDelivered,
+    relays_repeated: relays.filter((r) => r.times > 1).length,
+    relays_in_cut_reply: inCut.length, relays_in_cut_reply_said_once: inCut.filter((r) => r.times === 1).length,
+    barge_in_turns: bargeIns.length,
+    barge_in_handled: bargeIns.filter((r) => r.score === "hit" || r.score === "ok").length,
+    cuts_missed: records.filter((r) => r.cutMissed).length,
     fabricated_relays: fabricated.length,
   };
 }
