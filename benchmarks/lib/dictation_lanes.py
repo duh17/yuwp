@@ -100,9 +100,10 @@ def plan_lanes(
 
     `assignments` maps clip id -> lane index from an earlier call; clips in it
     keep that lane (a determinism rerun stays on the Mac that ran it), and the
-    rest fall back to their position.
+    rest fall back to their position. With a remote, `local_jobs` may be 0: every clip
+    runs there and this Mac only builds and scores.
     """
-    local_jobs = max(1, local_jobs)
+    local_jobs = max(0 if remote is not None else 1, local_jobs)
     remote_shards = remote.shards if remote is not None else 0
     total = local_jobs + remote_shards
     buckets: list[list[dict[str, Any]]] = [[] for _ in range(total)]

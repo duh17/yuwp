@@ -747,7 +747,7 @@ class OppiCohereEngine:
         if self.binary is None or self.model_dir is None:
             raise RuntimeError("prepare() must run before run()")
         clip_list = list(clips)
-        local_jobs = max(1, min(jobs, len(clip_list) or 1))
+        local_jobs = max(0 if self.remote is not None else 1, min(jobs, len(clip_list) or 1))
         lanes = plan_lanes(
             clip_list,
             local_jobs=local_jobs,

@@ -554,7 +554,8 @@ def run(
             load_before=load_before,
             silero_probs=silero_probs,
             bench_args=bench_args or (),
-            jobs=max(1, jobs),
+            # `--jobs 0` keeps every lane on the remote; the other engines need one here.
+            jobs=max(0 if remote is not None and spec.kind == "oppi-cohere" else 1, jobs),
             # The default remote is for oppi-cohere; the other engines run on this Mac.
             remote=remote if spec.kind == "oppi-cohere" else None,
             remote_optional=remote_optional,

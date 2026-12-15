@@ -117,7 +117,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                         help="run: replay only the fast subset, a fixed stratified fifth of each clip set "
                              "(of the personal takes with --personal), to screen a change before a full run")
     parser.add_argument("--jobs", type=int, default=2, metavar="N",
-                        help="run: split the clips across N engine processes on this Mac (default 2)")
+                        help="run: split the clips across N engine processes on this Mac (default 2); "
+                             "0 with --remote runs every clip on the remote Mac")
     parser.add_argument("--remote", metavar="HOST[:N]|none",
                         help="run: also run N engine processes on another Mac over ssh "
                              "(default 1); clips interleave over local and remote lanes, and only "

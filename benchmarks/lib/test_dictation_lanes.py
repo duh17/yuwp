@@ -55,6 +55,20 @@ def test_remote_lanes_take_an_interleaved_share() -> None:
     ]
 
 
+def test_zero_local_jobs_puts_every_clip_on_the_remote() -> None:
+    lanes = plan_lanes(clips(5), local_jobs=0, remote=Remote("mac-mini", 2))
+    assert [(lane.index, lane.host) for lane in lanes] == [(0, "mac-mini"), (1, "mac-mini")]
+    assert [names(lane.clips) for lane in lanes] == [
+        ["clip-00", "clip-02", "clip-04"],
+        ["clip-01", "clip-03"],
+    ]
+
+
+def test_zero_local_jobs_without_a_remote_still_runs_here() -> None:
+    lanes = plan_lanes(clips(2), local_jobs=0)
+    assert [(lane.host, names(lane.clips)) for lane in lanes] == [(None, ["clip-00", "clip-01"])]
+
+
 def test_one_lane_per_machine_splits_the_run_in_half() -> None:
     lanes = plan_lanes(clips(6), local_jobs=1, remote=Remote("mac-mini"))
     assert [names(lane.clips) for lane in lanes] == [
