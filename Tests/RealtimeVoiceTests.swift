@@ -175,7 +175,8 @@ private final class LoudnessScorer: RealtimeVoiceActivityScoring {
     }
 }
 
-/// Model double: a reply is `chunks` audio chunks 10 ms apart unless cancelled, then `toolCalls`.
+/// Model double: a reply is `chunks` audio chunks (200 ms of audio each) 10 ms apart unless
+/// cancelled, then `toolCalls`.
 private final class FakeVoiceEngine: RealtimeVoiceEngine, @unchecked Sendable {
     private let lock = NSLock()
     private var log: [String] = []
@@ -199,22 +200,24 @@ private final class FakeVoiceEngine: RealtimeVoiceEngine, @unchecked Sendable {
     func configure(instructions: String?, tools: [String]) throws { record("configure") }
     func beginUserTurn() throws { record("beginUserTurn") }
     func feedUserAudio(_ samples: [Float]) throws { record("feed") }
-    func finishUserTurn() throws { record("finishUserTurn") }
+    func finishUserTurn(speculative: Bool) throws { record(speculative ? "finishUserTurn:draft" : "finishUserTurn") }
+    func discardDraft() throws { record("discardDraft") }
     func addUserText(_ text: String) throws { record("text:\(text)") }
     func addToolOutput(_ output: String) throws { record("tool:\(output)") }
 
     func respond(
         voice: String?, isCancelled: @escaping () -> Bool,
-        onAudio: @escaping ([Float]) -> Void, onSpeech: @escaping (String) -> Void
+        onAudio: @escaping (Data) -> Void, onSpeech: @escaping (String) -> Void
     ) throws -> RealtimeVoiceReply {
         gpu?.wait()
+        record("respond:start")
         onSpeech("Hello.")
         for _ in 0 ..< chunks {
             if isCancelled() {
                 record("respond:cancelled")
                 return RealtimeVoiceReply(toolCalls: [])
             }
-            onAudio([Float](repeating: 0.1, count: 480))
+            onAudio(Data(count: 9_600))
             Thread.sleep(forTimeInterval: 0.01)
         }
         record("respond:done")
@@ -263,11 +266,12 @@ private func pcm(_ value: Float, seconds: Double) -> Data {
 
 private func makeSession(
     _ engine: FakeVoiceEngine,
+    turns: RealtimeTurnTaking = .vad(scorer: LoudnessScorer(), turnScorer: nil),
     captions: (@Sendable (@escaping @Sendable (String, [String: Any]) -> Void) -> any RealtimeCaptioning)? = nil
 ) -> (RealtimeVoiceSession, Wire) {
     let wire = Wire()
     let session = RealtimeVoiceSession(
-        engine: engine, scorer: LoudnessScorer(), turnScorer: nil, defaultVoice: "elena",
+        engine: engine, turnTaking: turns, defaultVoice: "elena",
         voiceExists: { $0 == "elena" },
         sendText: { wire.text($0) }, sendBinary: { wire.binary($0) }, makeCaptions: captions
     )
@@ -314,7 +318,128 @@ struct RealtimeVoiceSessionTests {
         #expect(Array(engine.calls.suffix(2)) == ["respond:cancelled", "beginUserTurn"])
         session.close()
     }
+}
 
+// MARK: - ATD turn taking
+
+/// ATD double: answers each chunk with the next scripted event and records whether the assistant
+/// was heard during it.
+private final class ScriptedTurns: RealtimeTurnEventSource, @unchecked Sendable {
+    private let lock = NSLock()
+    private var script: [AtdTurnToken]
+    private var heard: [Bool] = []
+
+    init(_ script: [AtdTurnToken]) {
+        self.script = script
+    }
+
+    func step(_ pcm: [Float], playing: Bool) throws -> AtdTurnToken {
+        lock.lock()
+        defer { lock.unlock() }
+        heard.append(playing)
+        return script.isEmpty ? .userSilent : script.removeFirst()
+    }
+
+    var playing: [Bool] {
+        lock.lock()
+        defer { lock.unlock() }
+        return heard
+    }
+}
+
+/// One ATD chunk of mic audio: the first carries the mel look-ahead.
+private func chunk(_ index: Int, loud: Bool = true) -> Data {
+    let count = AtdConfig.chunkSamples + (index == 0 ? AtdConfig.chunkOverhangSamples : 0)
+    return pcm16LittleEndian([Float](repeating: loud ? 0.3 : 0, count: count))
+}
+
+private func waitUntil(_ condition: () -> Bool) {
+    let deadline = Date().addingTimeInterval(5)
+    while !condition(), Date() < deadline { Thread.sleep(forTimeInterval: 0.005) }
+}
+
+@Suite("Realtime voice ATD turns")
+struct RealtimeVoiceAtdTests {
+    /// The user pauses, then goes on: the draft never reaches the wire, the conversation is rolled
+    /// back, and the turn goes on as one message with one answer.
+    @Test func resumedTurnDiscardsTheDraft() throws {
+        let engine = FakeVoiceEngine()
+        engine.chunks = 40
+        let turns = ScriptedTurns([
+            .userSpeaking, .turnTaken, .userSpeaking, .turnEndEager,
+            .turnResumed, .userSpeaking, .userSpeaking, .userSpeaking, .turnEndEager, .userSilent, .turnEnd,
+        ])
+        let (session, wire) = makeSession(engine, turns: .atd(turns))
+        for index in 0 ..< 4 { session.handle(binary: chunk(index)) }
+        waitUntil { engine.calls.contains("respond:start") }
+        let draftTypes = wire.types
+        session.handle(binary: chunk(4))
+        waitUntil { engine.calls.contains("discardDraft") }
+        for index in 5 ..< 11 { session.handle(binary: chunk(index, loud: index < 8)) }
+        session.waitUntilIdle()
+
+        #expect(wire.every("error").isEmpty)
+        #expect(!draftTypes.contains("response.created") && !draftTypes.contains("audio"))
+        let types = wire.types.filter { $0 != "audio" && $0 != "session.created" && $0 != "session.updated" }
+        #expect(types == [
+            "input_audio_buffer.speech_started", "input_audio_buffer.speech_stopped", "input_audio_buffer.committed",
+            "response.created", "response.output_audio_transcript.delta", "response.done",
+        ])
+        #expect((wire.every("response.done").first?["response"] as? [String: Any])?["status"] as? String == "completed")
+        // The first draft is cut and rolled back before the rest of the turn reaches the model.
+        let calls = engine.calls
+        let discard = try #require(calls.firstIndex(of: "discardDraft"))
+        #expect(Array(calls[..<discard].suffix(3)) == ["finishUserTurn:draft", "respond:start", "respond:cancelled"])
+        #expect(calls[discard...].contains("feed"))
+        #expect(calls.filter { $0.hasPrefix("finishUserTurn") } == ["finishUserTurn:draft", "finishUserTurn:draft"])
+        #expect(calls.last == "respond:done")
+        session.close()
+    }
+
+    /// The draft finished before the turn ended: at the end, it is committed and played as is.
+    @Test func endedTurnPlaysTheReadyDraft() throws {
+        let engine = FakeVoiceEngine()
+        let turns = ScriptedTurns([.userSpeaking, .turnTaken, .userSpeaking, .turnEndEager, .userSilent, .turnEnd])
+        let (session, wire) = makeSession(engine, turns: .atd(turns))
+        for index in 0 ..< 5 { session.handle(binary: chunk(index, loud: index < 3)) }
+        waitUntil { engine.calls.contains("respond:done") }
+        let beforeEnd = wire.types
+        session.handle(binary: chunk(5, loud: false))
+        session.waitUntilIdle()
+
+        #expect(beforeEnd.filter { $0 != "session.created" && $0 != "session.updated" } == ["input_audio_buffer.speech_started"])
+        let types = wire.types
+        let created = try #require(types.firstIndex(of: "response.created"))
+        #expect(types.firstIndex(of: "input_audio_buffer.committed").map { $0 < created } == true)
+        #expect(types[created...].filter { $0 == "audio" }.count == 3)
+        #expect(types.last == "response.done")
+        #expect((wire.every("response.done").first?["response"] as? [String: Any])?["status"] as? String == "completed")
+        #expect(engine.calls.filter { $0.hasPrefix("finishUserTurn") || $0.hasPrefix("respond") }
+            == ["finishUserTurn:draft", "respond:start", "respond:done"])
+        session.close()
+    }
+
+    /// "Uh-huh" over the assistant: the ATD hears it as playing, and the reply plays on.
+    @Test func backchannelWhilePlayingKeepsTheReply() throws {
+        let engine = FakeVoiceEngine()
+        engine.chunks = 30
+        let turns = ScriptedTurns([.userSpeaking, .turnTaken, .userSpeaking, .turnEnd, .userSilent, .backchannel])
+        let (session, wire) = makeSession(engine, turns: .atd(turns))
+        for index in 0 ..< 4 { session.handle(binary: chunk(index, loud: index < 3)) }
+        waitUntil { wire.types.contains("audio") }
+        session.handle(binary: chunk(4, loud: false))
+        session.handle(binary: chunk(5))
+        session.waitUntilIdle()
+
+        #expect(Array(turns.playing.suffix(2)) == [true, true])
+        #expect(wire.every("input_audio_buffer.speech_started").count == 1)
+        #expect(wire.types.filter { $0 == "audio" }.count == 30)
+        #expect((wire.every("response.done").first?["response"] as? [String: Any])?["status"] as? String == "completed")
+        session.close()
+    }
+}
+
+extension RealtimeVoiceSessionTests {
     /// The cut reply is still waiting for the GPU when the interrupting turn commits.
     @Test func aCancelledReplyDoesNotBlockTheNextTurnsReply() throws {
         let engine = FakeVoiceEngine()

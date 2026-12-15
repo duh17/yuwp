@@ -2,33 +2,57 @@ import FishRealtime
 import Foundation
 import YuwpRealtimeSupport
 
-// One OpenAI Realtime speech-to-speech session (`/v1/realtime` on the Drama 3 server): the
-// Fish Realtime1 Thinker listens and answers, Drama 3 speaks. Server VAD (or semantic VAD)
-// takes turns; the user's speech is fed to the Thinker in 1 s blocks while they talk. When the
-// client asks for transcription, the same turn audio also goes to `RealtimeCaptioning` for live
-// captions, which are display only.
+// One OpenAI Realtime speech-to-speech session (`/v1/realtime` on `yuwp-tts serve --realtime`):
+// the Fish Realtime1 Thinker listens and answers, a TTS server speaks. The Realtime1-Mini-ATD
+// takes turns (or Silero server VAD / Smart Turn semantic VAD); the user's speech is fed to the
+// Thinker in 1 s blocks while they talk. When the client asks for transcription, the same turn
+// audio also goes to `RealtimeCaptioning` for live captions, which are display only.
 //
-// The socket reader runs `handle`: VAD and event bookkeeping happen there, under `lock`.
-// Model work runs in order on the session's serial `worker` queue through the engine. Every
-// event and audio frame goes out under `lock`, so once a barge-in has cancelled a response under
-// that lock, none of its audio follows `speech_started`.
+// With the ATD, an eager end of turn drafts the reply in silence: the user's message is finished,
+// the reply decodes and its first sentences are synthesized, but no event or audio goes out. A
+// resumed turn discards the draft and rolls the conversation back; the end of the turn commits it:
+// `speech_stopped`, `committed` and the response events go out, then the audio it already has.
+//
+// The socket reader runs `handle`: VAD and event bookkeeping happen there, under `lock`. ATD
+// chunks are stepped in order on `turnQueue` and their decisions applied under `lock`. Model work
+// runs in order on the session's serial `worker` queue through the engine. Every event and audio
+// frame goes out under `lock`, so once a barge-in has cancelled a response under that lock, none
+// of its audio follows `speech_started`.
 
 /// The model side of a session. Called only on the session's worker queue.
 protocol RealtimeVoiceEngine: AnyObject {
     func configure(instructions: String?, tools: [String]) throws
     func beginUserTurn() throws
     func feedUserAudio(_ samples: [Float]) throws
-    func finishUserTurn() throws
+    /// Ends the user's spoken message. `speculative`: the reply that follows is a draft, which
+    /// `discardDraft` can take back.
+    func finishUserTurn(speculative: Bool) throws
+    /// Undoes a speculative `finishUserTurn` and the draft reply after it: the spoken message is
+    /// open again and the conversation is as it was.
+    func discardDraft() throws
     func addUserText(_ text: String) throws
     func addToolOutput(_ output: String) throws
-    /// Decodes and speaks one reply; `onAudio` gets 24 kHz mono samples, `onSpeech` each sentence
-    /// as it starts. Stops soon after `isCancelled` turns true, keeping what was said.
+    /// Decodes and speaks one reply; `onAudio` gets 24 kHz mono PCM16, `onSpeech` each sentence
+    /// as its audio starts. Stops soon after `isCancelled` turns true, keeping what was said.
     func respond(
         voice: String?,
         isCancelled: @escaping () -> Bool,
-        onAudio: @escaping ([Float]) -> Void,
+        onAudio: @escaping (Data) -> Void,
         onSpeech: @escaping (String) -> Void
     ) throws -> RealtimeVoiceReply
+}
+
+/// The ATD of one socket: one decoded turn event per 320 ms chunk. Called in order, off the socket thread.
+protocol RealtimeTurnEventSource: AnyObject {
+    /// `pcm` is 16 kHz mono: `AtdConfig.chunkSamples + AtdConfig.chunkOverhangSamples` samples for
+    /// the first chunk, `AtdConfig.chunkSamples` after.
+    func step(_ pcm: [Float], playing: Bool) throws -> AtdTurnToken
+}
+
+/// How a session takes turns.
+enum RealtimeTurnTaking {
+    case vad(scorer: any RealtimeVoiceActivityScoring, turnScorer: (any RealtimeTurnCompletionScoring)?)
+    case atd(any RealtimeTurnEventSource)
 }
 
 struct RealtimeVoiceReply {
@@ -229,7 +253,7 @@ struct RealtimeVoiceConfig: Equatable {
             config.voice = voice
         } else {
             return .init(
-                "Unknown voice \(raw as? String ?? ""). Use a saved Yuwp voice with reference audio (GET /v1/voices).",
+                "Unknown voice \(raw as? String ?? ""). Use a voice the TTS server lists (GET /v1/audio/voices on it).",
                 code: "invalid_voice", param: param
             )
         }
@@ -335,28 +359,49 @@ func realtimeToolArguments(_ call: Realtime1ToolCall, types: [String: String]) -
 
 final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
     private static let sampleRate = 16_000
+    /// Audio before an ATD turn's first voiced chunk that still belongs to the turn.
+    private static let turnPrefixSamples = AtdConfig.chunkSamples
+    /// Audio kept outside a turn for its start: the ATD opens a turn a chunk or two after the first word.
+    private static let preTurnSamples = 3 * sampleRate
+    /// Quiet ATD chunks that end a voiced stretch outside a turn.
+    private static let onsetQuietChunks = 3
+    /// Non-voice ATD chunks that close a turn the ATD itself does not hold (one a backchannel opened
+    /// while the assistant was idle); its own silence timeout closes the others sooner.
+    private static let turnTimeoutChunks = 8
 
     private final class Response: @unchecked Sendable {
+        enum Held {
+            case transcript(String)
+            case audio(Data)
+        }
+
         let id = "resp_" + RealtimeWire.randomID()
         let itemID = "item_" + RealtimeWire.randomID()
         let metadata: Any
         let voice: String?
-        /// Guarded by the session's `lock`.
+        /// Everything below is guarded by the session's `lock`.
         var cancelled = false
-        /// Sentences spoken so far; guarded by the session's `lock`.
+        /// Sentences spoken so far.
         var spoken: [String] = []
-        /// `response.done` went out; guarded by the session's `lock`.
+        /// `response.done` went out.
         var finished = false
+        var sentAudio = false
+        /// A draft not committed yet: what it says waits here.
+        var held: [Held]?
+        /// A draft thrown away: it never shows on the wire.
+        var discarded = false
+        /// How a draft ended before its commit.
+        var outcome: (reply: RealtimeVoiceReply?, failure: Error?)?
 
-        init(metadata: Any, voice: String?) {
+        init(metadata: Any, voice: String?, draft: Bool = false) {
             self.metadata = metadata
             self.voice = voice
+            held = draft ? [] : nil
         }
     }
 
     private let engine: any RealtimeVoiceEngine
-    private let scorer: any RealtimeVoiceActivityScoring
-    private let turnScorer: (any RealtimeTurnCompletionScoring)?
+    private let turnTaking: RealtimeTurnTaking
     private let sendText: @Sendable (String) -> Void
     private let sendBinary: @Sendable (Data) -> Void
     private let voiceExists: (String) -> Bool
@@ -366,6 +411,7 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
     private let makeCaptions: (@Sendable (@escaping @Sendable (String, [String: Any]) -> Void) -> any RealtimeCaptioning)?
     private let sessionID = "sess_" + RealtimeWire.randomID()
     private let worker = DispatchQueue(label: "yuwp.realtime.voice")
+    private let turnQueue = DispatchQueue(label: "yuwp.realtime.turns")
 
     /// Guards everything below and every send.
     private let lock = NSLock()
@@ -383,14 +429,38 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
     private var captions: (any RealtimeCaptioning)?
     /// Function calls this session's responses made, by call ID.
     private var callIDs: Set<String> = []
+    /// When the reply audio sent so far ends playing on the client: 24 kHz from its first byte, as
+    /// Oppi's adapter estimates it. The ATD hears the assistant as playing until then.
+    private var playoutEnd = Date.distantPast
+
+    // ATD turn taking.
+    /// 16 kHz audio not yet in a chunk.
+    private var chunkBuffer: [Float] = []
+    private var chunksQueued = 0
+    /// Audio whose turn decision is applied: the turn timeline, in samples.
+    private var decidedSamples = 0
+    /// The latest audio outside a turn, ending at `decidedSamples`.
+    private var preTurn: [Float] = []
+    /// Where the current voiced stretch outside a turn began.
+    private var voiceStartSample: Int?
+    private var onsetQuiet = 0
+    private var turnQuiet = 0
+    /// The reply drafted at an eager end of turn, until the turn resumes or ends.
+    private var draft: Response?
+    /// Where the draft's user audio ends.
+    private var draftEndSample = 0
+    /// Turn audio that arrived after the draft began: the Thinker gets it only if the turn resumes.
+    private var heldTurnAudio: [Float] = []
+    private var turnStepFailed = false
+    /// Chunk arrival to applied decision, for the turn's log line.
+    private var decisionLags: [Double] = []
 
     /// Worker-only: the open user turn failed, so its remaining audio is dropped.
     private var userTurnFailed = false
 
     init(
         engine: any RealtimeVoiceEngine,
-        scorer: any RealtimeVoiceActivityScoring,
-        turnScorer: (any RealtimeTurnCompletionScoring)?,
+        turnTaking: RealtimeTurnTaking,
         defaultVoice: String?,
         voiceExists: @escaping (String) -> Bool,
         sendText: @escaping @Sendable (String) -> Void,
@@ -399,8 +469,7 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
         log: @escaping @Sendable (String) -> Void = { _ in }
     ) {
         self.engine = engine
-        self.scorer = scorer
-        self.turnScorer = turnScorer
+        self.turnTaking = turnTaking
         self.defaultVoice = defaultVoice
         self.voiceExists = voiceExists
         self.sendText = sendText
@@ -422,12 +491,15 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
         lock.lock()
         closed = true
         activeResponse?.cancelled = true
+        draft?.cancelled = true
+        draft?.discarded = true
         captions?.close()
         captions = nil
         lock.unlock()
     }
 
     func waitUntilIdle() {
+        turnQueue.sync {}
         worker.sync {}
     }
 
@@ -480,8 +552,12 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
 
     private func updateSession(_ event: [String: Any], clientEventID: String?) {
         let updated: RealtimeVoiceConfig
+        let semanticVADAvailable = switch turnTaking {
+        case .vad(_, let turnScorer): turnScorer != nil
+        case .atd: true
+        }
         switch RealtimeVoiceConfig.applying(
-            update: event, to: config, semanticVADAvailable: turnScorer != nil, voiceExists: voiceExists
+            update: event, to: config, semanticVADAvailable: semanticVADAvailable, voiceExists: voiceExists
         ) {
         case .success(let next): updated = next
         case .failure(let error):
@@ -565,7 +641,18 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
         let wire = RealtimeWire.samples(pcm16: data)
         let samples = config.inputRate == 24_000 ? resampler.process(wire) : wire
         guard !samples.isEmpty else { return }
-        let events = tracker.ingest(samples, scorer: scorer) { [turnScorer, log] audio, silence in
+        switch turnTaking {
+        case .vad(let scorer, let turnScorer):
+            trackVoiceActivity(samples, scorer: scorer, turnScorer: turnScorer)
+        case .atd(let source):
+            queueTurnChunks(samples, source: source)
+        }
+    }
+
+    private func trackVoiceActivity(
+        _ samples: [Float], scorer: any RealtimeVoiceActivityScoring, turnScorer: (any RealtimeTurnCompletionScoring)?
+    ) {
+        let events = tracker.ingest(samples, scorer: scorer) { [log] audio, silence in
             guard let turnScorer else { return nil }
             do { return try turnScorer.completionProbability(audio) } catch {
                 log("Realtime semantic VAD: Smart Turn failed after \(silence * 1_000 / Self.sampleRate) ms silence: \(error)")
@@ -577,21 +664,169 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
             case .speechStarted(let startSample):
                 userSpeechStarted(atSample: startSample)
             case .audio(let audio):
-                captions?.append(audio)
-                feedBuffer.append(contentsOf: audio)
-                if feedBuffer.count >= Self.sampleRate { flushFeed() }
+                routeTurnAudio(audio)
             case .speechStopped(let endSample):
-                userSpeechStopped(atSample: endSample)
+                commitTurn(endSample: endSample)
             case .turnPending, .turnResumed:
                 break
             }
         }
     }
 
+    /// Cuts the audio into ATD chunks, each stepped in order with whether the assistant is heard now.
+    private func queueTurnChunks(_ samples: [Float], source: any RealtimeTurnEventSource) {
+        chunkBuffer.append(contentsOf: samples)
+        while true {
+            let size = chunksQueued == 0 ? AtdConfig.chunkSamples + AtdConfig.chunkOverhangSamples : AtdConfig.chunkSamples
+            guard chunkBuffer.count >= size else { return }
+            let chunk = Array(chunkBuffer[..<size])
+            chunkBuffer.removeFirst(size)
+            chunksQueued += 1
+            let arrived = Date()
+            let playing = arrived < playoutEnd
+            turnQueue.async { [self] in stepTurn(chunk, playing: playing, arrived: arrived, source: source) }
+        }
+    }
+
+    /// Turn queue: one ATD chunk, then its decision.
+    private func stepTurn(_ chunk: [Float], playing: Bool, arrived: Date, source: any RealtimeTurnEventSource) {
+        var token = AtdTurnToken.userSilent
+        var failure: Error?
+        do { token = try source.step(chunk, playing: playing) } catch { failure = error }
+        lock.lock()
+        defer { lock.unlock() }
+        guard !closed else { return }
+        if let failure, !turnStepFailed {
+            // Logged once: every later chunk counts as silence.
+            turnStepFailed = true
+            log("Turn detection failed: \(failure)")
+            emitError(.init("Turn detection failed: \(failure.localizedDescription)", code: "server_error"), clientEventID: nil)
+        }
+        decisionLags.append(Date().timeIntervalSince(arrived))
+        applyTurnEvent(token, chunk: chunk, playing: playing)
+    }
+
+    /// One chunk's ATD decision: its audio joins the open turn (or waits before one), then the event
+    /// acts. Call with `lock` held.
+    private func applyTurnEvent(_ token: AtdTurnToken, chunk: [Float], playing: Bool) {
+        let chunkStart = decidedSamples
+        decidedSamples += chunk.count
+        let wasOpen = userItemID != nil
+        if wasOpen {
+            routeTurnAudio(chunk)
+        } else {
+            preTurn.append(contentsOf: chunk)
+            if preTurn.count > Self.preTurnSamples { preTurn.removeFirst(preTurn.count - Self.preTurnSamples) }
+            if token.isVoice {
+                if voiceStartSample == nil { voiceStartSample = chunkStart }
+                onsetQuiet = 0
+            } else if voiceStartSample != nil {
+                onsetQuiet += 1
+                if onsetQuiet >= Self.onsetQuietChunks { voiceStartSample = nil }
+            }
+        }
+        if token != .userSilent, token != .userSpeaking {
+            log(String(format: "atd: %@ at %.2f s%@", token.rawValue, Double(decidedSamples) / Double(Self.sampleRate), playing ? " (playing)" : ""))
+        }
+        switch token {
+        case .turnTaken:
+            if !wasOpen { openTurn(chunkStart: chunkStart) }
+        case .backchannel:
+            // Over the assistant it is only an acknowledgment; otherwise the user took the floor.
+            if !wasOpen, !playing { openTurn(chunkStart: chunkStart) }
+        case .turnEndEager:
+            if wasOpen || openVoicedTurn(chunkStart: chunkStart), draft == nil { startDraft() }
+        case .turnResumed:
+            if wasOpen {
+                resumeTurn()
+            } else {
+                _ = openVoicedTurn(chunkStart: chunkStart)
+            }
+        case .turnEnd:
+            if wasOpen || openVoicedTurn(chunkStart: chunkStart) {
+                commitTurn(endSample: draft == nil ? decidedSamples : draftEndSample)
+            }
+        case .userSilent, .userSpeaking, .thirdParty:
+            guard wasOpen else { break }
+            if token.isVoice {
+                turnQuiet = 0
+            } else {
+                turnQuiet += 1
+                if turnQuiet >= Self.turnTimeoutChunks { commitTurn(endSample: draft == nil ? decidedSamples : draftEndSample) }
+            }
+        }
+    }
+
+    /// An end-of-turn event outside a session turn opens one only when the user spoke since the last.
+    private func openVoicedTurn(chunkStart: Int) -> Bool {
+        guard voiceStartSample != nil else { return false }
+        openTurn(chunkStart: chunkStart)
+        return true
+    }
+
+    /// Opens an ATD turn from just before its first voiced chunk; the audio since then joins it.
+    private func openTurn(chunkStart: Int) {
+        let onset = voiceStartSample ?? chunkStart
+        let start = max(decidedSamples - preTurn.count, onset - Self.turnPrefixSamples)
+        let audio = Array(preTurn.suffix(decidedSamples - start))
+        preTurn.removeAll(keepingCapacity: true)
+        voiceStartSample = nil
+        onsetQuiet = 0
+        turnQuiet = 0
+        userSpeechStarted(atSample: start)
+        routeTurnAudio(audio)
+    }
+
+    /// Audio of the open turn: to the captions, and to the Thinker unless a draft holds the turn.
+    private func routeTurnAudio(_ audio: [Float]) {
+        captions?.append(audio)
+        if draft != nil {
+            heldTurnAudio.append(contentsOf: audio)
+        } else {
+            feedBuffer.append(contentsOf: audio)
+            if feedBuffer.count >= Self.sampleRate { flushFeed() }
+        }
+    }
+
+    /// Eager end of turn: the user's message ends here for a draft reply, which says nothing yet.
+    private func startDraft() {
+        flushFeed()
+        let response = Response(metadata: NSNull(), voice: config.voice ?? defaultVoice, draft: true)
+        draft = response
+        draftEndSample = decidedSamples
+        log(String(format: "stage: atd_eager=%.1f", Date().timeIntervalSince1970 * 1_000))
+        worker.async { [self] in
+            if !userTurnFailed {
+                do { try engine.finishUserTurn(speculative: true) } catch {
+                    userTurnFailed = true
+                    emitFromWorker(error)
+                }
+            }
+            run(response)
+        }
+    }
+
+    /// The user went on after an eager end: the draft goes, and so does the conversation it changed;
+    /// the audio since the draft began continues the same message.
+    private func resumeTurn() {
+        guard let draft else { return }
+        draft.cancelled = true
+        draft.discarded = true
+        self.draft = nil
+        log(String(format: "stage: draft_discarded=%.1f", Date().timeIntervalSince1970 * 1_000))
+        worker.async { [self] in
+            do { try engine.discardDraft() } catch { emitFromWorker(error) }
+        }
+        feedBuffer.append(contentsOf: heldTurnAudio)
+        heldTurnAudio.removeAll(keepingCapacity: true)
+        if feedBuffer.count >= Self.sampleRate { flushFeed() }
+    }
+
     /// The user started talking: a reply in progress stops at once (barge-in) and a new user
     /// message opens.
     private func userSpeechStarted(atSample startSample: Int) {
         if let response = activeResponse { response.cancelled = true }
+        playoutEnd = .distantPast
         let itemID = "item_" + RealtimeWire.randomID()
         userItemID = itemID
         feedBuffer.removeAll(keepingCapacity: true)
@@ -622,11 +857,17 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
         }
     }
 
-    private func userSpeechStopped(atSample endSample: Int) {
+    /// The user's turn ends at `endSample`: it is committed and answered, by the draft when there is one.
+    private func commitTurn(endSample: Int) {
         guard let itemID = userItemID else { return }
-        flushFeed()
+        let committedDraft = draft
+        if committedDraft == nil { flushFeed() }
         userItemID = nil
-        log(String(format: "stage: speech_stopped=%.1f", Date().timeIntervalSince1970 * 1_000))
+        let lags = decisionLags.map { $0 * 1_000 }
+        decisionLags.removeAll()
+        log(String(format: "stage: speech_stopped=%.1f draft=%d", Date().timeIntervalSince1970 * 1_000, committedDraft == nil ? 0 : 1)
+            + (lags.isEmpty ? "" : String(format: "; ATD %d chunks, decision lag mean %.0f ms, max %.0f ms",
+                                         lags.count, lags.reduce(0, +) / Double(lags.count), lags.max() ?? 0)))
         emit("input_audio_buffer.speech_stopped", ["audio_end_ms": endSample * 1_000 / Self.sampleRate, "item_id": itemID])
         emit("input_audio_buffer.committed", [
             "previous_item_id": lastCommittedItemID.map { $0 as Any } ?? NSNull(),
@@ -634,14 +875,20 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
         ])
         lastCommittedItemID = itemID
         captions?.endTurn()
+        if let committedDraft {
+            draft = nil
+            heldTurnAudio.removeAll(keepingCapacity: true)
+            commitDraft(committedDraft)
+            return
+        }
         worker.async { [self] in
             guard !userTurnFailed else { return }
-            do { try engine.finishUserTurn() } catch {
+            do { try engine.finishUserTurn(speculative: false) } catch {
                 userTurnFailed = true
                 emitFromWorker(error)
             }
         }
-        // Server VAD answers every turn it commits.
+        // Every committed turn gets a response.
         requestResponse(metadata: NSNull(), clientEventID: nil)
     }
 
@@ -668,6 +915,49 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
         worker.async { [self] in run(response) }
     }
 
+    /// The draft becomes the turn's response: created now, then what it has said so far, then
+    /// the rest as it comes. Call with `lock` held.
+    private func commitDraft(_ response: Response) {
+        if let active = activeResponse { finish(active, reply: nil, failure: nil) }
+        activeResponse = response
+        emit("response.created", ["response": responseJSON(response, status: "in_progress", output: [])])
+        let held = response.held ?? []
+        response.held = nil
+        for item in held {
+            switch item {
+            case .transcript(let delta): emitTranscript(response, delta)
+            case .audio(let pcm): sendAudio(response, pcm)
+            }
+        }
+        if let outcome = response.outcome { finish(response, reply: outcome.reply, failure: outcome.failure) }
+    }
+
+    /// Call with `lock` held.
+    private func emitTranscript(_ response: Response, _ delta: String) {
+        emit("response.output_audio_transcript.delta", [
+            "response_id": response.id, "item_id": response.itemID,
+            "output_index": 0, "content_index": 0, "delta": delta,
+        ])
+    }
+
+    /// Call with `lock` held.
+    private func sendAudio(_ response: Response, _ pcm: Data) {
+        let now = Date()
+        if !response.sentAudio {
+            response.sentAudio = true
+            log(String(format: "stage: first_socket_audio=%.1f", now.timeIntervalSince1970 * 1_000))
+        }
+        playoutEnd = max(playoutEnd, now).addingTimeInterval(Double(pcm.count) / Double(2 * RealtimeVoiceConfig.outputRate))
+        if config.outputBinary {
+            sendBinary(pcm)
+        } else {
+            emit("response.output_audio.delta", [
+                "response_id": response.id, "item_id": response.itemID,
+                "output_index": 0, "content_index": 0, "delta": pcm.base64EncodedString(),
+            ])
+        }
+    }
+
     private func responseJSON(_ response: Response, status: String, output: [[String: Any]]) -> [String: Any] {
         [
             "id": response.id,
@@ -682,7 +972,6 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
     private func run(_ response: Response) {
         var reply: RealtimeVoiceReply?
         var failure: Error?
-        var sentAudio = false
         if !userTurnFailed {
             do {
                 reply = try engine.respond(
@@ -692,22 +981,14 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
                         defer { lock.unlock() }
                         return response.cancelled || closed
                     },
-                    onAudio: { [self] samples in
+                    onAudio: { [self] pcm in
                         lock.lock()
                         defer { lock.unlock() }
                         guard !response.cancelled, !closed else { return }
-                        if !sentAudio {
-                            sentAudio = true
-                            log(String(format: "stage: first_socket_audio=%.1f", Date().timeIntervalSince1970 * 1_000))
-                        }
-                        let pcm = pcm16LittleEndian(samples)
-                        if config.outputBinary {
-                            sendBinary(pcm)
+                        if response.held != nil {
+                            response.held?.append(.audio(pcm))
                         } else {
-                            emit("response.output_audio.delta", [
-                                "response_id": response.id, "item_id": response.itemID,
-                                "output_index": 0, "content_index": 0, "delta": pcm.base64EncodedString(),
-                            ])
+                            sendAudio(response, pcm)
                         }
                     },
                     onSpeech: { [self] text in
@@ -715,10 +996,12 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
                         defer { lock.unlock() }
                         guard !response.cancelled, !closed else { return }
                         response.spoken.append(text)
-                        emit("response.output_audio_transcript.delta", [
-                            "response_id": response.id, "item_id": response.itemID,
-                            "output_index": 0, "content_index": 0, "delta": (response.spoken.count > 1 ? " " : "") + text,
-                        ])
+                        let delta = (response.spoken.count > 1 ? " " : "") + text
+                        if response.held != nil {
+                            response.held?.append(.transcript(delta))
+                        } else {
+                            emitTranscript(response, delta)
+                        }
                     }
                 )
             } catch {
@@ -731,9 +1014,17 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
         finish(response, reply: reply, failure: failure)
     }
 
-    /// `response.done`, once per response. Call with `lock` held.
+    /// `response.done`, once per response; a draft's waits for its commit. Call with `lock` held.
     private func finish(_ response: Response, reply: RealtimeVoiceReply?, failure: Error?) {
         guard !response.finished else { return }
+        if response.discarded {
+            response.finished = true
+            return
+        }
+        if response.held != nil {
+            response.outcome = (reply, failure)
+            return
+        }
         response.finished = true
         if activeResponse === response { activeResponse = nil }
         if let failure { emitError(.init(failure.localizedDescription, code: "response_failed"), clientEventID: nil) }

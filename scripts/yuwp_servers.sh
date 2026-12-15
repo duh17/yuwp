@@ -11,6 +11,9 @@
 #   :7938  TTS Fish Drama 3    on demand, spawned by the Pi voice extension
 #                              (voice.ts). Everything reuses the running server;
 #                              a second spawn loses the port and exits.
+#   :7939  Fish Live Voice     `yuwp-tts serve --realtime`, started by hand: the
+#                              Thinker and ATD load on the first call and unload
+#                              when idle; speech comes from :7937.
 #
 # Anything else that listens on a Yuwp port, or any yuwp-asr/yuwp-tts process
 # listening off-lane, is a violation and makes this script exit 1.
@@ -29,7 +32,7 @@ esac
 APP_TTS="/Applications/Yuwp.app/Contents/MacOS/yuwp-tts"
 APP_ASR="/Applications/Yuwp.app/Contents/MacOS/yuwp-asr"
 TTS_AGENT="gui/$(id -u)/com.yuwp.tts"
-CANON_PORTS="7936 7937 7938"
+CANON_PORTS="7936 7937 7938 7939"
 
 problems=0
 
@@ -106,6 +109,18 @@ else
     case "$drama_path" in
         *yuwp-tts*) report 7938 tts-drama3 "voice extension (on demand)" "$drama_path (pid $drama_pid)" OK "$(info_field 7938 backend)" ;;
         *) report 7938 tts-drama3 "voice extension (on demand)" "${drama_path:-unknown} (pid $drama_pid)" STRAY "not a yuwp-tts server" ;;
+    esac
+fi
+
+# --- :7939 Fish Live Voice, by hand ------------------------------------------
+live_pid=$(listener_pid 7939)
+if [ -z "$live_pid" ]; then
+    report 7939 fish-live-voice "by hand (serve --realtime)" "not running" IDLE "yuwp-tts serve --realtime --transport http --port 7939"
+else
+    live_path=$(proc_path "$live_pid")
+    case "$live_path" in
+        *yuwp-tts*) report 7939 fish-live-voice "by hand (serve --realtime)" "$live_path (pid $live_pid)" OK "models loaded: $(info_field 7939 models_loaded)" ;;
+        *) report 7939 fish-live-voice "by hand (serve --realtime)" "${live_path:-unknown} (pid $live_pid)" STRAY "not a yuwp-tts server" ;;
     esac
 fi
 

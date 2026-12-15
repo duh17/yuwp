@@ -34,6 +34,12 @@ struct TTSTestOptions {
     var thinkerPath: String?
     /// Live voice captions: yuwp-asr's realtime transcription socket.
     var captionsEndpoint: String?
+    /// `serve --realtime`: only the speech-to-speech socket, no TTS model.
+    var realtime = false
+    var atdPath: String?
+    var turnDetector: String?
+    var ttsEndpoint: String?
+    var idleUnloadSeconds: Double?
     var bits: Int?
     var seed: UInt64?
     var nfe: Int?
@@ -93,6 +99,9 @@ func parseOptions(_ args: [String]) -> TTSTestOptions {
             print("""
             Usage: yuwp-tts --model <model-dir> [options]
                    yuwp-tts serve --transport http --model <model-dir> [--host 127.0.0.1] [--port 7937]
+                   yuwp-tts serve --realtime --transport http --port 7939 [--thinker <dir>] [--atd <dir>]
+                                  [--tts-endpoint http://127.0.0.1:7937] [--voice elena] [--turn-detector atd|vad]
+                                  [--idle-unload-seconds 600] [--captions-endpoint ws://127.0.0.1:7936/v1/realtime?intent=transcription]
                    yuwp-tts convert-auk --src <AuK-Flash-or-AuK-dir> --thinker-src <Qwen2.5-Omni-3B or auk-flash-mlx> --out <mlx-dir>
                    yuwp-tts convert-drama3 --src <fishaudio/drama-3 dir> --out <mlx-dir> [--bits 8|4]
                    yuwp-tts convert-realtime1 --src <fishaudio/realtime1-mini-thinker dir> --out <mlx-dir> [--bits 8|4]
@@ -1125,6 +1134,11 @@ func parseServeOptions(_ args: [String]) -> TTSTestOptions {
         case "--gen-seconds": options.genSeconds = takeValue().flatMap(Double.init)
         case "--thinker", "--qwen": options.thinkerPath = takeValue()
         case "--captions-endpoint": options.captionsEndpoint = takeValue()
+        case "--realtime": options.realtime = true
+        case "--atd": options.atdPath = takeValue()
+        case "--turn-detector": options.turnDetector = takeValue()
+        case "--tts-endpoint": options.ttsEndpoint = takeValue()
+        case "--idle-unload-seconds": options.idleUnloadSeconds = takeValue().flatMap(Double.init)
         case "--bits": options.bits = takeValue().flatMap(Int.init)
         case "--seed": options.seed = takeValue().flatMap(UInt64.init)
         case "--nfe": options.nfe = takeValue().flatMap(Int.init)
@@ -1176,11 +1190,15 @@ func runServe(_ args: [String]) async throws {
     // launchd-supervised server dies, and a fully buffered stdout hid that until exit.
     setvbuf(stdout, nil, _IOLBF, 0)
     let options = parseServeOptions(args)
-    guard let modelPath = options.modelPath else {
-        throw AudioGenerationError.invalidInput("serve requires --model <model-dir>")
-    }
     if options.transport == "http" {
         try requirePortAvailable(host: options.host, port: options.port)
+    }
+    if options.realtime {
+        try runRealtimeServe(options: options)
+        return
+    }
+    guard let modelPath = options.modelPath else {
+        throw AudioGenerationError.invalidInput("serve requires --model <model-dir> (or --realtime)")
     }
 
     let backend = detectTTSBackend(at: URL(fileURLWithPath: modelPath).standardizedFileURL)

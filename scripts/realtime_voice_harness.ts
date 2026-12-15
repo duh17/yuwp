@@ -1,13 +1,14 @@
 #!/usr/bin/env bun
-// Drives speech-to-speech calls against a running `yuwp-tts serve` (Drama 3 model) on
+// Drives speech-to-speech calls against a running `yuwp-tts serve --realtime` on
 // /v1/realtime, sending exactly what Oppi's Live Voice adapter sends (grok-live-voice.ts):
 // session.update with binary PCM both ways, a top-level voice, a delegate_to_pi tool,
 // `[Pi says]` items and response.create with metadata. The mic is simulated: 16 kHz PCM paced
 // in real time, silence between the spoken WAVs.
 //
-//   scripts/realtime_voice_harness.ts --url ws://127.0.0.1:17938/v1/realtime \
+//   scripts/realtime_voice_harness.ts --url ws://127.0.0.1:17939/v1/realtime \
 //     --question q1.wav --delegate q2.wav --story q3.wav --interrupt q4.wav \
 //     [--voice <saved voice>] [--short a.wav,b.wav,...] [--server-log <file>] [--out /tmp/dir] [--no-captions 1]
+//     [--only-short 1] [--cutoff cut-a.wav,full-b.wav,...] [--tts-url http://127.0.0.1:17937]
 //
 // Steps: (a) question -> spoken reply; (b) delegated request -> delegate_to_pi call ->
 // function_call_output, then a `[Pi says]` item + response.create -> spoken; (c) barge-in while
@@ -15,7 +16,10 @@
 // `[Pi says]` item sent while the user is still talking; (f) a barge-in on a reply still waiting
 // for the GPU (a long speech job holds it), then the new turn at once; (g) a browser upgrade from
 // another origin is refused; (h) with --short, a call of many short turns: first audio per turn,
-// and with --server-log the server's memory footprint and reply prefill per turn.
+// and with --server-log the server's memory footprint and reply prefill per turn; (i) with
+// --cutoff, clips with a pause mid-thought (`cut-*`) or a finished sentence (`full-*`), each
+// followed by silence: commits before the speech ended (a reply cut in), cancelled replies,
+// drafts the server discarded, and first audio after the true end. --only-short skips (a)-(g).
 // Turns in (a) and (h) also report their live captions (input_audio_transcription.updated /
 // .completed): the text, what showed before the turn's commit, and when it arrived.
 // Each reply's audio is saved as a 24 kHz WAV; numbers go to stdout as JSON.
@@ -132,7 +136,7 @@ class Call {
         return;
       }
       const event = JSON.parse(message.data) as Event;
-      this.log.push({ t: now(), type: event.type, detail: event.type === "error" ? event.error : undefined });
+      this.log.push({ t: now(), type: event.type, detail: event.type === "error" ? event.error : event.type === "response.done" ? event.response?.status : undefined });
       if (event.type === "error") {
         this.errors.push(event.error);
         console.error(`${name} server error:`, JSON.stringify(event.error));
@@ -308,6 +312,7 @@ async function upgradeStatus(origin: string): Promise<string> {
 
 const results: Record<string, unknown> = { url };
 
+if (!args.has("only-short")) {
 // (g) a page from another origin cannot open the socket.
 results.g_cross_origin_upgrade = await upgradeStatus("https://evil.example");
 
@@ -432,10 +437,10 @@ call.startMic();
 
 // (f) barge-in on a reply still waiting for the GPU, then the interrupting turn at once.
 {
-  // A long /v1/audio/speech job holds the GPU gate the sockets share.
+  // A long /v1/audio/speech job on the TTS server holds its synthesis gate, so the reply's speech waits.
   const story = Array.from({ length: 6 }, () => "The lighthouse keeper climbed the spiral stairs every evening, "
     + "lit the great lamp, and watched the ships pass safely through the narrow channel below the cliffs.").join(" ");
-  const otherDone = fetch(url.replace(/^ws/, "http").replace("/v1/realtime", "/v1/audio/speech"), {
+  const otherDone = fetch(`${args.get("tts-url") ?? "http://127.0.0.1:17937"}/v1/audio/speech`, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ input: story, ...(voice ? { voice } : {}) }),
   }).then((r) => r.arrayBuffer());
@@ -469,6 +474,7 @@ call.startMic();
 
 call.close();
 results.events = call.log.map((e) => `${ms(e.t)} ${e.type}`);
+}
 
 // (h) many short turns in one call, once per --short-silence (Oppi's 1500 ms by default).
 /** Milliseconds of near-silence at the end of a WAV: the true end of speech is that much earlier. */
@@ -519,22 +525,29 @@ for (const silence of (args.get("short-silence") ?? "1500").split(",").map(Numbe
       await Bun.sleep(50);
       const { text, end: next } = serverLines(logPath, logOffset);
       logOffset = next;
-      const value = (key: string) => Number(text.match(new RegExp(`${key}=(-?[\\d.]+)`))?.[1] ?? NaN);
+      // A discarded draft logs its stages too: the committed reply's are the last ones.
+      const value = (key: string) => Number([...text.matchAll(new RegExp(`${key}=(-?[\\d.]+)`, "g"))].pop()?.[1] ?? NaN);
       const at = (key: string) => { const v = value(key); return v > 0 ? Math.round(v - speechEnd) : NaN; };
+      const drafted = value("draft") === 1;
       Object.assign(turn, {
-        s1_vad_speech_stopped_ms: at("speech_stopped"),
+        s1_turn_end_decision_ms: at("speech_stopped"),
+        s1_atd_eager_ms: drafted ? at("atd_eager") : NaN,
+        drafts_discarded: [...text.matchAll(/draft_discarded=/g)].length,
+        committed_draft: drafted,
         s2_final_block_done_ms: at("final_block_done"),
-        reply_prefill_done_ms: at("reply_prefill_done"),
+        s2_reply_prefill_done_ms: at("reply_prefill_done"),
         s3_first_think_token_ms: at("first_token"),
         s4_think_tokens: value("think_tokens"),
         s4_think_end_ms: at("think_end"),
         s4_first_spoken_token_ms: at("first_spoken"),
-        s5_first_sentence_to_drama3_ms: at("first_sentence"),
-        s6_drama3_first_chunk_ms: at("drama3_first_chunk"),
-        s6_drama3_ttfa_ms: Math.round(value("drama3_first_chunk") - value("first_sentence")),
+        s5_first_sentence_to_tts_ms: at("first_sentence"),
+        s6_tts_first_byte_ms: at("tts_first_byte"),
+        s6_tts_ttfb_ms: Math.round(value("tts_first_byte") - value("first_sentence")),
         s7_first_socket_audio_ms: at("first_socket_audio"),
-        reply_prefill_tokens: Number(text.match(/reply prefill (\d+) tokens/)?.[1] ?? NaN),
-        footprint_gb: Number(text.match(/footprint ([\d.]+) GB/)?.[1] ?? NaN),
+        atd_decision_lag_max_ms: Number([...text.matchAll(/decision lag mean [\d.]+ ms, max ([\d.]+) ms/g)].pop()?.[1] ?? NaN),
+        decode_tok_s: Number([...text.matchAll(/tokens at ([\d.]+) tok\/s/g)].pop()?.[1] ?? NaN),
+        reply_prefill_tokens: Number([...text.matchAll(/reply prefill (\d+) tokens/g)].pop()?.[1] ?? NaN),
+        footprint_gb: Number([...text.matchAll(/footprint ([\d.]+) GB/g)].pop()?.[1] ?? NaN),
       });
     }
     turns.push(turn);
@@ -545,6 +558,69 @@ for (const silence of (args.get("short-silence") ?? "1500").split(",").map(Numbe
     errors: long.errors,
     medians: Object.fromEntries(keys.map((k) => [k, median(turns.map((t) => t[k]))])),
     turns,
+  };
+}
+
+// (i) cut-offs: does a pause mid-thought end the turn before the user finished?
+const cutoffs = args.get("cutoff")?.split(",") ?? [];
+for (const silence of (args.get("short-silence") ?? "1500").split(",").map(Number)) {
+  if (!cutoffs.length) break;
+  await Bun.sleep(1_000);
+  const cut = (await open(`cutoff-${silence}`, { ...oppiSession("You are a friendly voice assistant. Answer every question in one short sentence.", []),
+    turn_detection: { type: "server_vad", silence_duration_ms: silence } })).call;
+  cut.startMic();
+  const clips: Record<string, any>[] = [];
+  let logOffset = logPath ? readFileSync(logPath).length : 0;
+  for (const wav of cutoffs) {
+    const from = cut.log.length;
+    const end = await cut.speak(wav);
+    const speechStart = cut.speechStartAt;
+    const trueEnd = end - trailingSilenceMs(wav);
+    // The answer to the whole clip: created after the clip's last commit, and not cancelled.
+    const deadline = now() + 60_000;
+    let answered: { created?: number; done?: number } = {};
+    while (now() < deadline) {
+      const events = cut.log.slice(from);
+      const lastCommit = events.filter((e) => e.type === "input_audio_buffer.committed").pop()?.t ?? Infinity;
+      const created = events.find((e) => e.type === "response.created" && e.t >= lastCommit)?.t;
+      const done = created === undefined ? undefined : cut.log.find((e, i) => i >= from && e.type === "response.done" && e.t >= created)?.t;
+      if (created !== undefined && done !== undefined && now() > trueEnd + 3_000) { answered = { created, done }; break; }
+      await Bun.sleep(20);
+    }
+    await Bun.sleep(1_500);
+    const events = cut.log.slice(from);
+    const clip: Record<string, any> = {
+      wav,
+      complete: /full-/.test(wav),
+      commits_before_speech_end: events.filter((e) => e.type === "input_audio_buffer.committed" && e.t < trueEnd).length,
+      commits: events.filter((e) => e.type === "input_audio_buffer.committed").length,
+      cancelled_replies: events.filter((e) => e.type === "response.done" && e.detail === "cancelled").length,
+      first_audio_after_speech_end_ms: answered.created
+        ? (() => { const t = cut.allAudioTimes.find((x) => x >= answered.created!); return t ? ms(t - trueEnd) : null; })()
+        : null,
+      transcript: cut.transcript,
+    };
+    cut.transcript = "";
+    if (logPath) {
+      const { text, end: next } = serverLines(logPath, logOffset);
+      logOffset = next;
+      clip.drafts_discarded = [...text.matchAll(/draft_discarded=/g)].length;
+      clip.atd_events = [...text.matchAll(/atd: <\|(\w+)\|>/g)].map((m) => m[1]).join(" ");
+    }
+    clip.cut_mid_thought = clip.commits_before_speech_end > 0;
+    clips.push(clip);
+  }
+  cut.close();
+  results[`i_cutoffs_silence_${silence}`] = {
+    errors: cut.errors,
+    cut_mid_thought: clips.filter((c) => !c.complete && c.cut_mid_thought).length,
+    mid_thought_clips: clips.filter((c) => !c.complete).length,
+    complete_clips_cut: clips.filter((c) => c.complete && c.cut_mid_thought).length,
+    drafts_discarded: clips.reduce((n, c) => n + (c.drafts_discarded ?? 0), 0),
+    cancelled_replies: clips.reduce((n, c) => n + c.cancelled_replies, 0),
+    complete_first_audio_median_ms: median(clips.filter((c) => c.complete).map((c) => c.first_audio_after_speech_end_ms ?? NaN)),
+    all_first_audio_median_ms: median(clips.map((c) => c.first_audio_after_speech_end_ms ?? NaN)),
+    clips,
   };
 }
 

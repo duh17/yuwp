@@ -166,9 +166,6 @@ func runDrama3Serve(options: TTSTestOptions) async throws {
     guard options.transport == "http" else {
         throw Drama3Error.invalidInput("Drama 3 serve supports --transport http only")
     }
-    guard let captionsEndpoint = realtimeCaptionsEndpoint(options.captionsEndpoint) else {
-        throw Drama3Error.invalidInput("--captions-endpoint must be a ws:// URL on this Mac (localhost, 127.0.0.1 or [::1])")
-    }
     let loadStart = Date()
     let engine = try await Drama3Engine.load(directory: URL(fileURLWithPath: modelPath).standardizedFileURL)
     var sampling = Drama3Sampling()
@@ -187,15 +184,10 @@ func runDrama3Serve(options: TTSTestOptions) async throws {
         defaultMaxFramesIsExplicit: options.maxTokens != nil,
         defaultStreamingInterval: options.streamingInterval
     )
-    let realtime = RealtimeVoiceServer(
-        state: state, thinkerURL: realtimeThinkerURL(options.thinkerPath), captionsEndpoint: captionsEndpoint
-    )
     fputs("\(engine.modelName) ready on \(options.host):\(options.port) (loaded in \(String(format: "%.1f", state.loadSeconds))s)\n", stderr)
     startHTTPServer(
         config: HTTPServerConfig(host: options.host, port: options.port),
-        handler: { request in realtime.rejection(for: request) ?? state.handle(request) },
-        takeover: { request in realtime.takeover(request) },
-        onShutdown: { realtime.closeAll() }
+        handler: { request in state.handle(request) }
     )
 }
 
@@ -322,11 +314,6 @@ final class Drama3HTTPState: @unchecked Sendable {
         return capped
     }
 
-    /// The server's sampling for one chunk of speech.
-    func defaultSampling(forChunk chunk: String) -> Drama3Sampling {
-        Self.sampling(defaultSampling, explicit: defaultMaxFramesIsExplicit, chunk: chunk)
-    }
-
     /// Runs inside `gate`: reference encoding uses the GPU.
     private func prepare(_ request: OpenAISpeechRequest) throws -> Job {
         let script = request.input?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -350,7 +337,7 @@ final class Drama3HTTPState: @unchecked Sendable {
     }
 
     /// Runs inside `gate`: a voice not yet cached is encoded on the GPU.
-    func reference(voiceID: String, speaker: Int) throws -> Drama3EncodedReference {
+    private func reference(voiceID: String, speaker: Int) throws -> Drama3EncodedReference {
         guard VoiceLibrary.isValidID(voiceID), let record = try voiceLibrary.get(voiceID) else {
             throw Drama3Error.invalidInput("unknown voice '\(voiceID)'; Drama 3 speaks saved Yuwp voices that have reference audio")
         }
