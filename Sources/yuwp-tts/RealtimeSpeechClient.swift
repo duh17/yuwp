@@ -8,8 +8,19 @@ import Foundation
 /// Starts speech streams on a TTS server.
 protocol RealtimeSpeechSynthesizing: AnyObject, Sendable {
     func speak(_ text: String, voice: String?) -> any RealtimeSpeechStream
-    /// Whether the TTS server can speak `voice`.
-    func voiceExists(_ voice: String) -> Bool
+    /// The voices the TTS server can speak; throws `RealtimeSpeechError.unreachable` when it does not answer.
+    func voices() throws -> Set<String>
+}
+
+enum RealtimeSpeechError: LocalizedError {
+    case unreachable(endpoint: String, reason: String)
+
+    var errorDescription: String? {
+        switch self {
+        case .unreachable(let endpoint, let reason):
+            "TTS server unreachable at \(endpoint) (\(reason)); start it, or pass --tts-endpoint."
+        }
+    }
 }
 
 /// One sentence's audio as it arrives.
@@ -60,19 +71,26 @@ final class HTTPSpeechSynthesizer: NSObject, RealtimeSpeechSynthesizing, URLSess
         return stream
     }
 
-    func voiceExists(_ voice: String) -> Bool {
+    func voices() throws -> Set<String> {
         let semaphore = DispatchSemaphore(value: 0)
-        final class Box: @unchecked Sendable { var ids: Set<String> = [] }
+        final class Box: @unchecked Sendable { var result: Result<Set<String>, RealtimeSpeechError>? }
         let box = Box()
-        var request = URLRequest(url: endpoint.appendingPathComponent("v1/audio/voices"))
+        let endpoint = endpoint.absoluteString
+        var request = URLRequest(url: self.endpoint.appendingPathComponent("v1/audio/voices"))
         request.timeoutInterval = 5
-        URLSession.shared.dataTask(with: request) { data, _, _ in
+        URLSession.shared.dataTask(with: request) { data, response, error in
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             let voices = (data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any])?["voices"] as? [[String: Any]]
-            box.ids = Set(voices?.compactMap { $0["id"] as? String } ?? [])
+            if let voices, status == 200 {
+                box.result = .success(Set(voices.compactMap { $0["id"] as? String }))
+            } else {
+                let reason = error?.localizedDescription ?? "GET /v1/audio/voices answered \(status) without a voice list"
+                box.result = .failure(.unreachable(endpoint: endpoint, reason: reason))
+            }
             semaphore.signal()
         }.resume()
         semaphore.wait()
-        return box.ids.contains(voice)
+        return try box.result?.get() ?? []
     }
 
     private func stream(_ task: URLSessionTask) -> HTTPSpeechStream? {
@@ -85,7 +103,7 @@ final class HTTPSpeechSynthesizer: NSObject, RealtimeSpeechSynthesizing, URLSess
         _ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
     ) {
-        stream(dataTask)?.status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        stream(dataTask)?.receive(status: (response as? HTTPURLResponse)?.statusCode ?? 0)
         completionHandler(.allow)
     }
 
@@ -104,14 +122,20 @@ final class HTTPSpeechSynthesizer: NSObject, RealtimeSpeechSynthesizing, URLSess
 final class HTTPSpeechStream: RealtimeSpeechStream, @unchecked Sendable {
     private let task: URLSessionDataTask
     private let condition = NSCondition()
-    /// Set before the first `receive`.
-    var status = 0
+    /// Guarded by `condition`, like everything below; set before the first `receive`.
+    private var status = 0
     private var buffer = Data()
     private var done = false
     private var failure: String?
 
     init(task: URLSessionDataTask) {
         self.task = task
+    }
+
+    func receive(status: Int) {
+        condition.lock()
+        self.status = status
+        condition.unlock()
     }
 
     func receive(_ data: Data) {

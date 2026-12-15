@@ -202,6 +202,7 @@ private final class FakeVoiceEngine: RealtimeVoiceEngine, @unchecked Sendable {
     func feedUserAudio(_ samples: [Float]) throws { record("feed") }
     func finishUserTurn(speculative: Bool) throws { record(speculative ? "finishUserTurn:draft" : "finishUserTurn") }
     func discardDraft() throws { record("discardDraft") }
+    func commitDraft() {}
     func addUserText(_ text: String) throws { record("text:\(text)") }
     func addToolOutput(_ output: String) throws { record("tool:\(output)") }
 
@@ -435,6 +436,55 @@ struct RealtimeVoiceAtdTests {
         #expect(wire.every("input_audio_buffer.speech_started").count == 1)
         #expect(wire.types.filter { $0 == "audio" }.count == 30)
         #expect((wire.every("response.done").first?["response"] as? [String: Any])?["status"] as? String == "completed")
+        session.close()
+    }
+
+    /// "Uh-huh" right after the turn is committed, while the reply is still being decoded: the
+    /// assistant already counts as playing, so the reply it is about to say is kept.
+    @Test func backchannelBeforeTheReplyIsHeardKeepsIt() throws {
+        let engine = FakeVoiceEngine()
+        let gpu = DispatchSemaphore(value: 0)
+        engine.gpu = gpu
+        let turns = ScriptedTurns([.userSpeaking, .turnTaken, .userSpeaking, .turnEnd, .backchannel, .userSilent])
+        let (session, wire) = makeSession(engine, turns: .atd(turns))
+        for index in 0 ..< 4 { session.handle(binary: chunk(index, loud: index < 3)) }
+        waitUntil { wire.types.contains("response.created") }
+        session.handle(binary: chunk(4))
+        session.handle(binary: chunk(5, loud: false))
+        // The turn queue is serial: the backchannel is decided once the chunk after it is stepped.
+        waitUntil { turns.playing.count == 6 }
+        let beforeAudio = wire.types
+        gpu.signal()
+        session.waitUntilIdle()
+
+        #expect(turns.playing[4])
+        #expect(beforeAudio.filter { $0 == "input_audio_buffer.speech_started" }.count == 1)
+        #expect(wire.every("input_audio_buffer.speech_started").count == 1)
+        #expect(wire.types.filter { $0 == "audio" }.count == 3)
+        #expect((wire.every("response.done").first?["response"] as? [String: Any])?["status"] as? String == "completed")
+        session.close()
+    }
+
+    /// After a backchannel over the reply, the ATD may still call the end of a turn: over playing
+    /// audio only `turn_taken` cuts in, so the reply plays on and nothing is drafted.
+    @Test func endOfTurnAfterABackchannelOverTheReplyKeepsIt() throws {
+        let engine = FakeVoiceEngine()
+        engine.chunks = 30
+        let turns = ScriptedTurns([
+            .userSpeaking, .turnTaken, .userSpeaking, .turnEnd,
+            .userSilent, .backchannel, .turnEndEager, .turnResumed, .turnEnd, .userSilent,
+        ])
+        let (session, wire) = makeSession(engine, turns: .atd(turns))
+        for index in 0 ..< 4 { session.handle(binary: chunk(index, loud: index < 3)) }
+        waitUntil { wire.types.contains("audio") }
+        for index in 4 ..< 10 { session.handle(binary: chunk(index, loud: (5 ..< 9).contains(index))) }
+        session.waitUntilIdle()
+
+        #expect(Array(turns.playing[4...]).allSatisfy { $0 })
+        #expect(wire.every("input_audio_buffer.speech_started").count == 1)
+        #expect(wire.types.filter { $0 == "audio" }.count == 30)
+        #expect((wire.every("response.done").first?["response"] as? [String: Any])?["status"] as? String == "completed")
+        #expect(!engine.calls.contains("finishUserTurn:draft"))
         session.close()
     }
 }

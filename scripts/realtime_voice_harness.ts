@@ -9,6 +9,7 @@
 //     --question q1.wav --delegate q2.wav --story q3.wav --interrupt q4.wav \
 //     [--voice <saved voice>] [--short a.wav,b.wav,...] [--server-log <file>] [--out /tmp/dir] [--no-captions 1]
 //     [--only-short 1] [--cutoff cut-a.wav,full-b.wav,...] [--tts-url http://127.0.0.1:17937]
+//     [--backchannel uh-huh.wav]
 //
 // Steps: (a) question -> spoken reply; (b) delegated request -> delegate_to_pi call ->
 // function_call_output, then a `[Pi says]` item + response.create -> spoken; (c) barge-in while
@@ -19,7 +20,9 @@
 // and with --server-log the server's memory footprint and reply prefill per turn; (i) with
 // --cutoff, clips with a pause mid-thought (`cut-*`) or a finished sentence (`full-*`), each
 // followed by silence: commits before the speech ended (a reply cut in), cancelled replies,
-// drafts the server discarded, and first audio after the true end. --only-short skips (a)-(g).
+// drafts the server discarded, and first audio after the true end; (j) with --backchannel, in a
+// call of its own: the story question, a backchannel while its reply plays (the reply must go
+// on), then the interrupt clip as a barge-in (the reply must stop). --only-short skips (a)-(g).
 // Turns in (a) and (h) also report their live captions (input_audio_transcription.updated /
 // .completed): the text, what showed before the turn's commit, and when it arrived.
 // Each reply's audio is saved as a 24 kHz WAV; numbers go to stdout as JSON.
@@ -29,7 +32,7 @@ import { join } from "node:path";
 
 const args = new Map<string, string>();
 for (let i = 2; i < process.argv.length; i += 2) args.set(process.argv[i].replace(/^--/, ""), process.argv[i + 1]);
-const url = args.get("url") ?? "ws://127.0.0.1:17938/v1/realtime";
+const url = args.get("url") ?? "ws://127.0.0.1:17939/v1/realtime";
 const outDir = args.get("out") ?? "/tmp/yuwp-realtime-harness";
 const voice = args.get("voice");
 /** Leaves out `transcription`, so the server runs no live captions (a latency baseline). */
@@ -624,6 +627,49 @@ for (const silence of (args.get("short-silence") ?? "1500").split(",").map(Numbe
     all_first_audio_median_ms: median(clips.map((c) => c.first_audio_after_speech_end_ms ?? NaN)),
     clips,
   };
+}
+
+// (j) over a playing reply: a backchannel leaves it playing, a barge-in stops it.
+const backchannel = args.get("backchannel");
+if (backchannel) {
+  await Bun.sleep(1_000);
+  const over = (await open("over-reply", oppiSession("You are a friendly voice assistant. Tell stories when asked.", []))).call;
+  over.startMic();
+  over.startReply();
+  const starts = () => over.log.filter((e) => e.type === "input_audio_buffer.speech_started").length;
+  const cancelledAfter = (t: number) => over.log.some((e) => e.type === "response.done" && e.detail === "cancelled" && e.t >= t);
+  const firstDone = over.next("response.done", 300_000);
+  await over.speak(args.get("story")!);
+  const deadline = now() + 60_000;
+  while (!over.firstAudioAt && now() < deadline) await Bun.sleep(5);
+  await Bun.sleep(1_000);
+  const startsBefore = starts();
+  const backchannelAt = now();
+  const backchannelEnd = await over.speak(backchannel);
+  // The ATD decides within a few 320 ms chunks of the backchannel's end.
+  await Bun.sleep(2_500);
+  const backchannelResult = {
+    speech_started_after_backchannel: starts() - startsBefore,
+    reply_cancelled_by_backchannel: cancelledAfter(backchannelAt),
+    audio_frames_after_backchannel: over.allAudioTimes.filter((t) => t > backchannelEnd).length,
+    reply_audio_seconds_by_then: over.audioChunks.reduce((n, c) => n + c.length, 0) / 48_000,
+  };
+  const bargeStarted = over.next("input_audio_buffer.speech_started");
+  over.queueSpeech(args.get("interrupt")!);
+  await bargeStarted;
+  const startedAt = now();
+  const cut = await firstDone;
+  results.j_over_reply = {
+    errors: over.errors,
+    backchannel: backchannelResult,
+    barge_in: {
+      response_status: cut.response.status,
+      audio_frames_after_speech_started: over.allAudioTimes.filter((t) => t > startedAt).length,
+      speech_started_to_response_done_ms: ms((over.log.find((e) => e.type === "response.done" && e.t >= startedAt)?.t ?? startedAt) - startedAt),
+    },
+    transcript: over.transcript,
+  };
+  over.close();
 }
 
 console.log(JSON.stringify(results, null, 2));

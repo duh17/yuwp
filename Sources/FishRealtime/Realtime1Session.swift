@@ -37,8 +37,9 @@ public final class Realtime1Session {
     /// The cache holds tokens past the last prefilled block: an open user message or a reply.
     private var dirty = false
     private var openAudio: OpenAudio?
-    /// Typed messages and tool results since the last `checkpointUserAudio`, which `restore` keeps.
-    private var addedSinceCheckpoint: [Realtime1Message] = []
+    /// From `checkpointUserAudio` to `restore` or `releaseCheckpoint`: the typed messages and tool
+    /// results added since, which `restore` keeps, and the old messages trimmed since, which it drops.
+    private var sinceCheckpoint: (added: [Realtime1Message], trimmed: Int)?
     /// Prompt token IDs in the cache, `<|audio_pad|>` at each audio row; a reply's tokens are not included.
     public private(set) var promptIDs: [Int] = []
     /// Prompt tokens run through the backbone so far, rewinds included; decoded tokens are not counted.
@@ -81,14 +82,14 @@ public final class Realtime1Session {
     public func addUserText(_ text: String) throws {
         guard !text.contains("<|") else { throw Realtime1Error.invalidInput("message text must not contain <| tokens") }
         history.append(.user(text))
-        addedSinceCheckpoint.append(.user(text))
+        sinceCheckpoint?.added.append(.user(text))
     }
 
     /// A function result for the last reply's tool call. While a spoken message is open it follows that message.
     public func addToolOutput(_ output: String) throws {
         guard !output.contains("<|") else { throw Realtime1Error.invalidInput("tool output must not contain <| tokens") }
         history.append(.tool(output))
-        addedSinceCheckpoint.append(.tool(output))
+        sinceCheckpoint?.added.append(.tool(output))
     }
 
     /// The assistant turn of the last reply, as far as it got.
@@ -117,6 +118,7 @@ public final class Realtime1Session {
     /// leave it (earlier replies without their reasoning), and prefills its header.
     public func beginUserAudio() throws {
         try requireNoOpenAudio()
+        sinceCheckpoint = nil
         trimHistory()
         sync(queryFollows: true)
         prefill(text: "<|im_start|>user\n")
@@ -192,7 +194,7 @@ public final class Realtime1Session {
     /// `addAssistant`) can be undone with `restore`.
     public func checkpointUserAudio() throws -> Checkpoint {
         guard let audio = openAudio else { throw Realtime1Error.invalidInput("no spoken user message is open") }
-        addedSinceCheckpoint.removeAll()
+        sinceCheckpoint = ([], 0)
         return Checkpoint(
             cache: cache.checkpoint(), promptIDs: promptIDs, prefilled: prefilled, history: history, openAudio: audio,
             encoderKeys: audio.encoder.keys, encoderValues: audio.encoder.values, encoderPosition: audio.encoder.position
@@ -200,7 +202,8 @@ public final class Realtime1Session {
     }
 
     /// Undoes everything since `checkpoint`: the spoken message is open again where it was and the
-    /// cache holds what it held then. Typed messages and tool results added since stay, after it.
+    /// cache holds what it held then. Typed messages and tool results added since stay, after it,
+    /// and old exchanges trimmed since stay trimmed.
     public func restore(_ checkpoint: Checkpoint) {
         var audio = checkpoint.openAudio
         audio.encoder.keys = checkpoint.encoderKeys
@@ -208,8 +211,12 @@ public final class Realtime1Session {
         audio.encoder.position = checkpoint.encoderPosition
         openAudio = audio
         history = checkpoint.history
-        for message in addedSinceCheckpoint { history.append(message) }
-        addedSinceCheckpoint.removeAll()
+        if let since = sinceCheckpoint {
+            // Trims drop leading messages; here only those before the open spoken message exist.
+            history.removeFirst(min(since.trimmed, history.messages.count))
+            for message in since.added { history.append(message) }
+        }
+        sinceCheckpoint = nil
         let unchanged = checkpoint.cache.offset <= cache.offset
             && prefilled.count >= checkpoint.prefilled.count
             && zip(prefilled, checkpoint.prefilled).allSatisfy { $0.key == $1.key }
@@ -227,6 +234,11 @@ public final class Realtime1Session {
             for block in audio.blocks { prefill(rows: block.rows, suffix: "") }
         }
         dirty = true
+    }
+
+    /// The reply drafted since `checkpointUserAudio` stays: no `restore` will follow.
+    public func releaseCheckpoint() {
+        sinceCheckpoint = nil
     }
 
     // MARK: Replies
@@ -308,7 +320,10 @@ public final class Realtime1Session {
         guard cache.offset > Self.contextTokens - reserve else { return }
         let tokens = prefilled.dropFirst(system == nil ? 0 : 1).map(\.tokens)
         let drop = Self.trimCount(history.messages, tokens: tokens, target: Self.contextTokens / 2)
-        if drop > 0 { history.removeFirst(drop) }
+        if drop > 0 {
+            history.removeFirst(drop)
+            sinceCheckpoint?.trimmed += drop
+        }
     }
 
     /// How many leading messages to drop so the prefilled `tokens` (one count per message, from the

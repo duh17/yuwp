@@ -129,6 +129,30 @@ struct RealtimeVoiceServerTests {
         #expect((served.stoppedAt?.timeIntervalSince(cancelledAt) ?? 9) < 0.5)
     }
 
+    /// Without `--port`, the realtime server takes its own lane, never the TTS port it speaks through.
+    @Test func realtimeServeDefaultsToItsOwnLane() {
+        #expect(parseServeOptions(["--realtime", "--transport", "http"]).port == 7939)
+        #expect(parseServeOptions(["--port", "17939", "--realtime"]).port == 17939)
+        #expect(parseServeOptions(["--transport", "http", "--model", "m"]).port == 7937)
+    }
+
+    /// Two ATD snapshots downloaded: the one `refs/main` names, else the newest.
+    @Test func atdSnapshotFollowsMainThenTheNewest() throws {
+        let hub = FileManager.default.temporaryDirectory.appendingPathComponent("atd-hub-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: hub) }
+        let repo = hub.appendingPathComponent("models--fishaudio--realtime1-mini-atd", isDirectory: true)
+        for (revision, age) in [("old", -3_600.0), ("new", 0.0)] {
+            let snapshot = repo.appendingPathComponent("snapshots/\(revision)", isDirectory: true)
+            try FileManager.default.createDirectory(at: snapshot, withIntermediateDirectories: true)
+            try Data("{}".utf8).write(to: snapshot.appendingPathComponent("model.safetensors.index.json"))
+            try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(age)], ofItemAtPath: snapshot.path)
+        }
+        #expect(realtimeAtdURL(nil, hubCache: hub)?.lastPathComponent == "new")
+        try FileManager.default.createDirectory(at: repo.appendingPathComponent("refs"), withIntermediateDirectories: true)
+        try Data("old\n".utf8).write(to: repo.appendingPathComponent("refs/main"))
+        #expect(realtimeAtdURL(nil, hubCache: hub)?.lastPathComponent == "old")
+    }
+
     @Test func speechStaysOnThisMac() {
         #expect(realtimeTTSEndpoint(nil)?.absoluteString == "http://127.0.0.1:7937")
         #expect(realtimeTTSEndpoint("http://localhost:17938") != nil)

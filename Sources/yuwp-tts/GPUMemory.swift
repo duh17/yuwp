@@ -33,15 +33,6 @@ actor InferenceGate {
         }
     }
 
-    /// Runs `body` inside the gate from a thread that may block (not the cooperative pool).
-    nonisolated func runBlocking<T>(_ body: () throws -> T) rethrows -> T {
-        let entered = DispatchSemaphore(value: 0)
-        Task { await self.enter(); entered.signal() }
-        entered.wait()
-        defer { Task { await self.leave() } }
-        return try body()
-    }
-
     func leave() {
         if waiters.isEmpty {
             isOccupied = false

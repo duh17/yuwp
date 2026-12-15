@@ -27,13 +27,28 @@ func realtimeThinkerURL(_ path: String?) -> URL? {
     return inspectRealtime1ModelDirectory(url) == .unknown ? nil : url
 }
 
-/// `--atd`, or the downloaded `fishaudio/realtime1-mini-atd` snapshot.
-func realtimeAtdURL(_ path: String?) -> URL? {
+/// `--atd`, or the downloaded `fishaudio/realtime1-mini-atd` snapshot: the one `refs/main` names,
+/// else the newest.
+func realtimeAtdURL(_ path: String?, hubCache: URL = FileManager.default.homeDirectoryForCurrentUser
+    .appendingPathComponent(".cache/huggingface/hub", isDirectory: true)) -> URL? {
     if let path { return URL(fileURLWithPath: path).standardizedFileURL }
-    let snapshots = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent(".cache/huggingface/hub/models--fishaudio--realtime1-mini-atd/snapshots", isDirectory: true)
-    let revisions = (try? FileManager.default.contentsOfDirectory(at: snapshots, includingPropertiesForKeys: nil)) ?? []
-    return revisions.first { FileManager.default.fileExists(atPath: $0.appendingPathComponent("model.safetensors.index.json").path) }
+    let repo = hubCache.appendingPathComponent("models--fishaudio--realtime1-mini-atd", isDirectory: true)
+    let snapshots = repo.appendingPathComponent("snapshots", isDirectory: true)
+    func complete(_ url: URL) -> Bool {
+        FileManager.default.fileExists(atPath: url.appendingPathComponent("model.safetensors.index.json").path)
+    }
+    if let main = try? String(contentsOf: repo.appendingPathComponent("refs/main"), encoding: .utf8)
+        .trimmingCharacters(in: .whitespacesAndNewlines), !main.isEmpty {
+        let url = snapshots.appendingPathComponent(main, isDirectory: true)
+        if complete(url) { return url }
+    }
+    let revisions = (try? FileManager.default.contentsOfDirectory(
+        at: snapshots, includingPropertiesForKeys: [.contentModificationDateKey]
+    )) ?? []
+    func modified(_ url: URL) -> Date {
+        (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+    }
+    return revisions.filter(complete).max { modified($0) < modified($1) }
 }
 
 /// `--tts-endpoint` (default the Qwen3-TTS lane, `http://127.0.0.1:7937`); nil off this Mac.
@@ -91,6 +106,8 @@ final class IdleUnloadingResource<Value: AnyObject>: @unchecked Sendable {
     private let idleSeconds: Double
     private let load: () throws -> Value
     private let didUnload: () -> Void
+    /// One acquire at a time, held through a load; `lock` stays free for `isLoaded` meanwhile.
+    private let acquireLock = NSLock()
     private let lock = NSLock()
     private var value: Value?
     private var leases = 0
@@ -111,12 +128,24 @@ final class IdleUnloadingResource<Value: AnyObject>: @unchecked Sendable {
 
     /// The value, loading it first when it is not loaded; a failed load is retried next time.
     func acquire() throws -> Lease {
+        acquireLock.lock()
+        defer { acquireLock.unlock() }
         lock.lock()
-        defer { lock.unlock() }
         generation += 1
-        let loaded = try value ?? load()
-        value = loaded
-        leases += 1
+        let current = value
+        if current != nil { leases += 1 }
+        lock.unlock()
+        let loaded: Value
+        if let current {
+            loaded = current
+        } else {
+            // A pending idle unload sees the bumped generation and leaves the new value alone.
+            loaded = try load()
+            lock.lock()
+            value = loaded
+            leases += 1
+            lock.unlock()
+        }
         return Lease(value: loaded) { [weak self] in self?.release() }
     }
 
@@ -170,6 +199,8 @@ struct RealtimeVoiceServerOptions {
 final class RealtimeVoiceServer: @unchecked Sendable {
     /// Each socket holds its own conversation cache and ATD stream, and they take turns on one GPU.
     static let maxConnections = 2
+    /// The Fish Live Voice lane; `serve --realtime` must not default to the TTS port it speaks through.
+    static let defaultPort: UInt16 = 7939
 
     let options: RealtimeVoiceServerOptions
     let mlx = MLXWorkQueue()
@@ -339,6 +370,22 @@ final class RealtimeVoiceServer: @unchecked Sendable {
     }
 
     private func makeSession(_ connection: WebSocketConnection) -> any RealtimeSocketSession {
+        // The voices are read once per call, so a session.update never waits on the TTS server.
+        let voices: Set<String>
+        do {
+            voices = try speech.voices()
+        } catch {
+            realtimeLog("TTS server unreachable: \(error.localizedDescription)")
+            return UnavailableRealtimeSession(code: "tts_unavailable", message: error.localizedDescription) {
+                connection.sendText($0)
+            }
+        }
+        if let voice = options.defaultVoice, !voices.contains(voice) {
+            let message = "The TTS server at \(options.ttsEndpoint.absoluteString) has no voice '\(voice)' (--voice); "
+                + "it lists \(voices.sorted().joined(separator: ", "))."
+            realtimeLog(message)
+            return UnavailableRealtimeSession(code: "invalid_voice", message: message) { connection.sendText($0) }
+        }
         let lease: IdleUnloadingResource<RealtimeVoiceRuntime>.Lease
         let turnTaking: RealtimeTurnTaking
         do {
@@ -353,9 +400,9 @@ final class RealtimeVoiceServer: @unchecked Sendable {
             }
         } catch {
             realtimeLog("Model load failed: \(error.localizedDescription)")
-            return UnavailableRealtimeSession(message: "The realtime voice models could not be loaded: \(error.localizedDescription)") {
-                connection.sendText($0)
-            }
+            return UnavailableRealtimeSession(
+                code: "model_unavailable", message: "The realtime voice models could not be loaded: \(error.localizedDescription)"
+            ) { connection.sendText($0) }
         }
         let speech = speech
         let captionsEndpoint = options.captionsEndpoint
@@ -363,7 +410,7 @@ final class RealtimeVoiceServer: @unchecked Sendable {
             engine: ThinkerVoiceEngine(lease: lease, mlx: mlx, speech: speech),
             turnTaking: turnTaking,
             defaultVoice: options.defaultVoice,
-            voiceExists: { speech.voiceExists($0) },
+            voiceExists: { voices.contains($0) },
             sendText: { connection.sendText($0) },
             sendBinary: { connection.sendBinary($0) },
             makeCaptions: { emit in
@@ -415,18 +462,20 @@ func runRealtimeServe(options: TTSTestOptions) throws {
     )
 }
 
-/// A socket whose models could not load: one `error`, then nothing.
+/// A socket that cannot run a call (no models, no TTS server or voice): one `error`, then nothing.
 private final class UnavailableRealtimeSession: RealtimeSocketSession {
+    private let code: String
     private let message: String
     private let send: (String) -> Void
 
-    init(message: String, send: @escaping (String) -> Void) {
+    init(code: String, message: String, send: @escaping (String) -> Void) {
+        self.code = code
         self.message = message
         self.send = send
     }
 
     func start() {
-        if let text = RealtimeWire.encode("error", RealtimeWire.errorFields(.init(message, code: "model_unavailable"), clientEventID: nil)) {
+        if let text = RealtimeWire.encode("error", RealtimeWire.errorFields(.init(message, code: code), clientEventID: nil)) {
             send(text)
         }
     }
@@ -509,6 +558,11 @@ final class ThinkerVoiceEngine: RealtimeVoiceEngine {
         draftCheckpoint = nil
         mlx.run { session.restore(checkpoint) }
         finalBlock = nil
+    }
+
+    func commitDraft() {
+        draftCheckpoint = nil
+        session.releaseCheckpoint()
     }
 
     /// A spoken message that failed is dropped, so the conversation goes on without it.

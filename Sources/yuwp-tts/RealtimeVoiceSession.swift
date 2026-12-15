@@ -30,6 +30,8 @@ protocol RealtimeVoiceEngine: AnyObject {
     /// Undoes a speculative `finishUserTurn` and the draft reply after it: the spoken message is
     /// open again and the conversation is as it was.
     func discardDraft() throws
+    /// The draft reply stands: what `discardDraft` would need is dropped.
+    func commitDraft()
     func addUserText(_ text: String) throws
     func addToolOutput(_ output: String) throws
     /// Decodes and speaks one reply; `onAudio` gets 24 kHz mono PCM16, `onSpeech` each sentence
@@ -379,6 +381,7 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
         let itemID = "item_" + RealtimeWire.randomID()
         let metadata: Any
         let voice: String?
+        let isDraft: Bool
         /// Everything below is guarded by the session's `lock`.
         var cancelled = false
         /// Sentences spoken so far.
@@ -396,6 +399,7 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
         init(metadata: Any, voice: String?, draft: Bool = false) {
             self.metadata = metadata
             self.voice = voice
+            isDraft = draft
             held = draft ? [] : nil
         }
     }
@@ -430,7 +434,8 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
     /// Function calls this session's responses made, by call ID.
     private var callIDs: Set<String> = []
     /// When the reply audio sent so far ends playing on the client: 24 kHz from its first byte, as
-    /// Oppi's adapter estimates it. The ATD hears the assistant as playing until then.
+    /// Oppi's adapter estimates it. The ATD hears the assistant as playing from a response's
+    /// commit until then.
     private var playoutEnd = Date.distantPast
 
     // ATD turn taking.
@@ -683,7 +688,7 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
             chunkBuffer.removeFirst(size)
             chunksQueued += 1
             let arrived = Date()
-            let playing = arrived < playoutEnd
+            let playing = activeResponse.map { !$0.cancelled } == true || arrived < playoutEnd
             turnQueue.async { [self] in stepTurn(chunk, playing: playing, arrived: arrived, source: source) }
         }
     }
@@ -735,15 +740,15 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
             // Over the assistant it is only an acknowledgment; otherwise the user took the floor.
             if !wasOpen, !playing { openTurn(chunkStart: chunkStart) }
         case .turnEndEager:
-            if wasOpen || openVoicedTurn(chunkStart: chunkStart), draft == nil { startDraft() }
+            if wasOpen || openVoicedTurn(chunkStart: chunkStart, playing: playing), draft == nil { startDraft() }
         case .turnResumed:
             if wasOpen {
                 resumeTurn()
             } else {
-                _ = openVoicedTurn(chunkStart: chunkStart)
+                _ = openVoicedTurn(chunkStart: chunkStart, playing: playing)
             }
         case .turnEnd:
-            if wasOpen || openVoicedTurn(chunkStart: chunkStart) {
+            if wasOpen || openVoicedTurn(chunkStart: chunkStart, playing: playing) {
                 commitTurn(endSample: draft == nil ? decidedSamples : draftEndSample)
             }
         case .userSilent, .userSpeaking, .thirdParty:
@@ -757,9 +762,10 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
         }
     }
 
-    /// An end-of-turn event outside a session turn opens one only when the user spoke since the last.
-    private func openVoicedTurn(chunkStart: Int) -> Bool {
-        guard voiceStartSample != nil else { return false }
+    /// An end-of-turn event outside a session turn opens one only when the user spoke since the
+    /// last, and never over the assistant: there only `turn_taken` is a barge-in.
+    private func openVoicedTurn(chunkStart: Int, playing: Bool) -> Bool {
+        guard !playing, voiceStartSample != nil else { return false }
         openTurn(chunkStart: chunkStart)
         return true
     }
@@ -878,6 +884,10 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
         if let committedDraft {
             draft = nil
             heldTurnAudio.removeAll(keepingCapacity: true)
+            worker.async { [self] in
+                userTurnFailed = false
+                engine.commitDraft()
+            }
             commitDraft(committedDraft)
             return
         }
@@ -1008,7 +1018,8 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
                 failure = error
             }
         }
-        userTurnFailed = false
+        // A draft's turn may still resume, and its failure must keep the rest of the turn out.
+        if !response.isDraft { userTurnFailed = false }
         lock.lock()
         defer { lock.unlock() }
         finish(response, reply: reply, failure: failure)

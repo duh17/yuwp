@@ -1106,6 +1106,7 @@ func emitJSON(_ object: [String: Any]) {
 
 func parseServeOptions(_ args: [String]) -> TTSTestOptions {
     var options = TTSTestOptions()
+    var portGiven = false
     var i = 0
     while i < args.count {
         let arg = args[i]
@@ -1150,8 +1151,10 @@ func parseServeOptions(_ args: [String]) -> TTSTestOptions {
         case "--chunk-pause-ms": options.chunkPauseMs = takeValue().flatMap(Double.init)
         default: break
         }
+        if arg == "--port" { portGiven = true }
         i += 1
     }
+    if options.realtime, !portGiven { options.port = RealtimeVoiceServer.defaultPort }
     return options
 }
 
