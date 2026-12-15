@@ -182,6 +182,8 @@ private final class FakeVoiceEngine: RealtimeVoiceEngine, @unchecked Sendable {
     private var log: [String] = []
     var chunks = 3
     var toolCalls: [Realtime1ToolCall] = []
+    /// What each reply reports of its stages.
+    var stages = RealtimeReplyStages()
     /// When set, each reply first waits for it, as for the GPU another socket holds.
     var gpu: DispatchSemaphore?
 
@@ -216,13 +218,13 @@ private final class FakeVoiceEngine: RealtimeVoiceEngine, @unchecked Sendable {
         for _ in 0 ..< chunks {
             if isCancelled() {
                 record("respond:cancelled")
-                return RealtimeVoiceReply(toolCalls: [])
+                return RealtimeVoiceReply(toolCalls: [], stages: stages)
             }
             onAudio(Data(count: 9_600))
             Thread.sleep(forTimeInterval: 0.01)
         }
         record("respond:done")
-        return RealtimeVoiceReply(toolCalls: toolCalls)
+        return RealtimeVoiceReply(toolCalls: toolCalls, stages: stages)
     }
 }
 
@@ -268,13 +270,16 @@ private func pcm(_ value: Float, seconds: Double) -> Data {
 private func makeSession(
     _ engine: FakeVoiceEngine,
     turns: RealtimeTurnTaking = .vad(scorer: LoudnessScorer(), turnScorer: nil),
-    captions: (@Sendable (@escaping @Sendable (String, [String: Any]) -> Void) -> any RealtimeCaptioning)? = nil
+    captions: (@Sendable (@escaping @Sendable (String, [String: Any]) -> Void) -> any RealtimeCaptioning)? = nil,
+    log: @escaping @Sendable (String) -> Void = { _ in },
+    now: @escaping @Sendable () -> Date = Date.init
 ) -> (RealtimeVoiceSession, Wire) {
     let wire = Wire()
     let session = RealtimeVoiceSession(
         engine: engine, turnTaking: turns, defaultVoice: "elena",
         voiceExists: { $0 == "elena" },
-        sendText: { wire.text($0) }, sendBinary: { wire.binary($0) }, makeCaptions: captions
+        sendText: { wire.text($0) }, sendBinary: { wire.binary($0) }, makeCaptions: captions,
+        log: log, now: now
     )
     session.start()
     // What Oppi's Live Voice adapter sends.
@@ -546,6 +551,148 @@ extension RealtimeVoiceSessionTests {
         #expect(engine.calls.contains("tool:{\"status\":\"delegated\"}"))
         #expect(wire.every("error").count == 1)
         session.close()
+    }
+}
+
+// MARK: - Turn summary
+
+/// A wall clock the test moves by hand.
+private final class TestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var time: Date
+
+    init(_ time: Date) {
+        self.time = time
+    }
+
+    var now: Date {
+        lock.lock()
+        defer { lock.unlock() }
+        return time
+    }
+
+    func set(_ date: Date) {
+        lock.lock()
+        time = date
+        lock.unlock()
+    }
+}
+
+private final class LogLines: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lines: [String] = []
+
+    func append(_ line: String) {
+        lock.lock()
+        lines.append(line)
+        lock.unlock()
+    }
+
+    /// The `turn-summary` lines' JSON objects.
+    var summaries: [[String: Any]] {
+        lock.lock()
+        defer { lock.unlock() }
+        return lines.compactMap { line in
+            guard line.hasPrefix("turn-summary ") else { return nil }
+            return (try? JSONSerialization.jsonObject(with: Data(line.dropFirst("turn-summary ".count).utf8))) as? [String: Any]
+        }
+    }
+}
+
+@Suite("Realtime voice turn summary")
+struct RealtimeTurnSummaryTests {
+    /// A scripted call: the user pauses (a draft is discarded), finishes, the committed draft
+    /// delegates to Pi, Pi answers, the user backchannels over it and then cuts in. The first turn's
+    /// line puts every stage on one clock, in ms from the end of its last voiced ATD chunk.
+    @Test func scriptedTurnLogsEveryStageFromTheEndOfSpeech() throws {
+        let base = Date(timeIntervalSince1970: 1_000_000)
+        let clock = TestClock(base)
+        let lines = LogLines()
+        let engine = FakeVoiceEngine()
+        engine.toolCalls = [Realtime1ToolCall(name: "delegate_to_pi", parameters: [.init(name: "request", value: "x")])]
+        // Chunk i arrives (and is decided) at base + 0.32 i s.
+        func at(_ chunk: Double, plus seconds: Double = 0) -> Date { base.addingTimeInterval(0.32 * chunk + seconds) }
+        engine.stages = RealtimeReplyStages(
+            firstToken: at(6, plus: 0.05), thinkEnd: at(6, plus: 0.1), thinkTokens: 12,
+            firstSpoken: at(6, plus: 0.12), firstSentence: at(6, plus: 0.15), ttsFirstByte: at(6, plus: 0.2)
+        )
+        let turns = ScriptedTurns([
+            .userSpeaking, .turnTaken, .userSpeaking, .turnEndEager, .turnResumed, .userSpeaking,
+            .turnEndEager, .userSilent, .turnEnd, .backchannel, .turnTaken,
+        ])
+        let transport = FakeCaptionTransport()
+        let captions: @Sendable (@escaping @Sendable (String, [String: Any]) -> Void) -> any RealtimeCaptioning = { emit in
+            RealtimeCaptionRelay(
+                connect: { onText, _ in
+                    transport.onText = onText
+                    return transport
+                },
+                emit: emit, log: { _ in }
+            )
+        }
+        let (session, wire) = makeSession(
+            engine, turns: .atd(turns), captions: captions, log: { lines.append($0) }, now: { clock.now }
+        )
+        let transcription = "conversation.item.input_audio_transcription."
+        func send(_ index: Int, at date: Date) {
+            clock.set(date)
+            session.handle(binary: chunk(index, loud: index != 3 && index != 6 && index != 7 && index != 8))
+            session.waitUntilIdle()
+        }
+        for index in 0 ... 2 { send(index, at: at(Double(index))) }
+        clock.set(at(2, plus: 0.01))
+        transport.server(transcription + "delta", ["item_id": "asr_1", "delta": "What is"])
+        for index in 3 ... 7 { send(index, at: at(Double(index))) }
+        transport.server(transcription + "delta", ["item_id": "asr_1", "delta": " the"])
+        send(8, at: at(8))
+        clock.set(at(8, plus: 0.3))
+        transport.server(transcription + "completed", ["item_id": "asr_1", "transcript": "What is the time?"])
+
+        let callID = try #require(wire.every("response.function_call_arguments.done").first?["call_id"] as? String)
+        clock.set(at(8, plus: 1))
+        session.handle(text: json(["type": "conversation.item.create", "item": [
+            "type": "function_call_output", "call_id": callID, "output": "{\"status\":\"delegated\"}",
+        ]]))
+        clock.set(at(8, plus: 3))
+        session.handle(text: json(["type": "conversation.item.create", "item": [
+            "type": "message", "role": "user", "content": [["type": "input_text", "text": "[Pi says] It is noon."]],
+        ] as [String: Any]]))
+        session.handle(text: json(["type": "response.create", "response": ["metadata": ["oppi_source": "pi_update"]]]))
+        session.waitUntilIdle()
+        // Pi's answer plays until base + 0.32 * 8 + 3.6 s: the backchannel and the barge-in are over it.
+        send(9, at: at(8, plus: 3.2))
+        send(10, at: at(8, plus: 3.4))
+        session.close()
+
+        #expect(wire.every("error").isEmpty)
+        let summaries = lines.summaries
+        #expect(summaries.count == 2)
+        let turn = try #require(summaries.first)
+        let firstChunk = Double(AtdConfig.chunkSamples + AtdConfig.chunkOverhangSamples) / 16_000
+        // The last voiced chunk is chunk 5.
+        #expect(turn["speech_end_at"] as? Int == Int((at(5).timeIntervalSince1970 * 1_000).rounded()))
+        #expect(turn["speech_start"] as? Int == Int(((-0.32 * 5 - firstChunk) * 1_000).rounded()))
+        #expect(turn["speech"] as? String == "atd")
+        let expected: [String: Int] = [
+            "atd_eager": 320, "atd_end": 960, "drafts_discarded": 1,
+            "first_token": 370, "think_end": 420, "think_tokens": 12, "first_spoken": 440, "first_sentence": 470,
+            "tts_first_byte": 520, "first_audio": 960, "playout_end": 1_560,
+            "delegate_sent": 960, "tool_output": 1_960, "pi_says_received": 3_960,
+            "pi_first_audio": 3_960, "pi_playout_end": 4_560,
+            "caption_first": -950, "caption_last_before_commit": 640, "caption_completed": 1_260,
+            "caption_commit_chars": 11, "caption_commit_words": 3, "caption_final_chars": 17, "caption_final_words": 4,
+            "barge_in": 4_360, "backchannels": 1,
+        ]
+        for (key, value) in expected.sorted(by: { $0.key < $1.key }) {
+            #expect(turn[key] as? Int == value, "\(key)")
+        }
+        #expect(turn["atd_resumed"] as? [Int] == [-320])
+        #expect(turn["end_by"] as? String == "atd")
+        #expect(turn["draft"] as? Bool == true)
+        #expect(turn["cancelled"] == nil)
+        // The barge-in opened the second turn, logged when the socket closed.
+        #expect(summaries.last?["turn"] as? Int == 2)
+        #expect(summaries.last?["atd_end"] == nil)
     }
 }
 

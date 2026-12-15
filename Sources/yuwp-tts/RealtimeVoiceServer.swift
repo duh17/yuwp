@@ -723,6 +723,9 @@ final class ThinkerVoiceEngine: RealtimeVoiceEngine {
         turnEnded = nil
         finalBlockDone = nil
         if let failure { throw Realtime1Error.invalidInput("speech failed: \(failure)") }
-        return RealtimeVoiceReply(toolCalls: turn.toolCalls)
+        return RealtimeVoiceReply(toolCalls: turn.toolCalls, stages: RealtimeReplyStages(
+            firstToken: firstToken.map { start.addingTimeInterval($0) }, thinkEnd: thinkEndAt, thinkTokens: thinkTokens,
+            firstSpoken: firstSpokenAt, firstSentence: firstSentenceAt, ttsFirstByte: ttsFirstByteAt
+        ))
     }
 }
