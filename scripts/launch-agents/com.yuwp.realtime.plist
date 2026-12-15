@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.yuwp.realtime</string>
+  <!-- Fish Live Voice on :7939. Idle it holds no models: the Thinker and ATD load on the first
+       call and unload after 10 idle minutes; speech comes from com.yuwp.tts on :7937.
+       Launched through /bin/bash for the same reason as com.yuwp.tts: launchd's LWCR/BTM check
+       then targets a stable Apple-signed binary, not one the app install replaces. -->
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>-c</string>
+    <string>exec /Applications/Yuwp.app/Contents/MacOS/yuwp-tts serve --realtime --transport http --host 127.0.0.1 --port 7939</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>30</integer>
+  <key>StandardOutPath</key><string>__HOME__/Library/Logs/yuwp-realtime.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/Library/Logs/yuwp-realtime.log</string>
+</dict>
+</plist>

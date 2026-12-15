@@ -11,9 +11,10 @@
 #   :7938  TTS Fish Drama 3    on demand, spawned by the Pi voice extension
 #                              (voice.ts). Everything reuses the running server;
 #                              a second spawn loses the port and exits.
-#   :7939  Fish Live Voice     `yuwp-tts serve --realtime`, started by hand: the
-#                              Thinker and ATD load on the first call and unload
-#                              when idle; speech comes from :7937.
+#   :7939  Fish Live Voice     owned by launchd `com.yuwp.realtime` (`yuwp-tts serve
+#                              --realtime`), installed from scripts/launch-agents/:
+#                              the Thinker and ATD load on the first call and
+#                              unload when idle; speech comes from :7937.
 #
 # Anything else that listens on a Yuwp port, or any yuwp-asr/yuwp-tts process
 # listening off-lane, is a violation and makes this script exit 1.
@@ -25,13 +26,14 @@ JSON=0
 case "${1:-}" in
     --json) JSON=1 ;;
     "" ) ;;
-    -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
 esac
 
 APP_TTS="/Applications/Yuwp.app/Contents/MacOS/yuwp-tts"
 APP_ASR="/Applications/Yuwp.app/Contents/MacOS/yuwp-asr"
 TTS_AGENT="gui/$(id -u)/com.yuwp.tts"
+REALTIME_AGENT="gui/$(id -u)/com.yuwp.realtime"
 CANON_PORTS="7936 7937 7938 7939"
 
 problems=0
@@ -51,11 +53,12 @@ info_field() {
 }
 
 job_pid() {
-    launchctl print "$TTS_AGENT" 2>/dev/null | awk '/pid = /{ print $3; exit }' || true
+    # job_pid <launchd service target>
+    launchctl print "$1" 2>/dev/null | awk '/pid = /{ print $3; exit }' || true
 }
 
 job_state() {
-    launchctl print "$TTS_AGENT" 2>/dev/null | awk -F'= ' '/state = /{ print $2; exit }' || true
+    launchctl print "$1" 2>/dev/null | awk -F'= ' '/state = /{ print $2; exit }' || true
 }
 
 report() {
@@ -88,8 +91,8 @@ fi
 
 # --- :7937 Qwen TTS, launchd-owned ---------------------------------------
 tts_pid=$(listener_pid 7937)
-tts_job_pid=$(job_pid)
-tts_state=$(job_state)
+tts_job_pid=$(job_pid "$TTS_AGENT")
+tts_state=$(job_state "$TTS_AGENT")
 if [ -z "$tts_pid" ]; then
     report 7937 tts-qwen "launchd com.yuwp.tts" "nothing listening (job ${tts_state:-not loaded})" MISSING "scripts/install_launch_agent.sh --force"
 elif [ -z "$tts_job_pid" ]; then
@@ -112,16 +115,20 @@ else
     esac
 fi
 
-# --- :7939 Fish Live Voice, by hand ------------------------------------------
+# --- :7939 Fish Live Voice, launchd-owned -----------------------------------
 live_pid=$(listener_pid 7939)
-if [ -z "$live_pid" ]; then
-    report 7939 fish-live-voice "by hand (serve --realtime)" "not running" IDLE "yuwp-tts serve --realtime --transport http --port 7939"
+live_job_pid=$(job_pid "$REALTIME_AGENT")
+live_state=$(job_state "$REALTIME_AGENT")
+if [ -z "$live_pid" ] && [ -z "$live_state" ]; then
+    report 7939 fish-live-voice "launchd com.yuwp.realtime" "not installed" IDLE "scripts/install_launch_agent.sh com.yuwp.realtime"
+elif [ -z "$live_pid" ]; then
+    report 7939 fish-live-voice "launchd com.yuwp.realtime" "nothing listening (job $live_state)" MISSING "scripts/install_launch_agent.sh --force com.yuwp.realtime"
+elif [ -z "$live_job_pid" ]; then
+    report 7939 fish-live-voice "launchd com.yuwp.realtime" "$(proc_path "$live_pid") (pid $live_pid)" STRAY "port is not held by the agent"
+elif [ "$live_pid" != "$live_job_pid" ]; then
+    report 7939 fish-live-voice "launchd com.yuwp.realtime" "$(proc_path "$live_pid") (pid $live_pid, job pid $live_job_pid)" STRAY "different process owns the port"
 else
-    live_path=$(proc_path "$live_pid")
-    case "$live_path" in
-        *yuwp-tts*) report 7939 fish-live-voice "by hand (serve --realtime)" "$live_path (pid $live_pid)" OK "models loaded: $(info_field 7939 models_loaded)" ;;
-        *) report 7939 fish-live-voice "by hand (serve --realtime)" "${live_path:-unknown} (pid $live_pid)" STRAY "not a yuwp-tts server" ;;
-    esac
+    report 7939 fish-live-voice "launchd com.yuwp.realtime" "$(proc_path "$live_pid") (pid $live_pid)" OK "models loaded: $(info_field 7939 models_loaded)"
 fi
 
 # --- off-lane yuwp servers ------------------------------------------------

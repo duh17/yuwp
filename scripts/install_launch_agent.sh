@@ -1,8 +1,12 @@
 #!/bin/bash
-# Install (or reinstall) the com.yuwp.tts LaunchAgent from the copy checked into this repo.
+# Install (or reinstall) a Yuwp LaunchAgent from the copy checked into this repo.
 #
-# The job is supervised: it serves Qwen3-TTS VoiceDesign on 127.0.0.1:7937 for Oppi read-aloud
-# and Live Voice. Two things made it rot silently in the past, and both are handled here:
+#   com.yuwp.tts       (default) Qwen3-TTS VoiceDesign on 127.0.0.1:7937 for Oppi read-aloud
+#                      and Live Voice.
+#   com.yuwp.realtime  Fish Live Voice (`serve --realtime`) on 127.0.0.1:7939; idle it holds
+#                      no models.
+#
+# Both jobs are supervised. Two things made them rot silently in the past, and both are handled here:
 #
 #   1. A plist kept only in ~/Library/LaunchAgents drifts from what the repo expects. The
 #      installed plist is now rendered from scripts/launch-agents/, so a fresh machine or a
@@ -12,17 +16,13 @@
 #      `launchctl kickstart` keeps the stale requirement. Only bootout + bootstrap re-registers
 #      it, so this script always does that and never kickstarts.
 #
-# Usage: scripts/install_launch_agent.sh [--force] [--dry-run]
+# Usage: scripts/install_launch_agent.sh [--force] [--dry-run] [com.yuwp.tts|com.yuwp.realtime]
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
 REPO_ROOT=$(pwd)
 LABEL="com.yuwp.tts"
-SOURCE_PLIST="$REPO_ROOT/scripts/launch-agents/$LABEL.plist"
-INSTALLED_PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
-DOMAIN="gui/$(id -u)"
-HEALTH_URL="http://127.0.0.1:7937/v1/info"
 DRY_RUN=0
 FORCE=0
 
@@ -30,10 +30,20 @@ for arg in "$@"; do
     case "$arg" in
         --dry-run) DRY_RUN=1 ;;
         --force) FORCE=1 ;;
-        -h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        com.yuwp.tts|com.yuwp.realtime) LABEL="$arg" ;;
+        -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown argument: $arg" >&2; exit 2 ;;
     esac
 done
+
+case "$LABEL" in
+    com.yuwp.tts) PORT=7937; LOG_NAME=yuwp-tts.log ;;
+    com.yuwp.realtime) PORT=7939; LOG_NAME=yuwp-realtime.log ;;
+esac
+SOURCE_PLIST="$REPO_ROOT/scripts/launch-agents/$LABEL.plist"
+INSTALLED_PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+DOMAIN="gui/$(id -u)"
+HEALTH_URL="http://127.0.0.1:$PORT/v1/info"
 
 if [ ! -f "$SOURCE_PLIST" ]; then
     echo "missing $SOURCE_PLIST" >&2
@@ -65,28 +75,28 @@ fi
 
 listen_pid() {
     # lsof exits 1 when nothing is listening; never let that trip `set -e` / pipefail.
-    lsof -tiTCP:7937 -sTCP:LISTEN 2>/dev/null | head -1 || true
+    lsof -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null | head -1 || true
 }
 
 job_pid() {
     launchctl print "$DOMAIN/$LABEL" 2>/dev/null | awk '/pid = /{print $3; exit}' || true
 }
 
-# Healthy means the agent's own process is the one holding :7937 and it answers. Anything else
+# Healthy means the agent's own process is the one holding its port and it answers. Anything else
 # on that port (a stray server, a previous nohup copy) would otherwise look fine.
-tts_healthy() {
+agent_healthy() {
     local listen
     listen=$(listen_pid)
     [ -n "$listen" ] && [ "$listen" = "$(job_pid)" ] \
         && curl -fsS --max-time 2 "$HEALTH_URL" >/dev/null 2>&1
 }
 
-# Re-bootstrapping costs an outage and a model load, so only do it when the plist changed,
-# the job is not loaded, or the caller asked for it. Otherwise this script is a no-op.
+# Re-bootstrapping costs an outage (and for TTS a model load), so only do it when the plist
+# changed, the job is not loaded, or the caller asked for it. Otherwise this script is a no-op.
 if [ "$plist_changed" = "0" ] && [ "$FORCE" = "0" ] \
    && launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1 \
-   && tts_healthy; then
-    echo "[yuwp] $LABEL already installed and serving on :7937 (pid $(listen_pid))"
+   && agent_healthy; then
+    echo "[yuwp] $LABEL already installed and serving on :$PORT (pid $(listen_pid))"
     exit 0
 fi
 
@@ -121,7 +131,7 @@ ready=0
 ready_timeout="${YUWP_TTS_READY_TIMEOUT:-90}"
 runs_start=$(launchctl print "$DOMAIN/$LABEL" 2>/dev/null | awk '/runs = /{print $3; exit}' || true)
 for _ in $(seq 1 "$ready_timeout"); do
-    if tts_healthy; then
+    if agent_healthy; then
         ready=1
         break
     fi
@@ -134,13 +144,13 @@ for _ in $(seq 1 "$ready_timeout"); do
 done
 
 if [ "$ready" = "1" ]; then
-    echo "[yuwp] $LABEL serving on :7937 (pid $(listen_pid))"
+    echo "[yuwp] $LABEL serving on :$PORT (pid $(listen_pid))"
     exit 0
 fi
 
-echo "[yuwp] $LABEL is loaded but :7937 is not answering as its own process." >&2
+echo "[yuwp] $LABEL is loaded but :$PORT is not answering as its own process." >&2
 launchctl print "$DOMAIN/$LABEL" 2>&1 | grep -E 'state =|runs|last exit' >&2 || true
-echo "[yuwp]   :7937 listener pid $(listen_pid)" >&2
+echo "[yuwp]   :$PORT listener pid $(listen_pid)" >&2
 echo "[yuwp]   log show --last 10m --predicate 'process == \"launchd\" AND eventMessage CONTAINS \"$LABEL\"'" >&2
-echo "[yuwp]   tail -20 $HOME/Library/Logs/yuwp-tts.log" >&2
+echo "[yuwp]   tail -20 $HOME/Library/Logs/$LOG_NAME" >&2
 exit 1

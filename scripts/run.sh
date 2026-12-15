@@ -250,19 +250,36 @@ else
     open "$APP"
 fi
 
-if [ "$TTS_SUPERVISED" = "1" ]; then
-    # The agent execs $APP/Contents/MacOS/yuwp-tts, which was just replaced above. kickstart -k
-    # moves it onto the new inode, but it never re-reads the plist: if the repo copy drifted from
-    # the installed one, only bootout + bootstrap applies it.
-    if [ -f "$(pwd)/scripts/launch-agents/com.yuwp.tts.plist" ] \
-       && ! sed "s|__HOME__|$HOME|g" "$(pwd)/scripts/launch-agents/com.yuwp.tts.plist" \
-            | cmp -s - "$HOME/Library/LaunchAgents/com.yuwp.tts.plist"; then
-        echo "[yuwp] LaunchAgent plist differs from the repo copy; reinstalling it"
-        bash "$(pwd)/scripts/install_launch_agent.sh" --force
+# A LaunchAgent execs $APP/Contents/MacOS/yuwp-tts, which was just replaced above. kickstart -k
+# moves it onto the new inode, but it never re-reads the plist: if the repo copy drifted from the
+# installed one, or the job is not loaded, only bootout + bootstrap applies it.
+restart_agent() {
+    # restart_agent <label>
+    local label=$1
+    if launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1 \
+       && sed "s|__HOME__|$HOME|g" "$(pwd)/scripts/launch-agents/$label.plist" \
+            | cmp -s - "$HOME/Library/LaunchAgents/$label.plist"; then
+        echo "[yuwp] Restarting LaunchAgent $label onto the installed binary"
+        launchctl kickstart -k "gui/$(id -u)/$label" >/dev/null 2>&1 || true
     else
-        echo "[yuwp] Restarting LaunchAgent com.yuwp.tts onto the installed binary"
-        launchctl kickstart -k "$TTS_AGENT" >/dev/null 2>&1 || true
+        echo "[yuwp] LaunchAgent $label differs from the repo copy or is not loaded; installing it"
+        bash "$(pwd)/scripts/install_launch_agent.sh" --force "$label"
     fi
+}
+
+# :7939 belongs to launchd (com.yuwp.realtime) once the Fish Live Voice models are here: the
+# 8-bit Thinker and the ATD snapshot its defaults load. Without them the server cannot start, so
+# the agent is left out rather than crash-looping. Idle it holds no models.
+REALTIME_AGENT="gui/$(id -u)/com.yuwp.realtime"
+REALTIME_WANTED=0
+if launchctl print "$REALTIME_AGENT" >/dev/null 2>&1 \
+   || { [ -d "$HOME/Library/Application Support/Yuwp/models/realtime1-thinker-mlx-8bit" ] \
+        && [ -d "$HOME/.cache/huggingface/hub/models--fishaudio--realtime1-mini-atd/snapshots" ]; }; then
+    REALTIME_WANTED=1
+fi
+
+if [ "$TTS_SUPERVISED" = "1" ]; then
+    restart_agent com.yuwp.tts
 elif [ -n "$TTS_RESTART_CMD" ]; then
     echo "[yuwp] Relaunching yuwp-tts sidecar on :7937"
     # Command was captured from ps of the previous listener.
@@ -270,42 +287,54 @@ elif [ -n "$TTS_RESTART_CMD" ]; then
     disown || true
 fi
 
-# A supervised TTS that cannot spawn is otherwise silent: launchd only logs
+if [ "$REALTIME_WANTED" = "1" ]; then
+    restart_agent com.yuwp.realtime
+fi
+
+# A supervised server that cannot spawn is otherwise silent: launchd only logs
 # "Unable to get updated LWCR" to the unified log, and nothing fails the install.
-if [ "$TTS_SUPERVISED" = "1" ] && [ "${YUWP_SKIP_TTS_CHECK:-0}" != "1" ]; then
-    TTS_READY=0
-    TTS_TIMEOUT="${YUWP_TTS_READY_TIMEOUT:-90}"
+wait_for_agent() {
+    # wait_for_agent <label> <port> <log name> <variable that skips this check>
+    local label=$1 port=$2 log_name=$3 skip_var=$4
+    local agent="gui/$(id -u)/$label" ready=0 listen_pid="" job_pid runs_start runs_now
     # Count restart attempts from here: the kickstart above is one run, any further increase
     # before the port answers means the server is crash-looping and waiting cannot help.
-    TTS_RUNS_START=$(launchctl print "$TTS_AGENT" 2>/dev/null | awk '/runs = /{print $3; exit}' || true)
-    for _ in $(seq 1 "$TTS_TIMEOUT"); do
+    runs_start=$(launchctl print "$agent" 2>/dev/null | awk '/runs = /{print $3; exit}' || true)
+    for _ in $(seq 1 "${YUWP_TTS_READY_TIMEOUT:-90}"); do
         # lsof exits 1 when nothing is listening yet, and `set -o pipefail` would turn that into
         # an assignment failure that aborts the whole install, so it must not be fatal here.
-        TTS_LISTEN_PID=$(lsof -tiTCP:7937 -sTCP:LISTEN 2>/dev/null | head -1 || true)
-        TTS_JOB_PID=$(launchctl print "$TTS_AGENT" 2>/dev/null | awk '/pid = /{print $3; exit}' || true)
-        # Identity matters: any other process on :7937 would answer /v1/info while the agent is dead.
-        if [ -n "$TTS_LISTEN_PID" ] && [ "$TTS_LISTEN_PID" = "$TTS_JOB_PID" ] \
-           && curl -fsS --max-time 1 http://127.0.0.1:7937/v1/info >/dev/null 2>&1; then
-            TTS_READY=1
+        listen_pid=$(lsof -tiTCP:"$port" -sTCP:LISTEN 2>/dev/null | head -1 || true)
+        job_pid=$(launchctl print "$agent" 2>/dev/null | awk '/pid = /{print $3; exit}' || true)
+        # Identity matters: any other process on the port would answer /v1/info while the agent is dead.
+        if [ -n "$listen_pid" ] && [ "$listen_pid" = "$job_pid" ] \
+           && curl -fsS --max-time 1 "http://127.0.0.1:$port/v1/info" >/dev/null 2>&1; then
+            ready=1
             break
         fi
-        TTS_RUNS_NOW=$(launchctl print "$TTS_AGENT" 2>/dev/null | awk '/runs = /{print $3; exit}' || true)
-        if [ -n "$TTS_RUNS_START" ] && [ -n "$TTS_RUNS_NOW" ] && [ "$TTS_RUNS_NOW" -gt "$TTS_RUNS_START" ]; then
-            echo "[yuwp] com.yuwp.tts restarted while starting (runs $TTS_RUNS_START -> $TTS_RUNS_NOW); not waiting further." >&2
+        runs_now=$(launchctl print "$agent" 2>/dev/null | awk '/runs = /{print $3; exit}' || true)
+        if [ -n "$runs_start" ] && [ -n "$runs_now" ] && [ "$runs_now" -gt "$runs_start" ]; then
+            echo "[yuwp] $label restarted while starting (runs $runs_start -> $runs_now); not waiting further." >&2
             break
         fi
         sleep 1
     done
-    if [ "$TTS_READY" = "1" ]; then
-        echo "[yuwp] com.yuwp.tts serving on :7937 (pid $TTS_LISTEN_PID)"
-    else
-        echo "[yuwp] WARNING: com.yuwp.tts is loaded but :7937 is not answering as its own process." >&2
-        launchctl print "$TTS_AGENT" 2>&1 | grep -E 'state =|runs|last exit' >&2 || true
-        echo "[yuwp]   bash scripts/install_launch_agent.sh --force" >&2
-        echo "[yuwp]   tail -30 $HOME/Library/Logs/yuwp-tts.log" >&2
-        echo "[yuwp] Set YUWP_SKIP_TTS_CHECK=1 to install without waiting for TTS." >&2
-        exit 3
+    if [ "$ready" = "1" ]; then
+        echo "[yuwp] $label serving on :$port (pid $listen_pid)"
+        return
     fi
+    echo "[yuwp] WARNING: $label is loaded but :$port is not answering as its own process." >&2
+    launchctl print "$agent" 2>&1 | grep -E 'state =|runs|last exit' >&2 || true
+    echo "[yuwp]   bash scripts/install_launch_agent.sh --force $label" >&2
+    echo "[yuwp]   tail -30 $HOME/Library/Logs/$log_name" >&2
+    echo "[yuwp] Set $skip_var=1 to install without waiting for $label." >&2
+    exit 3
+}
+
+if [ "$TTS_SUPERVISED" = "1" ] && [ "${YUWP_SKIP_TTS_CHECK:-0}" != "1" ]; then
+    wait_for_agent com.yuwp.tts 7937 yuwp-tts.log YUWP_SKIP_TTS_CHECK
+fi
+if [ "$REALTIME_WANTED" = "1" ] && [ "${YUWP_SKIP_REALTIME_CHECK:-0}" != "1" ]; then
+    wait_for_agent com.yuwp.realtime 7939 yuwp-realtime.log YUWP_SKIP_REALTIME_CHECK
 fi
 
 # `open` returns before the app has spawned its ASR server or loaded the model, so wait for the
