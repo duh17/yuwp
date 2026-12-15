@@ -29,6 +29,22 @@ struct Realtime1ReplyTextTests {
         #expect(reply.finish().isEmpty)
     }
 
+    /// A reply cut off from its `<tool_call>` on still hands off: it decodes until every call it
+    /// began is complete.
+    @Test func tracksWhetherAToolCallBeganAndIsComplete() {
+        var reply = Realtime1ReplyText()
+        _ = reply.update("Let me <tool_call> it.\n</think>\n\nLet me check.")
+        #expect(!reply.reachedToolCall)
+        #expect(reply.toolCallsClosed)
+        _ = reply.update("x</think>\n\nLet me check.\n<tool_call>\n<function=delegate_to_pi>\n<parameter=request>\nCheck")
+        #expect(reply.reachedToolCall)
+        #expect(!reply.toolCallsClosed)
+        _ = reply.update("x</think>\n\nLet me check.\n<tool_call>\n<function=delegate_to_pi>\n</function>\n</tool_call>")
+        #expect(reply.toolCallsClosed)
+        _ = reply.update("x</think>\n\nLet me check.\n<tool_call>\n</tool_call>\n<tool_call>\n<function=a>")
+        #expect(!reply.toolCallsClosed)
+    }
+
     @Test func aBareToolCallSaysNothing() {
         var reply = Realtime1ReplyText()
         #expect(reply.update("x</think>\n\n<tool_call>\n<function=lookup>").isEmpty)

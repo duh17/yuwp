@@ -176,12 +176,16 @@ private final class LoudnessScorer: RealtimeVoiceActivityScoring {
 }
 
 /// Model double: a reply is `chunks` audio chunks (200 ms of audio each) 10 ms apart unless
-/// cancelled, then `toolCalls`.
+/// cancelled, then `toolCalls`. With `handsOff`, its tool call has begun before its audio: a
+/// barge-in keeps the call, as the Thinker engine does once `<tool_call>` is decoded.
 private final class FakeVoiceEngine: RealtimeVoiceEngine, @unchecked Sendable {
     private let lock = NSLock()
     private var log: [String] = []
     var chunks = 3
     var toolCalls: [Realtime1ToolCall] = []
+    var handsOff = false
+    /// When set, a kept call waits for it, as for the rest of the call to decode.
+    var callDecoded: DispatchSemaphore?
     /// What each reply reports of its stages.
     var stages = RealtimeReplyStages()
     /// When set, each reply first waits for it, as for the GPU another socket holds.
@@ -209,14 +213,21 @@ private final class FakeVoiceEngine: RealtimeVoiceEngine, @unchecked Sendable {
     func addToolOutput(_ output: String) throws { record("tool:\(output)") }
 
     func respond(
-        voice: String?, isCancelled: @escaping () -> Bool,
+        voice: String?, cut: @escaping () -> RealtimeReplyCut,
         onAudio: @escaping (Data) -> Void, onSpeech: @escaping (String) -> Void
     ) throws -> RealtimeVoiceReply {
         gpu?.wait()
         record("respond:start")
         onSpeech("Hello.")
         for _ in 0 ..< chunks {
-            if isCancelled() {
+            switch cut() {
+            case .none:
+                break
+            case .bargeIn where handsOff:
+                record("respond:kept")
+                callDecoded?.wait()
+                return RealtimeVoiceReply(toolCalls: toolCalls, stages: stages)
+            case .bargeIn, .dropped:
                 record("respond:cancelled")
                 return RealtimeVoiceReply(toolCalls: [], stages: stages)
             }
@@ -371,6 +382,8 @@ struct RealtimeVoiceAtdTests {
     @Test func resumedTurnDiscardsTheDraft() throws {
         let engine = FakeVoiceEngine()
         engine.chunks = 40
+        // A discarded draft is dropped whole, also when it had begun a hand-off.
+        engine.handsOff = true
         let turns = ScriptedTurns([
             .userSpeaking, .turnTaken, .userSpeaking, .turnEndEager,
             .turnResumed, .userSpeaking, .userSpeaking, .userSpeaking, .turnEndEager, .userSilent, .turnEnd,
@@ -518,6 +531,89 @@ extension RealtimeVoiceSessionTests {
         // The cut reply is done before the next one starts, as Oppi tracks one response at a time.
         #expect(types.firstIndex(of: "response.done").map { $0 < created[1] } == true)
         #expect(types[created[1]...].contains("audio"))
+        session.close()
+    }
+
+    private static let delegate = Realtime1ToolCall(
+        name: "delegate_to_pi", parameters: [.init(name: "request", value: "check my notebook")]
+    )
+
+    /// The user cuts in during "Let me check…": the audio stops at once, but the hand-off stands.
+    /// The function call goes out right after the barge-in, and the interrupting turn's own reply
+    /// starts on the wire only after the cut reply's `response.done`.
+    @Test func bargeInAfterTheToolCallBeganKeepsTheHandOff() throws {
+        let engine = FakeVoiceEngine()
+        engine.chunks = 500
+        engine.handsOff = true
+        engine.toolCalls = [Self.delegate]
+        let callDecoded = DispatchSemaphore(value: 0)
+        engine.callDecoded = callDecoded
+        let (session, wire) = makeSession(engine)
+        session.handle(binary: pcm(0.5, seconds: 0.5))
+        session.handle(binary: pcm(0, seconds: 0.4))
+        waitUntil { wire.types.contains("audio") }
+        engine.chunks = 3
+
+        // The interruption is over before the rest of the call has decoded.
+        session.handle(binary: pcm(0.5, seconds: 0.3))
+        session.handle(binary: pcm(0, seconds: 0.4))
+        waitUntil { engine.calls.contains("respond:kept") }
+        let beforeCall = wire.types
+        callDecoded.signal()
+        session.waitUntilIdle()
+
+        #expect(wire.every("error").isEmpty)
+        let committed = beforeCall.indices.filter { beforeCall[$0] == "input_audio_buffer.committed" }
+        #expect(committed.count == 2)
+        #expect(beforeCall.filter { $0 == "response.created" }.count == 1)
+        let types = wire.types
+        let bargeIn = try #require(types.lastIndex(of: "input_audio_buffer.speech_started"))
+        let call = try #require(types.firstIndex(of: "response.function_call_arguments.done"))
+        let created = types.indices.filter { types[$0] == "response.created" }
+        try #require(created.count == 2)
+        #expect(bargeIn < call)
+        #expect(!types[bargeIn ..< created[1]].contains("audio"))
+        #expect(types[call + 1] == "response.done" && call + 2 == created[1])
+
+        let done = wire.every("response.done").compactMap { $0["response"] as? [String: Any] }
+        #expect(done.map { $0["status"] as? String } == ["cancelled", "completed"])
+        let output = done.first?["output"] as? [[String: Any]] ?? []
+        #expect(output.map { $0["type"] as? String } == ["message", "function_call"])
+        #expect(output.last?["arguments"] as? String == "{\"request\":\"check my notebook\"}")
+        #expect(engine.calls.filter { $0.hasPrefix("respond:") } == ["respond:start", "respond:kept", "respond:start", "respond:done"])
+
+        // Oppi's delegation result for the kept call goes back to the model.
+        let callID = try #require(wire.every("response.function_call_arguments.done").first?["call_id"] as? String)
+        session.handle(text: json(["type": "conversation.item.create", "item": [
+            "type": "function_call_output", "call_id": callID, "output": "{\"status\":\"delegated\"}",
+        ]]))
+        session.waitUntilIdle()
+        #expect(wire.every("error").isEmpty)
+        #expect(engine.calls.last == "tool:{\"status\":\"delegated\"}")
+        session.close()
+    }
+
+    /// Cut in before its tool call began, a reply is cancelled whole: no function call goes out.
+    @Test func bargeInBeforeTheToolCallDropsIt() throws {
+        let engine = FakeVoiceEngine()
+        engine.chunks = 500
+        engine.toolCalls = [Self.delegate]
+        let (session, wire) = makeSession(engine)
+        session.handle(binary: pcm(0.5, seconds: 0.5))
+        session.handle(binary: pcm(0, seconds: 0.4))
+        waitUntil { wire.types.contains("audio") }
+        engine.chunks = 1
+        engine.toolCalls = []
+        session.handle(binary: pcm(0.5, seconds: 0.3))
+        session.handle(binary: pcm(0, seconds: 0.4))
+        session.waitUntilIdle()
+
+        #expect(wire.every("error").isEmpty)
+        #expect(wire.every("response.function_call_arguments.done").isEmpty)
+        let done = wire.every("response.done").compactMap { $0["response"] as? [String: Any] }
+        #expect(done.map { $0["status"] as? String } == ["cancelled", "completed"])
+        #expect((done.first?["output"] as? [[String: Any]])?.contains { $0["type"] as? String == "function_call" } == false)
+        #expect(engine.calls.contains("respond:cancelled"))
         session.close()
     }
 

@@ -27,6 +27,20 @@ public struct Realtime1ReplyText: Sendable {
         return String(text[close.upperBound...].drop(while: \.isWhitespace))
     }
 
+    /// The spoken part has reached a tool call: a reply cut off from here still hands off.
+    public var reachedToolCall: Bool {
+        spoken?.contains(Self.openCall) == true
+    }
+
+    /// Every tool call the spoken part opened is complete.
+    public var toolCallsClosed: Bool {
+        guard let spoken else { return true }
+        return spoken.components(separatedBy: Self.closeCall).count >= spoken.components(separatedBy: Self.openCall).count
+    }
+
+    static let openCall = "<tool_call>"
+    static let closeCall = "</tool_call>"
+
     /// Takes the whole decoded reply so far; returns speakable chunks it completed.
     public mutating func update(_ decoded: String) -> [String] {
         text = decoded

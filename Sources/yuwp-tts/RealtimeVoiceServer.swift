@@ -589,14 +589,14 @@ final class ThinkerVoiceEngine: RealtimeVoiceEngine {
 
     func respond(
         voice: String?,
-        isCancelled: @escaping () -> Bool,
+        cut: @escaping () -> RealtimeReplyCut,
         onAudio: @escaping (Data) -> Void,
         onSpeech: @escaping (String) -> Void
     ) throws -> RealtimeVoiceReply {
         // A reply the user cut off before it started says nothing.
         let draft = nextReplyIsDraft
         nextReplyIsDraft = false
-        guard !isCancelled() else { return RealtimeVoiceReply(toolCalls: []) }
+        guard cut() == .none else { return RealtimeVoiceReply(toolCalls: []) }
         let start = turnEnded ?? Date()
         let prefilledBefore = session.prefilledTokens
         let decoder = try mlx.run {
@@ -675,7 +675,26 @@ final class ThinkerVoiceEngine: RealtimeVoiceEngine {
             }
         }
 
-        while !isCancelled(), failure == nil {
+        /// Cut off by a barge-in once its tool call began: it says nothing more, but the call
+        /// decodes to its end and stands, and so does the turn that made it.
+        var handingOff = false
+        loop: while failure == nil {
+            switch cut() {
+            case .none:
+                break
+            case .dropped:
+                break loop
+            case .bargeIn:
+                guard handingOff || reply.reachedToolCall else { break loop }
+                if !handingOff {
+                    handingOff = true
+                    for entry in streams { entry.stream.cancel() }
+                    streams.removeAll()
+                }
+                guard decoding, !reply.toolCallsClosed else { break loop }
+                step()
+                continue
+            }
             pump(wait: false)
             if decoding {
                 step()
@@ -685,7 +704,9 @@ final class ThinkerVoiceEngine: RealtimeVoiceEngine {
                 pump(wait: true)
             }
         }
-        let cancelled = isCancelled() || failure != nil
+        let stop = cut()
+        let keptCall = handingOff && stop == .bargeIn
+        let cancelled = (stop != .none && !keptCall) || failure != nil
         for entry in streams { entry.stream.cancel() }
         decoder.cancel()
 
@@ -709,7 +730,7 @@ final class ThinkerVoiceEngine: RealtimeVoiceEngine {
             finalBlock.map { ($0.encodeSeconds + $0.prefillSeconds) * 1_000 } ?? 0, replyPrefill,
             (firstToken ?? -1) * 1_000, (firstAudio ?? -1) * 1_000,
             generation.tokens.count, Double(generation.tokens.count) / max(generation.decodeSeconds, 1e-9),
-            cancelled ? "cancelled" : generation.finishReason.rawValue,
+            cancelled ? "cancelled" : keptCall ? "cut off, call kept" : generation.finishReason.rawValue,
             Double(audioBytes) / Double(2 * RealtimeVoiceConfig.outputRate), turn.toolCalls.count,
             Double(MLX.Memory.peakMemory) / 1e9, Double(footprint.current) / 1e9, Double(footprint.peak) / 1e9
         ))

@@ -17,7 +17,9 @@ import YuwpRealtimeSupport
 // chunks are stepped in order on `turnQueue` and their decisions applied under `lock`. Model work
 // runs in order on the session's serial `worker` queue through the engine. Every event and audio
 // frame goes out under `lock`, so once a barge-in has cancelled a response under that lock, none
-// of its audio follows `speech_started`.
+// of its audio follows `speech_started`. A reply cut off once its tool call began still hands off:
+// the engine decodes the call on and its function call goes out after the barge-in; the next
+// response starts on the wire after the cut one's `response.done`.
 
 /// The model side of a session. Called only on the session's worker queue.
 protocol RealtimeVoiceEngine: AnyObject {
@@ -35,10 +37,11 @@ protocol RealtimeVoiceEngine: AnyObject {
     func addUserText(_ text: String) throws
     func addToolOutput(_ output: String) throws
     /// Decodes and speaks one reply; `onAudio` gets 24 kHz mono PCM16, `onSpeech` each sentence
-    /// as its audio starts. Stops soon after `isCancelled` turns true, keeping what was said.
+    /// as its audio starts. Stops talking soon after `cut` turns from `.none`, keeping what was
+    /// said; a reply cut by a barge-in once its tool call began decodes the call on and returns it.
     func respond(
         voice: String?,
-        isCancelled: @escaping () -> Bool,
+        cut: @escaping () -> RealtimeReplyCut,
         onAudio: @escaping (Data) -> Void,
         onSpeech: @escaping (String) -> Void
     ) throws -> RealtimeVoiceReply
@@ -55,6 +58,15 @@ protocol RealtimeTurnEventSource: AnyObject {
 enum RealtimeTurnTaking {
     case vad(scorer: any RealtimeVoiceActivityScoring, turnScorer: (any RealtimeTurnCompletionScoring)?)
     case atd(any RealtimeTurnEventSource)
+}
+
+/// Why a reply in progress stops.
+enum RealtimeReplyCut {
+    case none
+    /// The user talked over it: nothing more is said, but a hand-off already begun stands.
+    case bargeIn
+    /// Its turn is gone (a discarded draft, a closed socket): nothing of it goes out.
+    case dropped
 }
 
 struct RealtimeVoiceReply {
@@ -394,6 +406,9 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
         var held: [Held]?
         /// A draft thrown away: it never shows on the wire.
         var discarded = false
+        /// What waits for this response's `response.done`: the start of the next one, when this
+        /// one was cut off while still on the worker, so its tool call can still go out first.
+        var then: (() -> Void)?
         /// How a draft ended before its commit.
         var outcome: (reply: RealtimeVoiceReply?, failure: Error?)?
 
@@ -992,30 +1007,44 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
             ), clientEventID: clientEventID)
             return nil
         }
-        // A cancelled response still waiting on the worker is done: nothing more of it is said.
-        if let active = activeResponse { finish(active, reply: nil, failure: nil) }
+        let previous = activeResponse
         let response = Response(metadata: metadata, voice: config.voice ?? defaultVoice)
         activeResponse = response
-        emit("response.created", ["response": responseJSON(response, status: "in_progress", output: [])])
+        after(previous) { [self] in
+            emit("response.created", ["response": responseJSON(response, status: "in_progress", output: [])])
+        }
         worker.async { [self] in run(response) }
         return response
+    }
+
+    /// Starts the next response on the wire now, or once `previous` (cut off, still on the worker)
+    /// has sent its `response.done`: Oppi tracks one response at a time, and a cut reply that
+    /// handed off still sends its function call. Call with `lock` held.
+    private func after(_ previous: Response?, _ start: @escaping () -> Void) {
+        if let previous, !previous.finished {
+            previous.then = start
+        } else {
+            start()
+        }
     }
 
     /// The draft becomes the turn's response: created now, then what it has said so far, then
     /// the rest as it comes. Call with `lock` held.
     private func commitDraft(_ response: Response) {
-        if let active = activeResponse { finish(active, reply: nil, failure: nil) }
+        let previous = activeResponse
         activeResponse = response
-        emit("response.created", ["response": responseJSON(response, status: "in_progress", output: [])])
-        let held = response.held ?? []
-        response.held = nil
-        for item in held {
-            switch item {
-            case .transcript(let delta): emitTranscript(response, delta)
-            case .audio(let pcm): sendAudio(response, pcm)
+        after(previous) { [self] in
+            emit("response.created", ["response": responseJSON(response, status: "in_progress", output: [])])
+            let held = response.held ?? []
+            response.held = nil
+            for item in held {
+                switch item {
+                case .transcript(let delta): emitTranscript(response, delta)
+                case .audio(let pcm): sendAudio(response, pcm)
+                }
             }
+            if let outcome = response.outcome { finish(response, reply: outcome.reply, failure: outcome.failure) }
         }
-        if let outcome = response.outcome { finish(response, reply: outcome.reply, failure: outcome.failure) }
     }
 
     /// Call with `lock` held.
@@ -1071,10 +1100,11 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
             do {
                 reply = try engine.respond(
                     voice: response.voice,
-                    isCancelled: { [self] in
+                    cut: { [self] in
                         lock.lock()
                         defer { lock.unlock() }
-                        return response.cancelled || closed
+                        if closed || response.discarded { return .dropped }
+                        return response.cancelled ? .bargeIn : .none
                     },
                     onAudio: { [self] pcm in
                         lock.lock()
@@ -1134,24 +1164,27 @@ final class RealtimeVoiceSession: RealtimeSocketSession, @unchecked Sendable {
                 "content": [["type": "output_audio", "transcript": response.spoken.joined(separator: " ")]],
             ])
         }
-        if !response.cancelled {
-            for call in reply?.toolCalls ?? [] {
-                let callID = "call_" + RealtimeWire.randomID()
-                let itemID = "item_" + RealtimeWire.randomID()
-                let arguments = realtimeToolArguments(call, types: config.tools.first { $0.name == call.name }?.parameterTypes ?? [:])
-                callIDs.insert(callID)
-                if timeline?.delegateSent == nil { timeline?.delegateSent = now() }
-                emit("response.function_call_arguments.done", [
-                    "response_id": response.id, "item_id": itemID, "output_index": output.count,
-                    "call_id": callID, "name": call.name, "arguments": arguments,
-                ])
-                output.append([
-                    "id": itemID, "type": "function_call", "status": "completed",
-                    "call_id": callID, "name": call.name, "arguments": arguments,
-                ])
-            }
+        // A reply the user cut off has a call only when its hand-off had begun: that stands.
+        for call in reply?.toolCalls ?? [] {
+            let callID = "call_" + RealtimeWire.randomID()
+            let itemID = "item_" + RealtimeWire.randomID()
+            let arguments = realtimeToolArguments(call, types: config.tools.first { $0.name == call.name }?.parameterTypes ?? [:])
+            callIDs.insert(callID)
+            if timeline?.delegateSent == nil { timeline?.delegateSent = now() }
+            emit("response.function_call_arguments.done", [
+                "response_id": response.id, "item_id": itemID, "output_index": output.count,
+                "call_id": callID, "name": call.name, "arguments": arguments,
+            ])
+            output.append([
+                "id": itemID, "type": "function_call", "status": "completed",
+                "call_id": callID, "name": call.name, "arguments": arguments,
+            ])
         }
         emit("response.done", ["response": responseJSON(response, status: status, output: output)])
+        if let next = response.then {
+            response.then = nil
+            next()
+        }
     }
 
     // MARK: Events out
