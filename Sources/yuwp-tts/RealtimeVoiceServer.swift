@@ -58,6 +58,21 @@ func realtimeTTSEndpoint(_ raw: String?) -> URL? {
     return url
 }
 
+/// A reply's outcome for the log: the words it said and its tool calls, plus the markup of a tool
+/// call that did not parse. Never the reasoning, which restates what the user said.
+func realtimeReplyOutcome(decoded text: String, turn: Realtime1AssistantTurn) -> String {
+    guard let close = text.range(of: "</think>") else { return "still reasoning when it ended; 0 tool calls" }
+    let body = text[close.upperBound...]
+    let markup = body.firstIndex(of: "<")
+    let said = body[..<(markup ?? body.endIndex)].trimmingCharacters(in: .whitespacesAndNewlines)
+    var line = "said \(said.debugDescription); \(turn.toolCalls.count) tool calls"
+    let opened = body.components(separatedBy: "<tool_call>").count - 1
+    if let markup, opened != turn.toolCalls.count || turn.content.contains("<") {
+        line += "; unparsed \(String(body[markup...].prefix(400)).debugDescription)"
+    }
+    return line
+}
+
 enum RealtimeTurnDetectorChoice: String {
     /// Realtime1-Mini-ATD for `server_vad` and `semantic_vad` alike.
     case atd
@@ -711,6 +726,7 @@ final class ThinkerVoiceEngine: RealtimeVoiceEngine {
         decoder.cancel()
 
         var turn = Realtime1AssistantTurn(decoded: text)
+        let outcome = realtimeReplyOutcome(decoded: text, turn: turn)
         if cancelled {
             // The user cut in: the conversation keeps what was said, and no tool call.
             turn.content = spoken.joined(separator: " ")
@@ -734,6 +750,7 @@ final class ThinkerVoiceEngine: RealtimeVoiceEngine {
             Double(audioBytes) / Double(2 * RealtimeVoiceConfig.outputRate), turn.toolCalls.count,
             Double(MLX.Memory.peakMemory) / 1e9, Double(footprint.current) / 1e9, Double(footprint.peak) / 1e9
         ))
+        realtimeLog("\(label) reply: \(outcome)")
         func epoch(_ date: Date?) -> String { date.map { String(format: "%.1f", $0.timeIntervalSince1970 * 1_000) } ?? "-1" }
         realtimeLog(
             "\(label) stages: final_block_done=\(epoch(finalBlockDone)) reply_prefill_done=\(epoch(replyPrefillDone)) "

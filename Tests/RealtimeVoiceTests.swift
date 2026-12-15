@@ -75,6 +75,18 @@ struct Realtime1PromptTests {
         #expect(cut.content.isEmpty)
     }
 
+    /// The log keeps what a reply said and markup that did not parse, never its reasoning.
+    @Test func replyOutcomeShowsSpeechAndUnparsedCallsButNotReasoning() {
+        func outcome(_ text: String) -> String { realtimeReplyOutcome(decoded: text, turn: Realtime1AssistantTurn(decoded: text)) }
+        let call = "<tool_call>\n<function=delegate_to_pi>\n<parameter=request>\nRun the tests\n</parameter>\n</function>\n</tool_call>"
+        #expect(outcome("secret plan\n</think>\n\nLet me check.\n\n" + call) == "said \"Let me check.\"; 1 tool calls")
+        #expect(outcome("secret plan\n</think>\n\nLet me check.") == "said \"Let me check.\"; 0 tool calls")
+        let json = "<tool_call>\n{\"name\": \"delegate_to_pi\"}\n</tool_call>"
+        #expect(outcome("x</think>\n\nOne sec.\n\n" + json) == "said \"One sec.\"; 0 tool calls; unparsed \(json.debugDescription)")
+        #expect(outcome("x</think>\n\n<function=delegate_to_pi>") == "said \"\"; 0 tool calls; unparsed \"<function=delegate_to_pi>\"")
+        #expect(outcome("secret plan, cut off") == "still reasoning when it ended; 0 tool calls")
+    }
+
     private static func describe(_ messages: [Realtime1Message]) -> [String] {
         messages.map {
             switch $0 {
