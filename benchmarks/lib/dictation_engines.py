@@ -350,7 +350,7 @@ def parse_engine(spec: str) -> EngineSpec:
 # Starts with a letter or digit, so a name is never `.` or `..` (dictation-replay writes a directory by it).
 VARIANT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 # dictation-replay flags whose value is a file on the Mac that runs the harness, which another Mac lacks.
-LOCAL_FILE_FLAGS = frozenset({"--silero-probs", "--silero-model"})
+LOCAL_FILE_FLAGS = frozenset({"--silero-probs", "--silero-model", "--dictionary"})
 
 
 @dataclass(frozen=True)

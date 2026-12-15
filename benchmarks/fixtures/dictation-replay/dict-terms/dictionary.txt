@@ -1,0 +1,45 @@
+# Dictionary for the dict-terms lane: Oppi's saved dictionary (oppi dictionary list --json) plus extra product names. One phrase per line.
+Oppi
+Yuwp
+Herdr
+ds4
+clanker
+Draw Things
+Ghostty
+Qwen
+Grok
+Pi
+Jev
+AuK
+clanker farm
+Astra
+Fish Audio
+Drama 3
+YuE2
+Opus
+UIKit
+SwiftUI
+wex
+devdoc
+SQLite
+TestFlight
+oMLX
+MLX
+DeepSeek
+OpenCode Go
+OpenRouter
+Fable
+Rex
+codemode
+tailnet
+kypu
+chaosdonkey
+mlx serve
+DeepInfer
+CohereKit
+cohere-metal
+Claude
+Fish
+Tailscale
+OppiCore
+Catalyst

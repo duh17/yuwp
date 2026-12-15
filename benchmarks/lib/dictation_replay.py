@@ -525,7 +525,7 @@ def run(
     if remote is not None and remote_optional and names_local_files(bench_args or (), variants):
         eprint(
             f"[dictation] not using {remote.host}: a setting names a file on this Mac "
-            "(--silero-probs or --silero-model)"
+            "(--silero-probs, --silero-model or --dictionary)"
         )
         remote = None
 

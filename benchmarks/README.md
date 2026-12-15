@@ -337,10 +337,40 @@ transcript never uses (and kana in Mandarin takes).
 These are Mac microphone captures saved by Yuwp, not iPhone audio: the lane
 does not cover iPhone voice processing or Voice Isolation.
 
+### Dictionary-term lane (does the final pass write your words?)
+
+The `--dict-terms` lane scores term recall and false insertions against the
+dictionary in `fixtures/dictation-replay/dict-terms/dictionary.txt` (one phrase
+per line: Oppi's saved dictionary plus a few product names). Three groups:
+`synthetic` (the sentences in `dict-terms/plan.json`, voiced by the local
+Qwen3-TTS server on port 7937 in five voices at 0.9x/1.0x/1.15x; the TTS reads
+the plan's spoken form, such as "Oppy" for Oppi, and the reference keeps the
+written form), `negative` (near-miss sentences from the TTS and LibriSpeech
+test-clean utterances with near-miss words) and `personal` (your saved takes
+whose transcript has a term as written; local only, aggregates and per-term
+counts in the committed artifact). It runs on this Mac only.
+
+```bash
+uv run benchmarks/cli.py dictation prepare --dict-terms
+uv run benchmarks/cli.py dictation run --dict-terms --label dict-main-<sha> \
+  --engine oppi-cohere --oppi-ref main --jobs 3
+# A dictionary-biasing prototype: its CohereBench takes the file as a flag
+uv run benchmarks/cli.py dictation run --dict-terms --label dict-proto --engine oppi-cohere \
+  --oppi-ref <ref> --variant base= \
+  --variant dict="--dictionary $PWD/benchmarks/fixtures/dictation-replay/dict-terms/dictionary.txt"
+uv run benchmarks/cli.py dictation report --dict-terms --before dict-proto-base --after dict-proto-dict
+```
+
+Runs go to `dict-terms/runs/<label>.json` and the report to `dict-terms/report.md`:
+per group and run, loose and exact term recall, false insertions, final WER/CER
+and the stop-to-final time, then the terms most often missed with what the final
+text had instead. Per-clip text stays in `<data root>/personal/dict-terms/`.
+
 Clips: `lib/dictation_sets.py`; fast subset: `lib/dictation_fast.py`; engine
 adapters: `lib/dictation_engines.py`; lanes and their merge:
 `lib/dictation_lanes.py`; evidence and threshold search:
-`lib/dictation_evidence.py`; personal lane: `lib/dictation_personal.py`.
+`lib/dictation_evidence.py`; personal lane: `lib/dictation_personal.py`;
+dictionary-term lane: `lib/dictation_dict.py` and `lib/dictation_terms.py`.
 
 The `evidence` command groups the timelines of one run into `noise-only` decode
 steps versus the speech sets (`librispeech-50`, `librispeech-50-hfp`,

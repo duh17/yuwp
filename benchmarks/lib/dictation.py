@@ -14,6 +14,11 @@
     uv run benchmarks/cli.py dictation run --personal --label personal-<name> --engine yuwp-stream:r2t2 \
         --binary /Applications/Yuwp.app/Contents/MacOS/yuwp-asr
     uv run benchmarks/cli.py dictation report --personal --before personal-<a> --after personal-<b>
+    uv run benchmarks/cli.py dictation prepare --dict-terms
+    uv run benchmarks/cli.py dictation run --dict-terms --label dict-main --engine oppi-cohere --kit-ref v0.1.1
+    uv run benchmarks/cli.py dictation run --dict-terms --label dict-proto --engine oppi-cohere --kit-ref <ref> \
+        --variant base= --variant dict="--dictionary $PWD/benchmarks/fixtures/dictation-replay/dict-terms/dictionary.txt"
+    uv run benchmarks/cli.py dictation report --dict-terms --before dict-proto-base --after dict-proto-dict
 
 `prepare` fetches the pinned public assets, builds the clip sets and writes the
 committed manifest; `run` replays them through the engine adapters and writes a
@@ -22,6 +27,9 @@ reads one run's raw step timelines and reports per-step field distributions and
 the best single threshold that separates noise-only from speech decode steps.
 `--personal` swaps the public clip sets for the owner's saved Yuwp recordings
 (`dictation_personal`: local-only data, aggregate-only committed artifact).
+`--dict-terms` runs the dictionary-term eval (`dictation_dict`): synthetic term
+sentences, near-miss negatives and the owner's takes that use a dictionary term,
+scored for term recall and false insertions; it runs on this Mac only.
 
 `run` of the public sets with the oppi-cohere engine builds YuwpKit's `dictation-replay`
 CLI from the yuwp-kit ref (`--kit-ref`, or its old name `--oppi-ref`) and uses the Mac mini
@@ -37,6 +45,7 @@ import sys
 from pathlib import Path
 
 from . import (
+    dictation_dict,
     dictation_evidence,
     dictation_personal,
     dictation_replay,
@@ -81,7 +90,11 @@ def print_usage() -> None:
         "  uv run benchmarks/cli.py dictation prepare --personal\n"
         "  uv run benchmarks/cli.py dictation run --personal --label personal-kit --engine oppi-cohere"
         " --kit-ref v0.1.1 --repeat 2 --jobs 3\n"
-        "  uv run benchmarks/cli.py dictation report --personal --before personal-base --after personal-kit"
+        "  uv run benchmarks/cli.py dictation report --personal --before personal-base --after personal-kit\n"
+        "  uv run benchmarks/cli.py dictation prepare --dict-terms\n"
+        "  uv run benchmarks/cli.py dictation run --dict-terms --label dict-proto --engine oppi-cohere"
+        " --kit-ref <ref> --variant base= --variant dict='--dictionary <abs path>/dictionary.txt'\n"
+        "  uv run benchmarks/cli.py dictation report --dict-terms --before dict-proto-base --after dict-proto-dict"
     )
 
 
@@ -134,6 +147,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--personal", action="store_true",
                         help="prepare/run/report the owner's saved Yuwp recordings (local-only, "
                              "this Mac only; the committed run artifact holds aggregates only)")
+    parser.add_argument("--dict-terms", action="store_true",
+                        help="prepare/run/report the dictionary-term eval (synthetic, negative and "
+                             "personal groups; this Mac only). --limit-per-set limits each group; "
+                             "report takes --before alone or with --after columns")
     parser.add_argument("--before", help="report: before run label")
     parser.add_argument("--after", action="append",
                         help="report: after run label (--personal: repeat for more columns)")
@@ -154,8 +171,13 @@ def main() -> int:
         print_usage()
         return 0
     args = parse_args(argv)
+    if args.personal and args.dict_terms:
+        print("--dict-terms already includes the personal takes; drop --personal", file=sys.stderr)
+        return 2
     if args.personal:
         return personal(args)
+    if args.dict_terms:
+        return dict_terms(args)
     if args.scenario == "prepare":
         return dictation_sets.prepare(
             sets=args.sets,
@@ -207,6 +229,40 @@ def main() -> int:
         print("report needs --before and one --after", file=sys.stderr)
         return 2
     return dictation_report.main(before_label=args.before, after_label=args.after[0], out=args.out)
+
+
+def dict_terms(args: argparse.Namespace) -> int:
+    if args.scenario == "prepare":
+        return dictation_dict.prepare(root_arg=args.root, force=args.force)
+    if args.scenario == "run":
+        if not args.label or not args.engine:
+            print("run needs --label and --engine", file=sys.stderr)
+            return 2
+        try:
+            variants = parse_variants(args.variants)
+        except ValueError as error:
+            print(error, file=sys.stderr)
+            return 2
+        return dictation_dict.run(
+            label=args.label,
+            engines=args.engine,
+            binary=args.binary,
+            oppi_ref=args.oppi_ref,
+            repeat=args.repeat,
+            root_arg=args.root,
+            bench_args=args.bench_args,
+            jobs=args.jobs,
+            remote=args.remote,
+            limit=args.limit_per_set,
+            variants=variants,
+        )
+    if args.scenario == "report":
+        if not args.before:
+            print("report needs --before (and optional --after columns)", file=sys.stderr)
+            return 2
+        return dictation_dict.report([args.before, *(args.after or [])], args.out)
+    print(f"--dict-terms does not apply to {args.scenario}", file=sys.stderr)
+    return 2
 
 
 def personal(args: argparse.Namespace) -> int:
