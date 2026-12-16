@@ -17,7 +17,7 @@ let package = Package(
         .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.10.1"),
         // YuwpKit's CohereKit: the Cohere Transcribe 2 Metal 4 engine shared with Oppi. Pinned to
         // one tag; bump `exact:` and re-run the proof (README → Development).
-        .package(url: "https://github.com/duh17/yuwp-kit", exact: "0.1.1"),
+        .package(url: "https://github.com/duh17/yuwp-kit", exact: "0.3.0"),
     ],
     targets: [
         .executableTarget(
