@@ -125,6 +125,16 @@ enum DictationEvent: Equatable {
 /// Testable: inject mock SttProvider, TextInjector, AudioCapturing.
 @MainActor
 final class DictationSession {
+    private enum Phase {
+        case idle
+        case active
+        case stopping
+        case waitingFinal
+        case failing
+        case cancelling
+        case finalized
+    }
+
     let textInjector: any TextInjecting
     private let audioCapture: any AudioCapturing
     private let sttSession: any SttSession
@@ -133,8 +143,8 @@ final class DictationSession {
     private var typewriterDriveTask: Task<Void, Never>?
     private var finalTimeoutTask: Task<Void, Never>?
     private var maxDurationTask: Task<Void, Never>?
-    private var didStart = false
-    private var didFinalize = false
+    private var phase: Phase = .idle
+    private var didEmitListening = false
     private let languageHint: String?
     private static let maxDurationSeconds: UInt64 = 5 * 60 // 5 minutes
 
@@ -148,7 +158,9 @@ final class DictationSession {
     /// Set by AppDelegate to trigger stopDictation().
     var onRequestStop: (() -> Void)?
 
-    private(set) var isActive = false
+    var isActive: Bool {
+        phase == .active
+    }
 
     var debugSessionID: String? {
         sttSession.debugSessionID
@@ -170,32 +182,27 @@ final class DictationSession {
     /// Start a dictation session. Captures the focused element, begins audio + STT.
     func start() async {
         // A session stopped or cancelled before its delayed start never starts.
-        guard !didStart, !didFinalize else { return }
-        didStart = true
-        isActive = true
+        guard phase == .idle else { return }
+        phase = .active
+        didEmitListening = false
 
         textInjector.captureTarget()
 
         take.reset()
 
-        // Wire STT callbacks
-        sttSession.onUpdate = { [weak self] update in
-            Task { @MainActor in self?.handleUpdate(update) }
-        }
-        sttSession.onError = { [weak self] msg in
-            Task { @MainActor in await self?.handleFailure(msg) }
-        }
+        attachSttCallbacks()
         sttSession.begin(language: languageHint)
 
         audioCapture.onAudioLevel = { [weak self] level in
             Task { @MainActor in
-                self?.onEvent?(.audioLevel(level))
+                guard let self, self.phase == .active else { return }
+                self.onEvent?(.audioLevel(level))
             }
         }
 
         audioCapture.onWarning = { [weak self] warning in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.phase == .active else { return }
                 switch warning {
                 case .routeChanged:
                     yuwpLog("Audio route changed — stopping session")
@@ -210,28 +217,32 @@ final class DictationSession {
             }
         }
 
+        audioCapture.onEngineStarted = { [weak self] in
+            self?.emitListeningIfNeeded()
+        }
+
         let started = await audioCapture.start { [weak self] buffer in
             self?.sttSession.feedAudio(buffer)
         }
 
-        // Stop or cancel may have run while capture was starting.
-        guard !didFinalize, isActive else { return }
+        // Stop, cancel, or failure may have run while capture was starting.
+        guard phase == .active else { return }
 
         if !started {
             yuwpLog("Audio capture failed to start — aborting session")
-            isActive = false
+            detachAudioCallbacks()
+            detachSttCallbacks()
             sttSession.end()
             finalize()
             return
         }
 
-        emitPresentation(displayText: "", committedText: "", activeText: "")
-        yuwpLog("Listening...")
+        emitListeningIfNeeded()
 
         // Safety net: auto-stop after max duration
         maxDurationTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: Self.maxDurationSeconds * 1_000_000_000)
-            guard let self, self.isActive else { return }
+            guard let self, self.phase == .active else { return }
             yuwpLog("Max session duration (\(Self.maxDurationSeconds)s) reached — auto-stopping")
             self.onRequestStop?()
         }
@@ -241,29 +252,40 @@ final class DictationSession {
     /// Returns the captured PCM data for archival (WAV saving).
     @discardableResult
     func stop() async -> Data? {
-        guard isActive else {
-            if !didStart {
-                yuwpLog("Stop before start — finishing without capture")
-                finalize()
-            }
+        switch phase {
+        case .idle:
+            yuwpLog("Stop before start — finishing without capture")
+            detachAudioCallbacks()
+            detachSttCallbacks()
+            finalize()
+            return nil
+        case .active:
+            break
+        case .stopping, .waitingFinal, .failing, .cancelling, .finalized:
             return nil
         }
-        isActive = false
 
-        maxDurationTask?.cancel()
-        maxDurationTask = nil
-        let pcmData = await audioCapture.stop()
+        phase = .stopping
+        detachAudioCallbacks()
+        detachSttCallbacks()
+        cancelTimers()
+
+        let pcmData = await audioCapture.stop(flush: true)
+        guard phase == .stopping else { return nil }
+
+        phase = .waitingFinal
+        attachSttCallbacks()
         sttSession.end()
-        typewriterDriveTask?.cancel()
-        typewriterDriveTask = nil
 
         yuwpLog("Waiting for final result...")
 
-        // Timeout: if STT doesn't send final within 10s, clean up
-        finalTimeoutTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 10_000_000_000)
-            guard !Task.isCancelled else { return }
-            self?.finalResultTimedOut()
+        if phase == .waitingFinal {
+            // Timeout: if STT doesn't send final within 10s, clean up
+            finalTimeoutTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 10_000_000_000)
+                guard !Task.isCancelled else { return }
+                self?.finalResultTimedOut()
+            }
         }
 
         return pcmData
@@ -272,21 +294,35 @@ final class DictationSession {
     /// Abandon the dictation: no final pass, no commit, no transcript; live-typed text is removed.
     /// Also finishes a session whose start is still pending.
     func cancel() async {
-        guard !didFinalize else { return }
-        if isActive {
-            isActive = false
-            _ = await audioCapture.stop()
+        switch phase {
+        case .finalized, .cancelling:
+            return
+        case .idle:
+            phase = .cancelling
+            detachAudioCallbacks()
+            detachSttCallbacks()
+            yuwpLog("Dictation cancelled")
+            finalize()
+            return
+        case .active, .stopping, .waitingFinal, .failing:
+            phase = .cancelling
+            detachAudioCallbacks()
+            detachSttCallbacks()
+            cancelTimers()
+            _ = await audioCapture.stop(flush: false)
+            guard phase == .cancelling else { return }
             sttSession.discard()
             textInjector.discard()
+            yuwpLog("Dictation cancelled")
+            finalize()
         }
-        yuwpLog("Dictation cancelled")
-        finalize()
     }
 
     /// Handle a missing final result after stop; separate from the timer for deterministic testing.
     func finalResultTimedOut() {
-        guard !isActive, !didFinalize else { return }
+        guard phase == .waitingFinal else { return }
         yuwpLog("Final result timeout — committing last live text before release")
+        detachSttCallbacks()
         commitLastLiveText()
         finalize()
     }
@@ -294,7 +330,15 @@ final class DictationSession {
     // MARK: - STT Callbacks
 
     private func handleUpdate(_ update: TranscriptUpdate) {
-        guard !didFinalize else { return }
+        switch phase {
+        case .active:
+            guard !update.kind.commitsTargetText else { return }
+        case .waitingFinal:
+            guard update.kind.commitsTargetText else { return }
+        case .idle, .stopping, .failing, .cancelling, .finalized:
+            return
+        }
+
         if update.kind == .partial {
             let incoming = update.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !incoming.isEmpty, incoming.lowercased() != "none" else { return }
@@ -342,23 +386,65 @@ final class DictationSession {
     // MARK: - Private
 
     private func handleFailure(_ message: String) async {
-        guard !didFinalize else { return }
-
-        yuwpLog("STT error: \(message) — stopping session")
-        if isActive {
-            isActive = false
-            maxDurationTask?.cancel()
-            maxDurationTask = nil
-            finalTimeoutTask?.cancel()
-            finalTimeoutTask = nil
-            typewriterDriveTask?.cancel()
-            typewriterDriveTask = nil
-            _ = await audioCapture.stop()
+        switch phase {
+        case .active:
+            phase = .failing
+            detachAudioCallbacks()
+            detachSttCallbacks()
+            cancelTimers()
+            yuwpLog("STT error: \(message) — stopping session")
+            _ = await audioCapture.stop(flush: false)
+            guard phase == .failing else { return }
             sttSession.end()
+            commitLastLiveText()
+            finalize()
+        case .waitingFinal:
+            phase = .failing
+            detachAudioCallbacks()
+            detachSttCallbacks()
+            cancelTimers()
+            yuwpLog("STT error: \(message) — stopping session")
+            commitLastLiveText()
+            finalize()
+        case .idle, .stopping, .failing, .cancelling, .finalized:
+            return
         }
+    }
 
-        commitLastLiveText()
-        finalize()
+    private func attachSttCallbacks() {
+        sttSession.onUpdate = { [weak self] update in
+            Task { @MainActor in self?.handleUpdate(update) }
+        }
+        sttSession.onError = { [weak self] msg in
+            Task { @MainActor in await self?.handleFailure(msg) }
+        }
+    }
+
+    private func detachSttCallbacks() {
+        sttSession.onUpdate = nil
+        sttSession.onError = nil
+    }
+
+    private func detachAudioCallbacks() {
+        audioCapture.onAudioLevel = nil
+        audioCapture.onWarning = nil
+        audioCapture.onEngineStarted = nil
+    }
+
+    private func cancelTimers() {
+        maxDurationTask?.cancel()
+        maxDurationTask = nil
+        finalTimeoutTask?.cancel()
+        finalTimeoutTask = nil
+        typewriterDriveTask?.cancel()
+        typewriterDriveTask = nil
+    }
+
+    private func emitListeningIfNeeded() {
+        guard phase == .active, !didEmitListening else { return }
+        didEmitListening = true
+        emitPresentation(displayText: "", committedText: "", activeText: "")
+        yuwpLog("Listening...")
     }
 
     private func commitLastLiveText() {
@@ -371,14 +457,11 @@ final class DictationSession {
     }
 
     private func finalize() {
-        guard !didFinalize else { return }
-        didFinalize = true
-        maxDurationTask?.cancel()
-        maxDurationTask = nil
-        finalTimeoutTask?.cancel()
-        finalTimeoutTask = nil
-        typewriterDriveTask?.cancel()
-        typewriterDriveTask = nil
+        guard phase != .finalized else { return }
+        phase = .finalized
+        detachAudioCallbacks()
+        detachSttCallbacks()
+        cancelTimers()
         take.reset()
         typewriter.reset()
         textInjector.release()
@@ -416,12 +499,12 @@ final class DictationSession {
     }
 
     private func driveTypewriterDisplay() {
-        guard typewriter.isAnimating else { return }
+        guard typewriter.isAnimating, phase == .active else { return }
         typewriterDriveTask?.cancel()
         typewriterDriveTask = Task { @MainActor in
             while typewriter.isAnimating {
                 try? await Task.sleep(nanoseconds: 16_000_000)
-                guard !Task.isCancelled else { break }
+                guard !Task.isCancelled, self.phase == .active else { break }
                 emitPresentation(
                     displayText: typewriter.displayText,
                     committedText: self.take.committed,
@@ -429,7 +512,7 @@ final class DictationSession {
                 )
             }
 
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, self.phase == .active else { return }
             emitPresentation(
                 displayText: typewriter.displayText,
                 committedText: self.take.committed,

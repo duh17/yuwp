@@ -77,13 +77,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let micPanel = MicPanel()
     private let chimePlayer = DictationChimePlayer()
 
+    /// Per-session recording archival state tied to one `DictationSession` instance so
+    /// async `stop()` and `onFinalTranscript` callbacks never read or overwrite another take's state.
+    @MainActor
+    private final class SessionRecordingState {
+        let transcriptionModel: String
+        let dictationLanguageMode: DictationLanguageMode
+        let languageHint: String?
+        let recordingsDir: URL
+        let shouldSaveRecording: Bool
+        var artifact: RecordingArtifactHandle?
+        var transcript: String?
+
+        init(
+            transcriptionModel: String,
+            dictationLanguageMode: DictationLanguageMode,
+            languageHint: String?,
+            recordingsDir: URL,
+            shouldSaveRecording: Bool
+        ) {
+            self.transcriptionModel = transcriptionModel
+            self.dictationLanguageMode = dictationLanguageMode
+            self.languageHint = languageHint
+            self.recordingsDir = recordingsDir
+            self.shouldSaveRecording = shouldSaveRecording
+        }
+    }
+
     // Per-dictation session (created on start, torn down on stop)
     private var session: DictationSession?
-    private var activeDictationLanguageMode: DictationLanguageMode?
-    private var activeDictationLanguageHint: String?
-    private var activeTranscriptionModel: String?
-    private var pendingRecordingArtifact: RecordingArtifactHandle?
-    private var pendingRecordingTranscript: String?
+    private var sessionRecording: SessionRecordingState?
     private var appState = AppState()
 
     // Menu bar state
@@ -274,7 +297,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .stopDictation:
                 performStopDictation()
             case .cancelDictation:
-                Task { @MainActor [weak self] in await self?.session?.cancel() }
+                if let s = session {
+                    Task { @MainActor in await s.cancel() }
+                }
             case .replayEnter:
                 replayEnterKey()
             case .requestMicrophonePermission:
@@ -342,23 +367,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
         let injector = TextInjectorFactory.capture(policy: injectorPolicy)
         let languageHint = resolveDictationLanguageHint()
-        activeDictationLanguageMode = Config.shared.dictationLanguageMode
-        activeDictationLanguageHint = languageHint
-        activeTranscriptionModel = Config.shared.transcriptionModel
-        pendingRecordingArtifact = nil
-        pendingRecordingTranscript = nil
+        let recording = SessionRecordingState(
+            transcriptionModel: Config.shared.transcriptionModel,
+            dictationLanguageMode: Config.shared.dictationLanguageMode,
+            languageHint: languageHint,
+            recordingsDir: Config.shared.recordingsDir,
+            shouldSaveRecording: Config.shared.saveRecordings
+        )
+        sessionRecording = recording
         let s = DictationSession(
             sttSession: asrProvider.makeSession(),
             textInjector: injector,
             audioCapture: audioCapture,
             languageHint: languageHint
         )
-        s.onEvent = { [weak self] event in self?.handleSessionEvent(event) }
-        s.onFinalTranscript = { [weak self] transcript in
-            self?.handleFinalTranscript(transcript)
+        s.onEvent = { [weak self, weak s] event in
+            guard let self, let s else { return }
+            self.handleSessionEvent(event, for: s)
         }
-        s.onRequestStop = { [weak self] in
-            Task { @MainActor in self?.send(.sessionStopRequested) }
+        s.onFinalTranscript = { [weak self] transcript in
+            self?.handleFinalTranscript(transcript, for: recording)
+        }
+        s.onRequestStop = { [weak self, weak s] in
+            Task { @MainActor in
+                guard let self, let s, self.session === s else { return }
+                self.send(.sessionStopRequested)
+            }
         }
         session = s
         let startChime = Config.shared.startChime
@@ -389,42 +423,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func performStopDictation() {
         guard let s = session else { return }
-        let sessionID = s.debugSessionID
+        let recording = sessionRecording
+        let initialSessionID = s.debugSessionID
         chimePlayer.play(.stop)
         Task { @MainActor [weak self] in
             let pcmData = await s.stop()
-            guard let self else { return }
-            if Config.shared.saveRecordings, let pcmData, !pcmData.isEmpty {
-                self.pendingRecordingArtifact = self.saveRecording(pcmData, sessionID: sessionID)
-                self.flushPendingRecordingTranscriptIfPossible()
-            }
+            guard let self, let recording, recording.shouldSaveRecording,
+                  let pcmData, !pcmData.isEmpty else { return }
+            let sessionID = initialSessionID ?? s.debugSessionID
+            recording.artifact = self.saveRecording(pcmData, sessionID: sessionID, recording: recording)
+            self.flushPendingRecordingTranscriptIfPossible(for: recording)
         }
     }
 
     // MARK: - Session Events → UI
 
-    private func handleSessionEvent(_ event: DictationEvent) {
+    private func handleSessionEvent(_ event: DictationEvent, for sourceSession: DictationSession) {
+        guard session === sourceSession else { return }
         if case .finished = event {
             session = nil
-            activeDictationLanguageMode = nil
-            activeDictationLanguageHint = nil
-            activeTranscriptionModel = nil
+            sessionRecording = nil
         }
         send(.sessionEvent(event))
     }
 
-    private func handleFinalTranscript(_ transcript: String) {
-        pendingRecordingTranscript = transcript
-        flushPendingRecordingTranscriptIfPossible()
+    private func handleFinalTranscript(_ transcript: String, for recording: SessionRecordingState) {
+        recording.transcript = transcript
+        flushPendingRecordingTranscriptIfPossible(for: recording)
     }
 
-    private func flushPendingRecordingTranscriptIfPossible() {
-        guard let artifact = pendingRecordingArtifact,
-              let transcript = pendingRecordingTranscript else { return }
+    private func flushPendingRecordingTranscriptIfPossible(for recording: SessionRecordingState) {
+        guard let artifact = recording.artifact,
+              let transcript = recording.transcript else { return }
 
         do {
             try RecordingArtifactWriter.writeTranscript(transcript, for: artifact)
-            pendingRecordingTranscript = nil
+            recording.transcript = nil
             yuwpLog("Transcript saved: path=\(artifact.transcriptURL.path)")
         } catch {
             yuwpLog("Failed to save transcript artifact: \(error)")
@@ -1516,19 +1550,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - Recording
 
-    private func saveRecording(_ pcmData: Data, sessionID: String?) -> RecordingArtifactHandle? {
-        let dir = Config.shared.recordingsDir
+    private func saveRecording(
+        _ pcmData: Data,
+        sessionID: String?,
+        recording: SessionRecordingState
+    ) -> RecordingArtifactHandle? {
         let context = RecordingArtifactContext(
             sessionID: sessionID,
-            transcriptionModel: activeTranscriptionModel ?? Config.shared.transcriptionModel,
-            dictationLanguageMode: activeDictationLanguageMode ?? Config.shared.dictationLanguageMode,
-            languageHint: activeDictationLanguageHint
+            transcriptionModel: recording.transcriptionModel,
+            dictationLanguageMode: recording.dictationLanguageMode,
+            languageHint: recording.languageHint
         )
 
         do {
             let artifact = try RecordingArtifactWriter.writeRecording(
                 pcmData: pcmData,
-                directory: dir,
+                directory: recording.recordingsDir,
                 context: context
             )
             let sid = sessionID ?? "unknown"

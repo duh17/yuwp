@@ -812,4 +812,286 @@ struct DictationSessionTests {
 
         #expect(stopRequested)
     }
+
+    @Test func captureLostWarningRequestsStop() async {
+        let (session, _, audio, _, _) = makeSession()
+        var stopRequested = false
+        session.onRequestStop = { stopRequested = true }
+        await session.start()
+
+        audio.onWarning?(.captureLost("ring buffer overflow"))
+        await Task.yield()
+
+        #expect(stopRequested)
+    }
+
+    // MARK: - Async Start / Stop Suspension Races
+
+    @MainActor
+    private final class AsyncGate {
+        private var isOpen = false
+        private var waiters: [CheckedContinuation<Void, Never>] = []
+
+        func wait() async {
+            guard !isOpen else { return }
+            await withCheckedContinuation { continuation in
+                waiters.append(continuation)
+            }
+        }
+
+        func open() {
+            guard !isOpen else { return }
+            isOpen = true
+            let pending = waiters
+            waiters.removeAll()
+            for waiter in pending {
+                waiter.resume()
+            }
+        }
+    }
+
+    @Test func engineStartedEmitsListeningPresentationBeforeStartReturns() async {
+        let (session, _, audio, _, events) = makeSession()
+        let startEntered = AsyncGate()
+        let startRelease = AsyncGate()
+        audio.notifyEngineStartedDuringStart = true
+        audio.onStartSuspend = {
+            startEntered.open()
+            await startRelease.wait()
+        }
+
+        let startTask = Task { await session.start() }
+        await startEntered.wait()
+
+        // Presentation is emitted as soon as engine.start() succeeds, before first audio arrives.
+        #expect(events.presentations.count == 1)
+        #expect(events.presentations.last?.bubbleStyle == .compact)
+
+        startRelease.open()
+        await startTask.value
+
+        // Returning from start() must not emit a duplicate listening presentation.
+        #expect(events.presentations.count == 1)
+    }
+
+    @Test func stopDuringSuspendedStartStopsCaptureAndEndsStt() async {
+        let (session, stt, audio, injector, events) = makeSession()
+        let startEntered = AsyncGate()
+        let startRelease = AsyncGate()
+        audio.onStartSuspend = {
+            startEntered.open()
+            await startRelease.wait()
+        }
+
+        let startTask = Task { await session.start() }
+        await startEntered.wait()
+
+        let pcm = await session.stop()
+        #expect(pcm == nil)
+        #expect(!session.isActive)
+        #expect(audio.stopCallCount == 1)
+        #expect(audio.lastStopFlush == true)
+        #expect(stt.endCallCount == 1)
+        #expect(!events.events.contains(.finished))
+
+        // Unblock start(); it must not re-activate or emit listening.
+        startRelease.open()
+        await startTask.value
+        #expect(!session.isActive)
+        #expect(events.presentations.isEmpty)
+
+        // Final still commits cleanly.
+        stt.simulateFinal("after stop")
+        await Task.yield()
+        #expect(injector.lastCommitted == "after stop")
+        #expect(events.events.contains(.finished))
+    }
+
+    @Test func cancelDuringSuspendedStartDiscardsWithoutCommit() async {
+        let (session, stt, audio, injector, events) = makeSession()
+        let startEntered = AsyncGate()
+        let startRelease = AsyncGate()
+        audio.onStartSuspend = {
+            startEntered.open()
+            await startRelease.wait()
+        }
+
+        let startTask = Task { await session.start() }
+        await startEntered.wait()
+
+        await session.cancel()
+
+        #expect(!session.isActive)
+        #expect(audio.stopCallCount == 1)
+        #expect(audio.lastStopFlush == false)
+        #expect(stt.discardCallCount == 1)
+        #expect(stt.endCallCount == 0)
+        #expect(injector.discardCallCount == 1)
+        #expect(injector.commitCallCount == 0)
+        #expect(events.events == [.finished])
+
+        // Resuming start() after cancel must be a complete no-op.
+        startRelease.open()
+        await startTask.value
+        #expect(events.events == [.finished])
+        #expect(events.presentations.isEmpty)
+    }
+
+    @Test func sttUpdatesDuringSuspendedStopDoNotFinalizeOrReshowPanel() async {
+        let (session, stt, audio, injector, events) = makeSession()
+        let stopEntered = AsyncGate()
+        let stopRelease = AsyncGate()
+        audio.stopReturnData = Data([1, 2, 3, 4])
+        audio.onStopSuspend = {
+            stopEntered.open()
+            await stopRelease.wait()
+        }
+
+        await session.start()
+        stt.simulatePartial("hello")
+        await Task.yield()
+        let presentationsBeforeStop = events.presentations.count
+        let injectsBeforeStop = injector.injectCallCount
+
+        let stopTask = Task { await session.stop() }
+        await stopEntered.wait()
+
+        // While audioCapture.stop() is suspended, STT callbacks are detached and must not
+        // re-show MicPanel, inject text, commit, or finalize early.
+        stt.simulatePartial("late partial")
+        stt.simulateSegmentCommit("late segment")
+        stt.simulateFinal("early final")
+        stt.simulateError("mid-stop error")
+        await Task.yield()
+        await Task.yield()
+
+        #expect(events.presentations.count == presentationsBeforeStop)
+        #expect(injector.injectCallCount == injectsBeforeStop)
+        #expect(injector.commitCallCount == 0)
+        #expect(!events.events.contains(.finished))
+        #expect(stt.endCallCount == 0)
+
+        // Once audioCapture.stop() resumes, stop() calls stt.end() and accepts the real .final.
+        stopRelease.open()
+        let pcm = await stopTask.value
+        #expect(pcm == Data([1, 2, 3, 4]))
+        #expect(stt.endCallCount == 1)
+        #expect(!events.events.contains(.finished))
+
+        stt.simulateFinal("Hello, world.")
+        await Task.yield()
+        #expect(injector.commitCallCount == 1)
+        #expect(injector.lastCommitted == "Hello, world.")
+        #expect(events.events.filter { $0 == .finished }.count == 1)
+    }
+
+    @Test func sttUpdatesDuringSuspendedCancelDoNotCommitOrReshowPanel() async {
+        let (session, stt, audio, injector, events) = makeSession()
+        let stopEntered = AsyncGate()
+        let stopRelease = AsyncGate()
+        var finalTranscripts: [String] = []
+        session.onFinalTranscript = { finalTranscripts.append($0) }
+        audio.onStopSuspend = {
+            stopEntered.open()
+            await stopRelease.wait()
+        }
+
+        await session.start()
+        stt.simulatePartial("draft text")
+        await Task.yield()
+        let presentationsBeforeCancel = events.presentations.count
+        let injectsBeforeCancel = injector.injectCallCount
+
+        let cancelTask = Task { await session.cancel() }
+        await stopEntered.wait()
+
+        // STT updates arriving while cancel() awaits audioCapture.stop(flush: false) must be dropped.
+        stt.simulatePartial("should not inject")
+        stt.simulateFinal("should not commit")
+        stt.simulateError("should not commit on error")
+        await Task.yield()
+        await Task.yield()
+
+        #expect(events.presentations.count == presentationsBeforeCancel)
+        #expect(injector.injectCallCount == injectsBeforeCancel)
+        #expect(injector.commitCallCount == 0)
+        #expect(finalTranscripts.isEmpty)
+        #expect(!events.events.contains(.finished))
+
+        stopRelease.open()
+        await cancelTask.value
+
+        #expect(audio.lastStopFlush == false)
+        #expect(stt.discardCallCount == 1)
+        #expect(stt.endCallCount == 0)
+        #expect(injector.discardCallCount == 1)
+        #expect(injector.commitCallCount == 0)
+        #expect(finalTranscripts.isEmpty)
+        #expect(events.events.filter { $0 == .finished }.count == 1)
+    }
+
+    @Test func cancelDuringSuspendedStopPreventsEndAndDiscards() async {
+        let (session, stt, audio, injector, events) = makeSession()
+        let stopEntered = AsyncGate()
+        let stopRelease = AsyncGate()
+        audio.stopReturnData = Data([9, 8, 7, 6])
+        audio.onStopSuspend = {
+            stopEntered.open()
+            await stopRelease.wait()
+        }
+
+        await session.start()
+        stt.simulatePartial("hello")
+        await Task.yield()
+
+        let stopTask = Task { await session.stop() }
+        await stopEntered.wait()
+
+        let cancelTask = Task { await session.cancel() }
+        await Task.yield()
+
+        stopRelease.open()
+        let pcm = await stopTask.value
+        await cancelTask.value
+
+        #expect(pcm == nil)
+        #expect(stt.endCallCount == 0)
+        #expect(stt.discardCallCount == 1)
+        #expect(injector.discardCallCount == 1)
+        #expect(injector.commitCallCount == 0)
+        #expect(events.events.filter { $0 == .finished }.count == 1)
+    }
+
+    @Test func cancelDuringSuspendedFailureDiscardsWithoutCommitting() async {
+        let (session, stt, audio, injector, events) = makeSession()
+        let stopEntered = AsyncGate()
+        let stopRelease = AsyncGate()
+        var finalTranscripts: [String] = []
+        session.onFinalTranscript = { finalTranscripts.append($0) }
+        audio.onStopSuspend = {
+            stopEntered.open()
+            await stopRelease.wait()
+        }
+
+        await session.start()
+        stt.simulatePartial("live preview")
+        await Task.yield()
+
+        stt.simulateError("decoder crashed")
+        await stopEntered.wait()
+
+        let cancelTask = Task { await session.cancel() }
+        await Task.yield()
+
+        stopRelease.open()
+        await cancelTask.value
+        await Task.yield()
+
+        #expect(stt.endCallCount == 0)
+        #expect(stt.discardCallCount == 1)
+        #expect(injector.discardCallCount == 1)
+        #expect(injector.commitCallCount == 0)
+        #expect(finalTranscripts.isEmpty)
+        #expect(events.events.filter { $0 == .finished }.count == 1)
+    }
 }
