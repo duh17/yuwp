@@ -107,7 +107,7 @@ public final class CohereKitTranscriber: LiveASRModel, CohereLiveItemModel, Cohe
         let started = Date()
         let noise = (0 ..< CohereAudioFrontEnd.sampleRate * 2).map { _ in Float.random(in: -0.001 ... 0.001) }
         _ = try blockingAwait { [engine] in
-            try await engine.transcribe(samples: noise, language: "en", mode: Self.mode, suppressing: [])
+            try await engine.transcribe(samples: noise, language: "en", mode: Self.mode, suppressing: [], bias: nil)
         }
         fputs(String(format: "[Cohere] Warmup complete in %.1fs\n", Date().timeIntervalSince(started)), stderr)
     }
@@ -117,7 +117,7 @@ public final class CohereKitTranscriber: LiveASRModel, CohereLiveItemModel, Cohe
         let started = Date()
         let language = CohereTokenizer.promptLanguage(request.language)
         let text = try blockingAwait { [engine] in
-            try await engine.transcribe(samples: audio, language: language, mode: Self.mode, suppressing: [])
+            try await engine.transcribe(samples: audio, language: language, mode: Self.mode, suppressing: [], bias: nil)
         }
         return TranscriptionResult(
             text: text, language: request.language,
@@ -151,7 +151,8 @@ public final class CohereKitTranscriber: LiveASRModel, CohereLiveItemModel, Cohe
             let window = try blockingAwait { [engine] in
                 try await engine.decodeWindow(
                     samples: chunk, language: language, mode: Self.mode, maxNewTokens: nil,
-                    stopOnRepetition: true, captureActivations: true, scoring: false, suppressing: []
+                    stopOnRepetition: true, captureActivations: true, scoring: false, suppressing: [],
+                    bias: nil
                 )
             }
             let text = suppliedParts?[index] ?? window.text

@@ -1,5 +1,5 @@
 {
-  "originHash" : "34c93cbac298ffd19b2d2f1270b2cda1e25ffe5c0eea61a7d63c8b8350824df2",
+  "originHash" : "3dd16974ccf37bb74b2917de70fe02424ea05c3904f80b73deeceb47a8cb0abb",
   "pins" : [
     {
       "identity" : "eventsource",
@@ -114,8 +114,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/duh17/yuwp-kit",
       "state" : {
-        "revision" : "4c7911c6f39da04355f786fc92e09a10ec9e2730",
-        "version" : "0.4.0"
+        "revision" : "15e3e9026d9aa3d2b25217aa2418aa81f3d9453a",
+        "version" : "0.5.0"
       }
     },
     {
