@@ -1,4 +1,5 @@
 import AppKit
+import DictationCore
 
 /// Floating dictation indicator pill.
 ///
@@ -57,7 +58,8 @@ final class MicPanel: NSObject, NSWindowDelegate {
     // Transcript rendering state
     private var currentDisplayText = ""
     private var currentCommittedPrefixLength = 0
-    private var correctionHighlightRanges: [NSRange] = []
+    private var correctionHighlightWordRanges: [NSRange] = []
+    private var correctionHighlightQuietRanges: [NSRange] = []
     private var correctionHighlightText = ""
     private var correctionHighlightToken = UUID()
 
@@ -101,6 +103,13 @@ final class MicPanel: NSObject, NSWindowDelegate {
         [
             .underlineStyle: NSUnderlineStyle.single.rawValue,
             .underlineColor: NSColor(calibratedRed: 1.0, green: 0.45, blue: 0.45, alpha: 0.95),
+        ]
+    }
+
+    private var correctionQuietUnderlineAttributes: [NSAttributedString.Key: Any] {
+        [
+            .underlineStyle: NSUnderlineStyle.single.rawValue,
+            .underlineColor: NSColor(white: 1, alpha: 0.55),
         ]
     }
 
@@ -164,25 +173,33 @@ final class MicPanel: NSObject, NSWindowDelegate {
         )
         currentCommittedPrefixLength = newCommittedPrefixLength
 
-        // Show correction underline only when text has settled from active (blue)
-        // into committed (white), not during in-flight active corrections.
+        // Show Oppi's correction marks only when text has settled from active (blue)
+        // into committed (white), not during in-flight active corrections or pure appends.
         let settledPrefixAdvanced = newCommittedPrefixLength > previousCommittedPrefixLength
-        let correctionRanges = correctionWordRanges(old: currentDisplayText, new: newText)
-        if settledPrefixAdvanced, !correctionRanges.isEmpty {
+        let isAppend = !currentDisplayText.isEmpty && newText.hasPrefix(currentDisplayText)
+        let diff = settledPrefixAdvanced && !isAppend
+            ? DictationFinalPassDiff.compute(live: currentDisplayText, final: newText)
+            : nil
+        if let marks = diff?.marks(),
+            !(marks.wordRanges.isEmpty && marks.quietRanges.isEmpty)
+        {
             correctionHighlightText = newText
-            correctionHighlightRanges = correctionRanges
+            correctionHighlightWordRanges = marks.wordRanges
+            correctionHighlightQuietRanges = marks.quietRanges
             let token = UUID()
             correctionHighlightToken = token
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
                 Task { @MainActor in
                     guard let self, self.correctionHighlightToken == token else { return }
-                    self.correctionHighlightRanges = []
+                    self.correctionHighlightWordRanges = []
+                    self.correctionHighlightQuietRanges = []
                     self.correctionHighlightText = ""
                     self.renderCurrentTranscript()
                 }
             }
         } else if correctionHighlightText != newText {
-            correctionHighlightRanges = []
+            correctionHighlightWordRanges = []
+            correctionHighlightQuietRanges = []
             correctionHighlightText = ""
         }
 
@@ -194,7 +211,8 @@ final class MicPanel: NSObject, NSWindowDelegate {
     private func resetTranscriptRenderState() {
         currentDisplayText = ""
         currentCommittedPrefixLength = 0
-        correctionHighlightRanges = []
+        correctionHighlightWordRanges = []
+        correctionHighlightQuietRanges = []
         correctionHighlightText = ""
         correctionHighlightToken = UUID()
     }
@@ -225,11 +243,14 @@ final class MicPanel: NSObject, NSWindowDelegate {
         }
 
         if correctionHighlightText == text {
-            let committedBounds = NSRange(
-                location: 0,
-                length: max(0, min(currentCommittedPrefixLength, (text as NSString).length))
-            )
-            for range in correctionHighlightRanges {
+            let committedBounds = NSRange(text.startIndex..<committedEnd, in: text)
+            for range in correctionHighlightQuietRanges {
+                let visibleRange = NSIntersectionRange(range, committedBounds)
+                if visibleRange.length > 0 {
+                    attributed.addAttributes(correctionQuietUnderlineAttributes, range: visibleRange)
+                }
+            }
+            for range in correctionHighlightWordRanges {
                 let visibleRange = NSIntersectionRange(range, committedBounds)
                 if visibleRange.length > 0 {
                     attributed.addAttributes(correctionUnderlineAttributes, range: visibleRange)
@@ -254,69 +275,6 @@ final class MicPanel: NSObject, NSWindowDelegate {
             }
         }
         return min(displayText.count, shared)
-    }
-
-    private struct WordToken {
-        let text: String
-        let range: NSRange
-    }
-
-    private func correctionWordRanges(old: String, new: String) -> [NSRange] {
-        guard !old.isEmpty, !new.isEmpty else { return [] }
-
-        let oldTokens = tokenizeWords(in: old)
-        let newTokens = tokenizeWords(in: new)
-        guard !oldTokens.isEmpty, !newTokens.isEmpty else { return [] }
-
-        var prefix = 0
-        while prefix < oldTokens.count,
-            prefix < newTokens.count,
-            oldTokens[prefix].text == newTokens[prefix].text {
-            prefix += 1
-        }
-
-        // Pure append should not flash correction underline.
-        if prefix == oldTokens.count, newTokens.count >= oldTokens.count {
-            return []
-        }
-
-        var suffix = 0
-        while oldTokens.count - suffix - 1 >= prefix,
-            newTokens.count - suffix - 1 >= prefix,
-            oldTokens[oldTokens.count - suffix - 1].text == newTokens[newTokens.count - suffix - 1].text {
-            suffix += 1
-        }
-
-        let start = prefix
-        let end = newTokens.count - suffix
-        guard end > start else { return [] }
-
-        return newTokens[start..<end].map(\.range)
-    }
-
-    private func tokenizeWords(in text: String) -> [WordToken] {
-        let nsText = text as NSString
-        let full = NSRange(location: 0, length: nsText.length)
-        var tokens: [WordToken] = []
-
-        text.enumerateSubstrings(in: text.startIndex..<text.endIndex, options: [.byWords, .substringNotRequired]) {
-            _, substringRange, _, _ in
-            let nsRange = NSRange(substringRange, in: text)
-            let token = nsText.substring(with: nsRange)
-            tokens.append(WordToken(text: token, range: nsRange))
-        }
-
-        // Fallback for scripts where .byWords returns nothing.
-        if tokens.isEmpty {
-            nsText.enumerateSubstrings(in: full, options: [.byComposedCharacterSequences]) {
-                substring, range, _, _ in
-                guard let substring else { return }
-                if substring.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return }
-                tokens.append(WordToken(text: substring, range: range))
-            }
-        }
-
-        return tokens
     }
 
     private func commonPrefixCount(_ lhs: String, _ rhs: String) -> Int {

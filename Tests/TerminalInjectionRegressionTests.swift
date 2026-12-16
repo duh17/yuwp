@@ -1,3 +1,4 @@
+import DictationCore
 import Foundation
 import Testing
 @testable import Yuwp
@@ -34,6 +35,20 @@ struct TerminalInjectionRegressionTests {
 
         #expect(harness.terminalText() == trace.finalText)
         #expect(harness.finishCount == 1)
+    }
+
+    @Test func terminalTracesReplayThroughDictationTakeWithExpectedFinalText() throws {
+        for name in ["terminal-trace-mixed-language.json", "terminal-trace-long-tail-correction.json"] {
+            let trace = try loadTraceFixture(name)
+            var take = DictationTake()
+            for update in trace.updates {
+                take.apply(update.asTranscriptUpdate)
+            }
+
+            #expect(take.text == trace.finalText, "\(name)")
+            #expect(take.committed == trace.finalText, "\(name)")
+            #expect(take.active.isEmpty, "\(name)")
+        }
     }
 
     @Test func longTailCorrectionRequiresLargeRewriteAtCommit() throws {

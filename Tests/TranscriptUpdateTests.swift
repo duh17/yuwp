@@ -1,55 +1,65 @@
+import DictationCore
 import Foundation
 import Testing
 @testable import Yuwp
 
-@Suite("Transcript client semantics")
+@Suite("Transcript update adoption")
 struct TranscriptUpdateTests {
 
     @Test func partialUsesFullTextWhenNoCommittedPrefixExists() {
-        let state = TranscriptState.empty.applying(
-            TranscriptUpdate(kind: .partial, text: "hello world")
-        )
+        var take = DictationTake()
+        take.apply(TranscriptUpdate(kind: .partial, text: "hello world"))
 
-        #expect(state.committedText == "")
-        #expect(state.activeText == "hello world")
-        #expect(state.fullText == "hello world")
+        #expect(take.committed == "")
+        #expect(take.active == "hello world")
+        #expect(take.text == "hello world")
     }
 
     @Test func partialKeepsCommittedPrefixAndDerivesActiveTail() {
-        let previous = TranscriptState(committedText: "Hello world.", activeText: "")
-        let state = previous.applying(
-            TranscriptUpdate(kind: .partial, text: "Hello world. testing now")
-        )
+        var take = DictationTake()
+        take.apply(TranscriptUpdate(kind: .segmentCommit, text: "Hello world."))
+        take.apply(TranscriptUpdate(kind: .partial, text: "Hello world. testing now"))
 
-        #expect(state.committedText == "Hello world.")
-        #expect(state.activeText == "testing now")
-        #expect(state.fullText == "Hello world. testing now")
+        #expect(take.committed == "Hello world.")
+        #expect(take.active == "testing now")
+        #expect(take.text == "Hello world. testing now")
+    }
+
+    @Test func partialReplacesSnapshotWhenCommittedPrefixDoesNotMatch() {
+        var take = DictationTake()
+        take.apply(TranscriptUpdate(kind: .segmentCommit, text: "Hello world."))
+        take.apply(TranscriptUpdate(kind: .partial, text: "Hello there."))
+
+        #expect(take.committed == "")
+        #expect(take.active == "Hello there.")
+        #expect(take.text == "Hello there.")
     }
 
     @Test func segmentCommitPromotesFullTextToCommittedAndClearsActiveTail() {
-        let previous = TranscriptState(committedText: "Hello world.", activeText: "testing")
-        let state = previous.applying(
-            TranscriptUpdate(kind: .segmentCommit, text: "Hello world. Testing.")
-        )
+        var take = DictationTake()
+        take.apply(TranscriptUpdate(kind: .partial, text: "Hello world. testing"))
+        take.apply(TranscriptUpdate(kind: .segmentCommit, text: "Hello world. Testing."))
 
-        #expect(state.committedText == "Hello world. Testing.")
-        #expect(state.activeText.isEmpty)
-        #expect(state.fullText == "Hello world. Testing.")
+        #expect(take.committed == "Hello world. Testing.")
+        #expect(take.active.isEmpty)
+        #expect(take.text == "Hello world. Testing.")
     }
 
     @Test func finalPromotesEverythingToCommittedAndClearsActiveTail() {
-        let previous = TranscriptState(committedText: "Hello world.", activeText: "testing")
-        let state = previous.applying(
-            TranscriptUpdate(kind: .final, text: "Hello world. Testing complete.")
-        )
+        var take = DictationTake()
+        take.apply(TranscriptUpdate(kind: .segmentCommit, text: "Hello world."))
+        take.apply(TranscriptUpdate(kind: .partial, text: "Hello world. testing"))
+        take.apply(TranscriptUpdate(kind: .final, text: "Hello world. Testing complete."))
 
-        #expect(state.committedText == "Hello world. Testing complete.")
-        #expect(state.activeText.isEmpty)
+        #expect(take.committed == "Hello world. Testing complete.")
+        #expect(take.active.isEmpty)
+        #expect(take.text == "Hello world. Testing complete.")
     }
 
     @Test func explicitCommittedAndActiveFieldsOverrideDerivedSplit() {
-        let previous = TranscriptState(committedText: "old", activeText: "tail")
-        let state = previous.applying(
+        var take = DictationTake()
+        take.apply(TranscriptUpdate(kind: .partial, text: "old tail", committedText: "old", activeText: "tail"))
+        take.apply(
             TranscriptUpdate(
                 kind: .partial,
                 text: "committed active",
@@ -58,13 +68,30 @@ struct TranscriptUpdateTests {
             )
         )
 
-        #expect(state.committedText == "committed")
-        #expect(state.activeText == "active")
-        #expect(state.fullText == "committed active")
+        #expect(take.committed == "committed")
+        #expect(take.active == "active")
+        #expect(take.text == "committed active")
+    }
+
+    @Test func explicitSplitKeepsYuwpSpaceJoinAcrossCJK() {
+        var take = DictationTake()
+        take.apply(
+            TranscriptUpdate(
+                kind: .partial,
+                text: "你好 世界",
+                committedText: "你好",
+                activeText: "世界"
+            )
+        )
+
+        #expect(take.committed == "你好")
+        #expect(take.active == "世界")
+        #expect(take.text == "你好 世界")
     }
 
     @Test func finalIgnoresExplicitActiveTailToAvoidDuplication() {
-        let state = TranscriptState.empty.applying(
+        var take = DictationTake()
+        take.apply(
             TranscriptUpdate(
                 kind: .final,
                 text: "more delightful",
@@ -73,9 +100,9 @@ struct TranscriptUpdateTests {
             )
         )
 
-        #expect(state.committedText == "more delightful")
-        #expect(state.activeText.isEmpty)
-        #expect(state.fullText == "more delightful")
+        #expect(take.committed == "more delightful")
+        #expect(take.active.isEmpty)
+        #expect(take.text == "more delightful")
     }
 
     @Test func kindDefaultsAreSane() {

@@ -1,3 +1,4 @@
+import DictationCore
 import Foundation
 
 /// The semantic kind of a transcript update delivered to clients.
@@ -43,58 +44,68 @@ struct TranscriptUpdate: Sendable, Codable, Equatable {
     }
 }
 
-/// Client-side resolved transcript state used by desktop injectors/UI.
-struct TranscriptState: Sendable, Equatable {
-    var committedText: String
-    var activeText: String
-
-    static let empty = TranscriptState(committedText: "", activeText: "")
-
-    var fullText: String {
-        Self.appendSegment(committedText, activeText)
-    }
-
-    func applying(_ update: TranscriptUpdate) -> TranscriptState {
+/// Yuwp's wire sends full snapshots (with an optional committed/active split), while
+/// `DictationTake` holds longer-lived tracking and corrections. Each update replaces the
+/// displayed snapshot, so clear the take's protected boundary before applying it as a
+/// replacement; this keeps the committed/active split and text identical to the old
+/// `TranscriptState` reducer.
+extension DictationTake {
+    mutating func apply(_ update: TranscriptUpdate) {
+        let now = ContinuousClock().now
         switch update.kind {
         case .partial:
-            if let explicit = Self.explicitState(from: update) {
-                return explicit
+            let trimmedText = update.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let split: (committed: String, active: String)
+            if update.committedText != nil || update.activeText != nil {
+                split = (
+                    update.committedText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
+                    update.activeText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                )
+            } else if !committed.isEmpty {
+                if trimmedText == committed {
+                    split = (committed, "")
+                } else {
+                    let separator = committed + " "
+                    if trimmedText.hasPrefix(separator) {
+                        split = (
+                            committed,
+                            String(trimmedText.dropFirst(separator.count))
+                        )
+                    } else {
+                        split = ("", trimmedText)
+                    }
+                }
+            } else {
+                split = ("", trimmedText)
             }
-
-            let fullText = update.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let split = Self.splitActiveText(from: fullText, committedText: committedText) {
-                return TranscriptState(committedText: committedText, activeText: split)
-            }
-            return TranscriptState(committedText: "", activeText: fullText)
+            let fullText = Self.joinedTranscriptText(split.committed, split.active)
+            reset()
+            apply(
+                .replaceFinalTranscript(
+                    fullText,
+                    snap: false,
+                    committedText: split.committed,
+                    activeText: split.active
+                ),
+                at: now
+            )
 
         case .segmentCommit, .final:
-            return TranscriptState(
-                committedText: update.text.trimmingCharacters(in: .whitespacesAndNewlines),
-                activeText: ""
-            )
+            let text = update.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            reset()
+            apply(.replaceFinalTranscript(text, snap: true), at: now)
         }
     }
 
-    static func appendSegment(_ committed: String, _ active: String) -> String {
+    /// Joins committed and active pieces the way Yuwp's wire has always done: one space
+    /// between nonempty trimmed pieces. `DictationTextRules.join` matches this for spaced
+    /// scripts; where the kit drops the space between CJK pieces, keep the wire's space.
+    private static func joinedTranscriptText(_ committed: String, _ active: String) -> String {
         let trimmedActive = active.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmedActive.isEmpty { return committed }
         if committed.isEmpty { return trimmedActive }
-        return committed + " " + trimmedActive
-    }
-
-    private static func explicitState(from update: TranscriptUpdate) -> TranscriptState? {
-        guard update.committedText != nil || update.activeText != nil else { return nil }
-        let committed = update.committedText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let active = update.activeText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return TranscriptState(committedText: committed, activeText: active)
-    }
-
-    private static func splitActiveText(from fullText: String, committedText: String) -> String? {
-        guard !committedText.isEmpty else { return fullText }
-        if fullText == committedText { return "" }
-
-        let separator = committedText + " "
-        guard fullText.hasPrefix(separator) else { return nil }
-        return String(fullText.dropFirst(separator.count))
+        let wireJoin = committed + " " + trimmedActive
+        let kitJoin = DictationTextRules.join(committed, active)
+        return kitJoin == wireJoin ? kitJoin : wireJoin
     }
 }

@@ -1,3 +1,4 @@
+import DictationCore
 import Foundation
 
 // MARK: - STT Provider Protocols
@@ -119,7 +120,7 @@ final class DictationSession {
     private let audioCapture: any AudioCapturing
     private let sttSession: any SttSession
     private let typewriter = TypewriterAnimator()
-    private var transcriptState = TranscriptState.empty
+    private var take = DictationTake()
     private var typewriterDriveTask: Task<Void, Never>?
     private var finalTimeoutTask: Task<Void, Never>?
     private var maxDurationTask: Task<Void, Never>?
@@ -166,7 +167,7 @@ final class DictationSession {
 
         textInjector.captureTarget()
 
-        transcriptState = .empty
+        take.reset()
 
         // Wire STT callbacks
         sttSession.onUpdate = { [weak self] update in
@@ -290,9 +291,9 @@ final class DictationSession {
             guard !incoming.isEmpty, incoming.lowercased() != "none" else { return }
         }
         let hadVisiblePreview = !typewriter.displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let update = Self.preservingLastLiveText(update, lastLiveText: transcriptState.fullText)
-        transcriptState = transcriptState.applying(update)
-        let text = transcriptState.fullText
+        let update = Self.preservingLastLiveText(update, lastLiveText: take.text)
+        take.apply(update)
+        let text = take.text
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
 
         if update.kind.commitsTargetText {
@@ -322,8 +323,8 @@ final class DictationSession {
         }
         emitPresentation(
             displayText: typewriter.displayText,
-            committedText: transcriptState.committedText,
-            activeText: transcriptState.activeText
+            committedText: take.committed,
+            activeText: take.active
         )
 
         driveTypewriterDisplay()
@@ -352,7 +353,7 @@ final class DictationSession {
     }
 
     private func commitLastLiveText() {
-        let text = transcriptState.fullText
+        let text = take.text
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.lowercased() != "none" else { return }
         typewriter.commitCurrentAnimation()
@@ -369,7 +370,7 @@ final class DictationSession {
         finalTimeoutTask = nil
         typewriterDriveTask?.cancel()
         typewriterDriveTask = nil
-        transcriptState = .empty
+        take.reset()
         typewriter.reset()
         textInjector.release()
         onEvent?(.finished)
@@ -414,16 +415,16 @@ final class DictationSession {
                 guard !Task.isCancelled else { break }
                 emitPresentation(
                     displayText: typewriter.displayText,
-                    committedText: self.transcriptState.committedText,
-                    activeText: self.transcriptState.activeText
+                    committedText: self.take.committed,
+                    activeText: self.take.active
                 )
             }
 
             guard !Task.isCancelled else { return }
             emitPresentation(
                 displayText: typewriter.displayText,
-                committedText: self.transcriptState.committedText,
-                activeText: self.transcriptState.activeText
+                committedText: self.take.committed,
+                activeText: self.take.active
             )
         }
     }

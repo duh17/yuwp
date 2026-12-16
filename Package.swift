@@ -24,6 +24,7 @@ let package = Package(
             name: "Yuwp",
             dependencies: [
                 .product(name: "Sparkle", package: "Sparkle"),
+                .product(name: "DictationCore", package: "yuwp-kit"),
                 "ASRIPC",
                 "YuwpVocabulary",
                 "YuwpModelCatalog",
