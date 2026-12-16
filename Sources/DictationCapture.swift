@@ -81,7 +81,11 @@ final class YuwpCaptureFeed: DictationCaptureFeed, @unchecked Sendable {
     }
 
     func captureLost(_ error: Error) {
-        yuwpLog("Audio capture lost: \(error)")
+        let message = error.localizedDescription
+        yuwpLog("Audio capture lost: \(message)")
+        Task { @MainActor [onWarning] in
+            onWarning(.captureLost(message))
+        }
     }
 
     private func deliver(_ output: AVAudioPCMBuffer) -> Float? {
@@ -241,8 +245,8 @@ final class YuwpDictationCapture: AudioCapturing {
             yuwpLog("Audio route changed mid-session")
         case .silentInput(let seconds):
             yuwpLog("Warning: \(seconds)s of dead silence — mic may not be working")
-        case .speechPause(let seconds):
-            yuwpLog("Speech pause detected (\(seconds)s of silence after speech)")
+        case .captureLost(let reason):
+            yuwpLog("Audio capture lost mid-session: \(reason)")
         }
         onWarning?(warning)
     }

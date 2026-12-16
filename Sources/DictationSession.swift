@@ -195,8 +195,9 @@ final class DictationSession {
                 case .silentInput(let seconds):
                     yuwpLog("Dead mic detected (\(seconds)s silence) — stopping session")
                     self.onRequestStop?()
-                case .speechPause:
-                    break
+                case .captureLost(let reason):
+                    yuwpLog("Audio capture lost (\(reason)) — stopping session")
+                    self.onRequestStop?()
                 }
             }
         }
