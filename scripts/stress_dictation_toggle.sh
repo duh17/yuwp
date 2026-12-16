@@ -2,8 +2,8 @@
 # Stress-test dictation start/stop via the real Yuwp hotkey path.
 #
 # This exercises:
-#   hotkey -> DictationSession.start -> AudioCapture.start
-#   hotkey -> DictationSession.stop  -> AudioCapture.stop
+#   hotkey -> DictationSession.start -> YuwpDictationCapture.start
+#   hotkey -> DictationSession.stop  -> YuwpDictationCapture.stop
 #
 # Usage:
 #   scripts/stress_dictation_toggle.sh [iterations]

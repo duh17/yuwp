@@ -12,7 +12,7 @@ Instructions for AI coding agents working on this codebase.
 
 ## Architecture
 
-Dictation flows from hotkey → AudioCapture → NativeASRProvider → `yuwp-asr serve` → text injection. StreamingSession owns encoder caching, KV reuse, and prefix rollback.
+Dictation flows from hotkey → YuwpDictationCapture → NativeASRProvider → `yuwp-asr serve` → text injection. StreamingSession owns encoder caching, KV reuse, and prefix rollback.
 
 `yuwp-asr` has two model roles. The live role (`--model`) runs dictation and realtime items and must be a
 streaming family (Qwen3-ASR, R2T2 or Cohere Transcribe 2). The batch role (`--batch-model`, default: the live model) serves file
@@ -99,7 +99,8 @@ appcast URL or public key with `YUWP_SPARKLE_FEED_URL` or
 | NativeASRProvider.swift | Manages yuwp-asr serve process, stdio/HTTP STT sessions |
 | ModelManager.swift | HF model resolution from cache or local paths |
 | HotkeyManager.swift | Carbon global hotkey + Enter interception tap |
-| AudioCapture.swift | AVAudioEngine → 16kHz mono PCM |
+| DictationCapture.swift | YuwpKit DictationMicrophone → 16kHz mono PCM, recording buffer, levels |
+| YuwpDictationAudioSession.swift | Input-device selection and route-change warnings for DictationAudio |
 | AXTextInjector.swift | AX API text injection (preferred) |
 | CGEventInjector.swift | CGEvent keyboard injection for terminals |
 | ClipboardInjector.swift | Clipboard fallback for unsupported apps |

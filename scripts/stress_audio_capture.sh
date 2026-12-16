@@ -1,5 +1,5 @@
 #!/bin/bash
-# Stress-test AudioCapture start/stop and input-selection switching.
+# Stress-test YuwpDictationCapture start/stop and input-selection switching.
 #
 # Usage:
 #   scripts/stress_audio_capture.sh [rounds]
