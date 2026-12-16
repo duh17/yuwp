@@ -24,7 +24,7 @@ mid-session corrections stay on the live model. `ASRModelDescriptor` resolves a 
 capabilities; never sniff model paths.
 
 Cohere Transcribe 2 (2B and Nano) runs on CohereKit, the Metal 4 engine Yuwp shares with Oppi, from the
-YuwpKit package (github.com/duh17/yuwp-kit, pinned with `exact:` in `Package.swift`, currently 0.1.1):
+YuwpKit package (github.com/duh17/yuwp-kit, pinned with `exact:` in `Package.swift`, which carries the version):
 `CohereEngine` for the batch role and CohereKit's `CohereLiveSession` (its defaults) for the live role, both
 through `Sources/CohereASR`, in verbatim mode (`CohereKitTranscriber.mode`). A Cohere live take ends as in Oppi
 (`CohereTakeEnd`): no speech from the server's VAD gives "", a stop pass's text wins even when empty, and the
