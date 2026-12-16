@@ -44,9 +44,17 @@ protocol SttSession: AnyObject, Sendable {
 protocol AudioCapturing: AnyObject {
     var onAudioLevel: (@Sendable (Float) -> Void)? { get set }
     var onWarning: (@Sendable (CaptureWarning) -> Void)? { get set }
+    /// Fires once the underlying engine has started, before first-audio wait completes.
+    var onEngineStarted: (@MainActor () -> Void)? { get set }
     @discardableResult
     func start(onBuffer: @escaping @Sendable (Data) -> Void) async -> Bool
-    func stop() async -> Data?
+    func stop(flush: Bool) async -> Data?
+}
+
+extension AudioCapturing {
+    func stop() async -> Data? {
+        await stop(flush: true)
+    }
 }
 
 /// Text injection abstraction. Real implementation: `TextInjector`.

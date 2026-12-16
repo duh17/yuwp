@@ -62,26 +62,37 @@ final class MockSttSession: SttSession, @unchecked Sendable {
 final class MockAudioCapture: AudioCapturing {
     var onAudioLevel: (@Sendable (Float) -> Void)?
     var onWarning: (@Sendable (CaptureWarning) -> Void)?
+    var onEngineStarted: (@MainActor () -> Void)?
 
     var startCallCount = 0
     var stopCallCount = 0
+    var lastStopFlush: Bool?
     var onBufferCallback: ((@Sendable (Data) -> Void))?
     var stopReturnData: Data?
     var startShouldSucceed = true
+    var notifyEngineStartedDuringStart = false
+    var onStartSuspend: (@MainActor () async -> Void)?
+    var onStopSuspend: (@MainActor () async -> Void)?
 
     @discardableResult
     func start(onBuffer: @escaping @Sendable (Data) -> Void) async -> Bool {
         startCallCount += 1
         if startShouldSucceed {
             onBufferCallback = onBuffer
+            if notifyEngineStartedDuringStart {
+                onEngineStarted?()
+            }
         }
+        await onStartSuspend?()
         return startShouldSucceed
     }
 
-    func stop() async -> Data? {
+    func stop(flush: Bool) async -> Data? {
         stopCallCount += 1
+        lastStopFlush = flush
         onBufferCallback = nil
-        return stopReturnData
+        await onStopSuspend?()
+        return flush ? stopReturnData : nil
     }
 
     func simulateBuffer(_ data: Data) {
