@@ -409,7 +409,7 @@ struct ModelChoiceTests {
         #expect(cohere["default"] as? Bool == false)
         let capabilities = try #require(cohere["capabilities"] as? [String: Any])
         #expect(capabilities["languages"] as? [String] == ["ja", "zh"])
-        #expect(capabilities["context_hints"] as? Bool == false)
+        #expect(capabilities["context_hints"] as? Bool == true)
     }
 
     // MARK: Session model
@@ -469,9 +469,10 @@ struct ModelChoiceTests {
         ) == nil)
     }
 
-    /// Hints a stop-pass model cannot read do not reach the final text, so create
-    /// must not report them applied. With the final pass off they still apply.
-    @Test func contextAppliedIsFalseWhenTheStopPassModelTakesNoContext() throws {
+    /// Cohere stop-pass models apply hints through decoder dictionary biasing, so create
+    /// reports `context_applied: true` both when the stop pass runs on Cohere and when it is off
+    /// on a Qwen3 live model.
+    @Test func contextAppliedIsTrueWhenCohereRunsTheStopPass() throws {
         func create(_ server: TestServer, model: String?) throws -> Bool? {
             var payload: [String: Any] = ["stream_config": ["contextual_strings": ["Yuwp"]]]
             payload["model"] = model
@@ -484,14 +485,13 @@ struct ModelChoiceTests {
         }
         let server = TestServer(discovered: [nano()])
         #expect(try create(server, model: nil) == true)
-        #expect(try create(server, model: "cohere-transcribe-2-nano") == false)
+        #expect(try create(server, model: "cohere-transcribe-2-nano") == true)
         #expect(try create(TestServer(discovered: [nano()], batchRetranscribe: false), model: "cohere-transcribe-2-nano") == true)
     }
 
-    /// A final pass model without prompt context (Cohere) still leaves a dictation's
-    /// hints to the live model. Create reports them unapplied: the final text is the
-    /// final model's.
-    @Test func hintsReachTheLiveModelWhenTheFinalPassModelTakesNone() throws {
+    /// A Cohere final pass applies the dictation's hints too, while still passing them
+    /// to the live model.
+    @Test func hintsReachBothLiveAndCohereFinalPass() throws {
         let live = MockLiveASRModel(name: "live")
         let server = TestServer(discovered: [], batch: descriptor("final", family: .cohereTranscribe2), live: live)
         let response = routeRequest(HTTPRequest(
@@ -500,7 +500,7 @@ struct ModelChoiceTests {
             body: try JSONSerialization.data(withJSONObject: ["stream_config": ["contextual_strings": ["Yuwp", "Oppi"]]])
         ), context: server.context)
         #expect(response.status == 200)
-        #expect(try body(response)["context_applied"] as? Bool == false)
+        #expect(try body(response)["context_applied"] as? Bool == true)
         #expect(live.sessionHints == [["Yuwp", "Oppi"]])
     }
 
@@ -515,11 +515,11 @@ struct ModelChoiceTests {
         #expect(stopped.text == "from batch")
     }
 
-    /// A live model without prompt context (Cohere) cannot read a dictation's hints,
-    /// but the dictation still runs: create reports them unapplied, whatever the
-    /// stop pass. Malformed hints are still refused.
+    /// Cohere live decoding stays unbiased and applies hints only in the stop pass:
+    /// create reports `context_applied: true` with the stop pass on and `false` when it
+    /// is disabled, while malformed hints are still refused.
     @Test(arguments: [true, false])
-    func hintsTheLiveModelCannotReadAreIgnoredNotRefused(batchRetranscribe: Bool) throws {
+    func cohereHintsApplyOnlyWithStopPassAndStillValidate(batchRetranscribe: Bool) throws {
         let server = TestServer(
             discovered: [], batchRetranscribe: batchRetranscribe,
             live: MockLiveASRModel(name: "live", family: .cohereTranscribe2)
@@ -533,7 +533,7 @@ struct ModelChoiceTests {
         }
         let created = try create(["Yuwp", "Oppi"])
         #expect(created.status == 200)
-        #expect(try body(created)["context_applied"] as? Bool == false)
+        #expect(try body(created)["context_applied"] as? Bool == batchRetranscribe)
         let sid = try #require(try body(created)["session_id"] as? String)
         let stopped = routeRequest(HTTPRequest(
             method: "DELETE", path: "/v1/audio/transcriptions/stream/\(sid)", headers: [:], body: Data()

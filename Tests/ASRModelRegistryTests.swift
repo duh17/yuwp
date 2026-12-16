@@ -99,7 +99,7 @@ struct ASRModelRegistryTests {
 
         #expect(descriptor.capabilities.streaming == .windowRedecode)
         #expect(descriptor.capabilities.batch)
-        #expect(descriptor.capabilities.contextHints == false)
+        #expect(descriptor.capabilities.contextHints == true)
         #expect(StreamConfig.forModel(descriptor).decodeMode == .windowRedecode)
         do {
             _ = try loadLiveTranscriber(at: directory)
