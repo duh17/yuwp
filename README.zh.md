@@ -412,15 +412,17 @@ M3U，macOS 27.3，release 构建；每次运行期间 1 分钟负载均值不�
 
 Cohere Transcribe 2 和 Nano（macOS 26 及以上）可以作为实时模型：在应用的听写模型选择器中，或作为 `yuwp-asr --model`；此时 `/v1/info` 报告 `decode_mode: windowRedecode`，模型的 `streaming` 为 `window_redecode`。实时会话是 CohereKit 的 `CohereLiveSession`，使用其默认设置（RMS 语音门、Silero 停顿规则及停顿段批量重解码、整窗 CTC 空白否决、假名/谚文抑制）；机制见英文 README。一段听写的候选语言是流的 `language`，然后是本机的首选语言（`Locale.preferredLanguages`）：候选中没有日语时实时步骤不写假名，没有韩语时不写谚文。停止时批量角色转写整段，其文本替换实时文本，即使为空；只有这次校正失败时才保留实时文本。服务器 VAD 没有听到语音的一段直接以空文本结束，不做校正，与 Oppi 相同。实时模型为 Cohere 时的 realtime 条目（以及 `yuwp_live` 条目）不做 CohereKit 的停顿段重解码（它会改写之前的文字），因此只追加的 delta 不会中断。
 
-M3U，release 构建，听写回放工具（`benchmarks/cli.py dictation run`，HTTP 流式接口，100 ms 分片，每行都用 Cohere 2B 做结束校正；结果见 `benchmarks/fixtures/dictation-replay/runs` 中的 `coherekit2-*`）。实时错误率是结束校正前的文本；首词是从语音起点到第一个显示的词的音频时间（中位数）；停止 → 最终是停止请求的耗时（中位数）。
+M3U，release 构建，听写回放工具（`benchmarks/cli.py dictation run`，HTTP 流式接口，100 ms 分片，每行都用 Cohere 2B 做结束校正；结果见 `benchmarks/fixtures/dictation-replay/runs` 中的 `coherekit2-*` 和 `kit011-*`）。实时错误率是结束校正前的文本；首词是从语音起点到第一个显示的词的音频时间（中位数）；停止 → 最终是停止请求的耗时（中位数）。
 
 | 实时模型 | FLEURS-28 实时 / 最终 | zh-conversation 实时 / 最终（CER） | 首词，zh-conversation | 12 段纯噪声里的幻觉词，显示 / 留在最终 | 停止 → 最终，FLEURS-28 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| R2T2 8-bit | 23.6% / 11.5% | 9.8% / 20.2% | 0.70 s | 0 / 0 | 200 ms |
+| R2T2 8-bit，安装版 Yuwp.app 0.4.0（`kit011-b`） | 23.6% / 11.5% | 9.8% / 20.2% | 0.70 s | 0 / 0 | 174 ms |
+| R2T2 8-bit，YuwpKit 0.1.1（`kit011-n1`） | 23.6% / 11.5% | 9.8% / 20.2% | 0.70 s | 0 / 0 | 168 ms |
 | Cohere Transcribe 2 Nano | 31.3% / 11.5% | 22.2% / 20.2% | 0.22 s | 26 / 0 | 143 ms |
 | Cohere Transcribe 2（2B） | 40.3% / 11.5% | 16.0% / 20.2% | 0.22 s | 32 / 0 | 157 ms |
+| 个人语料（`personal-kit011-*`） | — | — | — | — | — |
 
-Cohere 实时出字更早、停止更快，但实时文本不如 R2T2 准确，并且说话过程中可能在噪声里显示词。
+Cohere 实时出字更早、停止更快，但实时文本不如 R2T2 准确，并且说话过程中可能在噪声里显示词。个人语料一行留给仅本地运行、只汇总的 `personal-kit011-*` 回放。
 
 ### 长视频字幕：en、zh、ja
 

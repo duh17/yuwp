@@ -577,15 +577,17 @@ Against Cohere's own `align_word_timestamps` (the 28 snapshot clips with the pub
 
 Cohere Transcribe 2 and Nano (macOS 26 and later) can be the live model, in the app's dictation picker and as `yuwp-asr --model`; `/v1/info` then reports `decode_mode: windowRedecode` and the model's `streaming: window_redecode`. The live session is CohereKit's `CohereLiveSession` with its defaults. Each 160 ms step re-encodes the last two seconds of audio (the FastConformer has no cache), decodes that window from the prompt, and commits only the text two consecutive decodes agree on, holding one unit back; the checkpoint's own word timing heads place the committed boundary so the window re-bases there. On top of that: an RMS speech gate, a Silero VAD pause rule that ends a segment after 900 ms below threshold and decodes each finished segment again as one batch pass, a whole-window CTC blank veto that keeps a step whose window the timing head hears as blank from showing text, and kana/Hangul suppression. A take's language candidates are the stream's `language`, then this Mac's preferred languages (`Locale.preferredLanguages`, as Oppi reads the device's); live steps never write kana unless Japanese is among them, nor Hangul unless Korean is. Contextual hints carry no language and do not change them. Feed responses and stdio responses add `words: [{word, start, end}]` with the words committed since the previous response, timed on the session clock. At stop the batch role transcribes the whole take and its text replaces the live text, even when it is empty: the Cohere 2B in the app's default setup, or the live model itself without a separate `--batch-model`. The live text stays only when that pass fails, and a take the server's VAD heard no speech in ends empty without a pass, as in Oppi. Realtime items on a Cohere live model (and `yuwp_live` items) skip CohereKit's pause pass, which rewrites earlier text, so their append-only deltas keep coming.
 
-M3U, release build, dictation replay harness (`benchmarks/cli.py dictation run`, HTTP stream route, 100 ms chunks, Cohere 2B stop pass for every row; labels `coherekit2-*` in `benchmarks/fixtures/dictation-replay/runs`). Live error is the text at stop before the final pass; first word is the audio time from speech onset to the first displayed word, median; stop → final is the wall time of the stop request, median.
+M3U, release build, dictation replay harness (`benchmarks/cli.py dictation run`, HTTP stream route, 100 ms chunks, Cohere 2B stop pass for every row; labels `coherekit2-*` and `kit011-*` in `benchmarks/fixtures/dictation-replay/runs`). Live error is the text at stop before the final pass; first word is the audio time from speech onset to the first displayed word, median; stop → final is the wall time of the stop request, median.
 
 | Live model | FLEURS-28 live / final | zh-conversation live / final (CER) | First word, zh-conversation | Phantom words on 12 noise-only takes, shown / in final | Stop → final, FLEURS-28 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| R2T2 8-bit | 23.6% / 11.5% | 9.8% / 20.2% | 0.70 s | 0 / 0 | 200 ms |
+| R2T2 8-bit, installed Yuwp.app 0.4.0 (`kit011-b`) | 23.6% / 11.5% | 9.8% / 20.2% | 0.70 s | 0 / 0 | 174 ms |
+| R2T2 8-bit, YuwpKit 0.1.1 (`kit011-n1`) | 23.6% / 11.5% | 9.8% / 20.2% | 0.70 s | 0 / 0 | 168 ms |
 | Cohere Transcribe 2 Nano | 31.3% / 11.5% | 22.2% / 20.2% | 0.22 s | 26 / 0 | 143 ms |
 | Cohere Transcribe 2 (2B) | 40.3% / 11.5% | 16.0% / 20.2% | 0.22 s | 32 / 0 | 157 ms |
+| Personal lane (`personal-kit011-*`) | — | — | — | — | — |
 
-Cohere live shows words sooner and its stop is faster, but its live text is less accurate than R2T2's and it can show words in noise while you talk.
+Cohere live shows words sooner and its stop is faster, but its live text is less accurate than R2T2's and it can show words in noise while you talk. The personal-lane row is left for the aggregate-only `personal-kit011-*` replay.
 
 ### Long-form subtitles: en, zh, ja
 

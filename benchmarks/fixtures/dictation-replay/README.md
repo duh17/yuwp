@@ -39,6 +39,14 @@ a run of that setting alone would have written, under the label `<label>-<varian
   pass on the old MLX engine); N1-N3 are the branch with Cohere on CohereKit: R2T2 live, Cohere
   Nano live and Cohere 2B live, all with the CohereKit 2B stop pass. `fleurs-28`, `pause-36`,
   `zh-conversation` and `noise-only`, `--repeat 2`.
+- `kit011-b`, `kit011-n1`: the published YuwpKit 0.1.1 bump (tag `v0.1.1` →
+  `91937eb`, `Package.resolved` committed) with `CohereEngine.refreshResidency()` on
+  each audio feed of a session whose stop pass runs on a separate Cohere model. B is the
+  installed Yuwp.app 0.4.0 (`--binary /Applications/Yuwp.app/Contents/MacOS/yuwp-asr`:
+  R2T2 8-bit live, Cohere 2B stop pass on the old MLX engine); N1 is the branch tip
+  (R2T2 8-bit live, CohereKit 2B stop pass). `fleurs-28`, `pause-36`, `zh-conversation`
+  and `noise-only`, `--repeat 2`. Public fixtures only; the `personal-kit011-*` twins are
+  the pending personal-lane row in the main README table.
 - `oppi-main-404be4c71`: Oppi's phone pipeline (CohereBench `live`, clean mode,
   default speech gate) at oppi `main`.
 - `oppi-live-smooth-ecf484e1b`: the unlanded `cohere-live-smooth` candidate
