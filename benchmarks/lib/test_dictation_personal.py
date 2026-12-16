@@ -227,6 +227,14 @@ def test_the_command_line_refuses_a_remote_for_personal_takes(monkeypatch: pytes
             run_cli(monkeypatch, *base, "--remote", remote)
 
 
+def test_the_kit_ref_and_its_old_oppi_ref_name_are_both_accepted() -> None:
+    from benchmarks.lib import dictation
+
+    for flag in ("--kit-ref", "--oppi-ref"):
+        args = dictation.parse_args(["run", flag, "v0.1.1"])
+        assert args.oppi_ref == "v0.1.1"
+
+
 def test_the_mac_mini_default_never_reaches_the_personal_lane(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from benchmarks.lib import dictation_personal, dictation_replay
     from benchmarks.lib.dictation_lanes import DEFAULT_REMOTE

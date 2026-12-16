@@ -1,23 +1,25 @@
-"""Cache of built CohereBench products, so a second run at the same oppi ref skips the build.
+"""Cache of built `dictation-replay` products, so a second run at the same yuwp-kit ref skips the build.
 
 A build is a pure function of three things, and the cache key holds all three:
 
-- the oppi commit: `git archive <sha>` exports exactly that tree, and its
-  `Package.resolved` and `xcodegen-version.txt` pin the rest of the inputs;
-- the `xcodebuild` flags (`BUILD_ARGS`; the same tuple builds the command, so a
+- the yuwp-kit commit: `git archive <sha>` exports exactly that tree, and its
+  `Package.swift` pins the package (YuwpKit has no external dependencies);
+- the `swift build` flags (`BUILD_ARGS`; the same tuple builds the command, so a
   change to the flags is a change to every key);
-- the toolchain: Xcode and the Metal compiler.
+- the toolchain: the Swift compiler and Xcode.
 
 A branch name is never part of the key: it resolves to a sha first, so a branch
 that moved builds again and one that did not is a hit. An entry is the products
-(`CohereBench`, `Cohere.metallib`, the SwiftPM resource bundles that load from next
-to the executable) and `build.json`, which records the key's inputs, what the
-exported `CohereBench/main.swift` supports and every file's size. It is published by
-one rename from a staging directory, so a killed build leaves nothing a later run
-could take for a finished one (its staging directory goes with the next prune); an
-entry whose files do not match its record is a miss and is rebuilt. The newest
-KEEP_ENTRIES stay, and an entry looked up in the last hour never goes, so a run in
-flight keeps its binary; a replay that outlasts the hour is not protected.
+(`dictation-replay` and the SwiftPM resource bundle that holds CohereKit's
+metallibs and Silero model, loading from next to the executable) and `build.json`,
+which records the key's inputs, what the exported
+`Sources/dictation-replay/main.swift` supports and every file's size. It is
+published by one rename from a staging directory, so a killed build leaves nothing
+a later run could take for a finished one (its staging directory goes with the
+next prune); an entry whose files do not match its record is a miss and is
+rebuilt. The newest KEEP_ENTRIES stay, and an entry looked up in the last hour
+never goes, so a run in flight keeps its binary; a replay that outlasts the hour
+is not protected.
 
 Only `dictation_engines` uses this; it holds no numpy or network import.
 """
@@ -37,30 +39,28 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-# What xcodebuild builds. The derived-data path is per run and not part of the key.
-BUILD_ARGS = ("-scheme", "CohereBench", "-configuration", "Release")
-SCHEMA = 1
+# What `swift build` builds. The build directory is inside the exported tree and not part of the key.
+BUILD_ARGS = ("-c", "release")
+SCHEMA = 2
 KEEP_ENTRIES = 6
 IN_USE_SECONDS = 3600
 MANIFEST = "build.json"
-PRODUCTS = ("CohereBench", "Cohere.metallib")
+PRODUCTS = ("dictation-replay",)
 
 
-def xcodebuild_command(project: Path, derived_data: Path) -> list[str]:
-    return [
-        "xcodebuild", "-project", str(project), *BUILD_ARGS,
-        # One derived-data directory per ref: `git archive` restores the commit's (older)
-        # mtimes, so a shared directory lets Xcode keep a stale binary and Metal library
-        # from another ref.
-        "-derivedDataPath", str(derived_data), "build",
-    ]
+def swift_build_command() -> list[str]:
+    return ["swift", "build", *BUILD_ARGS]
+
+
+def bin_path_command() -> list[str]:
+    return ["swift", "build", *BUILD_ARGS, "--show-bin-path"]
 
 
 def toolchain() -> str:
-    """Xcode and Metal compiler versions: another version builds another binary."""
+    """Swift compiler and Xcode versions: another toolchain builds another binary."""
+    swift = subprocess.run(["swift", "--version"], check=True, capture_output=True, text=True).stdout
     xcode = subprocess.run(["xcodebuild", "-version"], check=True, capture_output=True, text=True).stdout
-    metal = subprocess.run(["xcrun", "metal", "--version"], check=True, capture_output=True, text=True).stdout
-    return f"{' '.join(xcode.split())}; {metal.splitlines()[0].strip()}"
+    return f"{' '.join(swift.split())}; {' '.join(xcode.split())}"
 
 
 def build_key(sha: str, toolchain_id: str) -> str:
@@ -96,11 +96,7 @@ class CachedBuild:
 
     @property
     def binary(self) -> Path:
-        return self.path / "CohereBench"
-
-    @property
-    def metallib(self) -> Path:
-        return self.path / "Cohere.metallib"
+        return self.path / "dictation-replay"
 
     @property
     def bundles(self) -> list[Path]:
@@ -156,7 +152,7 @@ class BuildCache:
         try:
             for name in PRODUCTS:
                 shutil.copy2(products / name, staging / name)
-            # SwiftPM resource bundles (CohereKit's Silero model) load from next to the executable.
+            # SwiftPM resource bundles (CohereKit's metallibs and Silero model) load from next to the executable.
             for bundle in sorted(products.glob("*.bundle")):
                 shutil.copytree(bundle, staging / bundle.name, symlinks=True)
             manifest = {

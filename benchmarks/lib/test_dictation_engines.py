@@ -20,7 +20,7 @@ from benchmarks.lib.dictation_engines import (
 )
 from benchmarks.lib.dictation_lanes import Remote, RemoteUnavailable
 
-# Stands in for CohereBench: reads the same command line, writes the step files and summary
+# Stands in for dictation-replay: reads the same command line, writes the step files and summary
 # rows a real one would, one pass per `--variant` (or one plain pass), and records the setting
 # flags each pass was given.
 FAKE_COHERE_BENCH = """#!{python}
@@ -76,12 +76,11 @@ def engine(tmp_path: Path, **fields: Any) -> OppiCohereEngine:
 
 
 def with_fake_cohere_bench(engine_: OppiCohereEngine, tmp_path: Path) -> OppiCohereEngine:
-    binary = tmp_path / "CohereBench"
+    binary = tmp_path / "dictation-replay"
     binary.write_text(FAKE_COHERE_BENCH.format(python=sys.executable))
     binary.chmod(0o755)
     (tmp_path / "model").mkdir(exist_ok=True)
     engine_.binary = binary
-    engine_.metallib = tmp_path / "Cohere.metallib"
     engine_.model_dir = tmp_path / "model"
     return engine_
 
@@ -135,7 +134,7 @@ def test_variant_names_are_distinct() -> None:
 def test_variants_follow_the_shared_flags_and_precede_the_output_directory(tmp_path: Path) -> None:
     sweep = engine(tmp_path, bench_args=["--pause-pass", "on"])
     command = sweep._live_command(
-        binary="bench", model="model", manifest="manifest", out_dir="out", metallib="lib",
+        binary="bench", model="model", manifest="manifest", out_dir="out",
         variants=[Variant("a", ("--veto-step-ctc-window", "0.8")), Variant("b", ())],
     )
     first = command.index("--variant")
@@ -145,7 +144,7 @@ def test_variants_follow_the_shared_flags_and_precede_the_output_directory(tmp_p
     ]
     assert command[first:] == [
         "--variant", "a", "--veto-step-ctc-window", "0.8", "--variant", "b",
-        "--out-dir", "out", "--metallib", "lib",
+        "--out-dir", "out",
     ]
 
 
@@ -221,7 +220,7 @@ def test_a_default_remote_that_cannot_take_the_run_gives_way(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     def too_old(self: OppiCohereEngine) -> dict[str, Any]:
-        raise RemoteUnavailable("CohereBench needs macOS 26.0 but mac-mini runs 15.4")
+        raise RemoteUnavailable("dictation-replay needs macOS 26.0 but mac-mini runs 15.4")
 
     monkeypatch.setattr(OppiCohereEngine, "_prepare_remote", too_old)
     optional = engine(tmp_path, remote=Remote("mac-mini"), remote_optional=True)
@@ -273,13 +272,14 @@ SWIFT_BEFORE_VARIANTS = 'flags "--preferred" "--evidence" "--chunk-ms"; let fina
 
 
 class BuildEnvironment:
-    """Stands in for git, tar, xcodegen, xcodebuild and `CohereBench convert`, and records what ran."""
+    """Stands in for git, tar, swift build and `dictation-replay convert`, and records what ran."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         self.sha = "a" * 40
-        self.toolchain = "Xcode 27.0 Build version 27A266a; Apple metal version 32023.921"
+        self.toolchain = "Apple Swift version 6.4; Xcode 27.0 Build version 27A266a"
         self.source = SWIFT_WITH_VARIANTS
         self.commands: list[list[str]] = []
+        self.builds = 0
         snapshot = tmp_path / "snapshot"
         snapshot.mkdir()
         environment = self
@@ -310,19 +310,29 @@ class BuildEnvironment:
         if program == "git" and "rev-parse" in command:
             return subprocess.CompletedProcess(command, 0, stdout=self.sha + "\n", stderr="")
         if program == "tar":
-            apple = Path(command[command.index("-C") + 1]) / "clients" / "apple"
-            (apple / "CohereBench").mkdir(parents=True)
-            (apple / "project.yml").write_text("name: Oppi\n")
-            (apple / "CohereBench" / "main.swift").write_text(self.source)
-        elif program == "xcodebuild":
-            products = Path(command[command.index("-derivedDataPath") + 1]) / "Build" / "Products" / "Release"
-            products.mkdir(parents=True)
-            (products / "CohereBench").write_bytes(b"binary " + self.sha.encode() + self.toolchain.encode())
-            (products / "Cohere.metallib").write_bytes(b"metallib")
-        elif program == "CohereBench" and command[1] == "convert":
+            export_dir = Path(command[command.index("-C") + 1])
+            replay = export_dir / "Sources" / "dictation-replay"
+            replay.mkdir(parents=True)
+            (export_dir / "Package.swift").write_text("// swift-tools-version: 6.0\n")
+            (replay / "main.swift").write_text(self.source)
+        elif program == "swift":
+            export_dir = Path(kwargs["cwd"])
+            bin_path = export_dir / ".build" / "release"
+            if "--show-bin-path" in command:
+                return subprocess.CompletedProcess(command, 0, stdout=str(bin_path) + "\n", stderr="")
+            assert command == ["swift", "build", "-c", "release"]
+            self.builds += 1
+            bin_path.mkdir(parents=True, exist_ok=True)
+            (bin_path / "dictation-replay").write_bytes(
+                b"binary " + self.sha.encode() + self.toolchain.encode()
+            )
+            bundle = bin_path / "YuwpKit_CohereKit.bundle" / "Contents" / "Resources" / "Metal"
+            bundle.mkdir(parents=True)
+            (bundle / "Cohere-macosx.metallib").write_bytes(b"metallib")
+        elif program == "dictation-replay" and command[1] == "convert":
             Path(command[3]).mkdir(parents=True)
             (Path(command[3]) / "config.json").write_text("{}")
-        elif program != "bash":
+        else:
             raise AssertionError(f"unexpected command {command}")
         return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
 
@@ -339,32 +349,35 @@ def test_a_second_run_at_the_same_commit_builds_nothing_and_a_changed_input_buil
 ) -> None:
     env = BuildEnvironment(monkeypatch, tmp_path)
     first = prepared(tmp_path, "one")
-    assert (env.count("xcodebuild"), env.count("git", "archive")) == (1, 1)
+    assert (env.builds, env.count("git", "archive")) == (1, 1)
     assert first.metadata["build_cache"] == "miss"
     assert first.supports_variants and first.supports_preferred
+    assert [bundle.name for bundle in first.resource_bundles] == ["YuwpKit_CohereKit.bundle"]
+    assert (first.resource_bundles[0] / "Contents" / "Resources" / "Metal" /
+            "Cohere-macosx.metallib").exists()
 
     second = prepared(tmp_path, "two")
-    assert (env.count("xcodebuild"), env.count("git", "archive")) == (1, 1)
+    assert (env.builds, env.count("git", "archive")) == (1, 1)
     assert second.metadata["build_cache"] == "hit"
     assert second.metadata["build_key"] == first.metadata["build_key"]
     assert (second.metadata["build_s"], second.metadata["export_s"]) == (0.0, 0.0)
     assert second.binary == first.binary
     assert second.binary is not None and second.binary.exists()
-    # What the ref's CohereBench accepts comes from the entry, not from a fresh export.
+    # What the kit's dictation-replay accepts comes from the entry, not from a fresh export.
     assert second.supports_variants and second.supports_evidence and second.supports_chunk_ms
     # The packed model is converted for every run; only the build is shared.
-    assert env.count("CohereBench", "convert") == 2
+    assert env.count("dictation-replay", "convert") == 2
 
     env.sha = "b" * 40
     assert prepared(tmp_path, "three").metadata["build_cache"] == "miss"
-    assert env.count("xcodebuild") == 2
+    assert env.builds == 2
     env.sha = "a" * 40
     assert prepared(tmp_path, "four").metadata["build_cache"] == "hit"
-    assert env.count("xcodebuild") == 2
+    assert env.builds == 2
 
-    env.toolchain = "Xcode 27.1 Build version 27B100; Apple metal version 32023.950"
+    env.toolchain = "Apple Swift version 6.4.1; Xcode 27.1 Build version 27B100"
     assert prepared(tmp_path, "five").metadata["build_cache"] == "miss"
-    assert env.count("xcodebuild") == 3
+    assert env.builds == 3
 
 
 def test_a_damaged_cached_build_is_rebuilt_and_an_older_ref_is_remembered_as_older(
@@ -379,4 +392,4 @@ def test_a_damaged_cached_build_is_rebuilt_and_an_older_ref_is_remembered_as_old
     old.binary.write_bytes(b"cut short")
     rebuilt = prepared(tmp_path, "repaired")
     assert rebuilt.metadata["build_cache"] == "miss"
-    assert env.count("xcodebuild") == 2
+    assert env.builds == 2

@@ -1,4 +1,4 @@
-"""Unit tests for the CohereBench build cache: what invalidates a key, what counts as a finished entry."""
+"""Unit tests for the dictation-replay build cache from yuwp-kit: what invalidates a key and what counts as a finished entry."""
 
 from __future__ import annotations
 
@@ -17,15 +17,16 @@ RECORD = {"sha": SHA, "ref": "main", "capabilities": {"variants": True}}
 
 
 def products(root: Path) -> Path:
-    """A fake xcodebuild Release products directory."""
+    """A fake `swift build -c release` products directory."""
     root.mkdir(parents=True)
-    (root / "CohereBench").write_bytes(b"binary")
-    (root / "Cohere.metallib").write_bytes(b"metallib")
-    bundle = root / "CohereKit_CohereKit.bundle" / "Contents"
-    bundle.mkdir(parents=True)
+    (root / "dictation-replay").write_bytes(b"binary")
+    bundle = root / "YuwpKit_CohereKit.bundle" / "Contents" / "Resources"
+    metal = bundle / "Metal"
+    metal.mkdir(parents=True)
+    (metal / "Cohere-macosx.metallib").write_bytes(b"metallib")
     (bundle / "silero.mlmodelc").write_bytes(b"silero")
-    (root / "CohereBench.dSYM").mkdir()
-    (root / "CohereBench.dSYM" / "ignored").write_bytes(b"x" * 100)
+    (root / "dictation-replay.dSYM").mkdir()
+    (root / "dictation-replay.dSYM" / "ignored").write_bytes(b"x" * 100)
     return root
 
 
@@ -35,14 +36,14 @@ def test_the_key_follows_the_commit_the_flags_and_the_toolchain(monkeypatch: pyt
     assert key.startswith(SHA[:9])
     assert build_key("0" * 40, TOOLCHAIN) != key
     assert build_key(SHA, TOOLCHAIN.replace("27A266a", "27A300")) != key
-    monkeypatch.setattr(buildcache, "BUILD_ARGS", (*buildcache.BUILD_ARGS, "ONLY_ACTIVE_ARCH=YES"))
+    monkeypatch.setattr(buildcache, "BUILD_ARGS", (*buildcache.BUILD_ARGS, "-v"))
     assert build_key(SHA, TOOLCHAIN) != key
 
 
-def test_the_xcodebuild_command_carries_the_flags_the_key_hashes(tmp_path: Path) -> None:
-    command = buildcache.xcodebuild_command(tmp_path / "Oppi.xcodeproj", tmp_path / "derived")
-    assert all(flag in command for flag in buildcache.BUILD_ARGS)
-    assert command[command.index("-derivedDataPath") + 1] == str(tmp_path / "derived")
+def test_the_swift_build_command_carries_the_flags_the_key_hashes() -> None:
+    command = buildcache.swift_build_command()
+    assert command == ["swift", "build", *buildcache.BUILD_ARGS]
+    assert buildcache.bin_path_command() == ["swift", "build", *buildcache.BUILD_ARGS, "--show-bin-path"]
 
 
 def test_a_published_build_is_found_with_its_products_and_record(tmp_path: Path) -> None:
@@ -53,13 +54,14 @@ def test_a_published_build_is_found_with_its_products_and_record(tmp_path: Path)
     found = cache.lookup(key)
     assert found is not None
     assert found.binary.read_bytes() == b"binary"
-    assert found.metallib.read_bytes() == b"metallib"
-    assert [bundle.name for bundle in found.bundles] == ["CohereKit_CohereKit.bundle"]
-    assert (found.bundles[0] / "Contents" / "silero.mlmodelc").read_bytes() == b"silero"
+    assert [bundle.name for bundle in found.bundles] == ["YuwpKit_CohereKit.bundle"]
+    metal = found.bundles[0] / "Contents" / "Resources" / "Metal" / "Cohere-macosx.metallib"
+    assert metal.read_bytes() == b"metallib"
+    assert (found.bundles[0] / "Contents" / "Resources" / "silero.mlmodelc").read_bytes() == b"silero"
     assert found.capabilities == {"variants": True}
     assert found.manifest["sha"] == SHA
     # The debug symbols are not a product and are not copied.
-    assert not (published.path / "CohereBench.dSYM").exists()
+    assert not (published.path / "dictation-replay.dSYM").exists()
 
 
 def test_a_damaged_entry_is_a_miss_so_it_gets_rebuilt(tmp_path: Path) -> None:
@@ -70,7 +72,8 @@ def test_a_damaged_entry_is_a_miss_so_it_gets_rebuilt(tmp_path: Path) -> None:
     assert cache.lookup(key) is None
     entry = cache.publish(key, products(tmp_path / "again"), RECORD)
     assert cache.lookup(key) is not None
-    (entry.path / "Cohere.metallib").unlink()
+    (entry.path / "YuwpKit_CohereKit.bundle" / "Contents" / "Resources" / "Metal" /
+     "Cohere-macosx.metallib").unlink()
     assert cache.lookup(key) is None
 
 
@@ -78,7 +81,7 @@ def test_an_entry_without_a_record_is_a_miss(tmp_path: Path) -> None:
     cache = BuildCache(tmp_path / "cache")
     key = build_key(SHA, TOOLCHAIN)
     (cache.root / key).mkdir(parents=True)
-    (cache.root / key / "CohereBench").write_bytes(b"half a build")
+    (cache.root / key / "dictation-replay").write_bytes(b"half a build")
     assert cache.lookup(key) is None
 
 
@@ -86,7 +89,7 @@ def test_a_build_that_dies_while_publishing_leaves_no_entry(tmp_path: Path) -> N
     cache = BuildCache(tmp_path / "cache")
     key = build_key(SHA, TOOLCHAIN)
     incomplete = products(tmp_path / "out")
-    (incomplete / "Cohere.metallib").unlink()
+    (incomplete / "dictation-replay").unlink()
     with pytest.raises(FileNotFoundError):
         cache.publish(key, incomplete, RECORD)
     assert cache.lookup(key) is None
@@ -135,7 +138,7 @@ def test_a_staging_directory_a_killed_build_left_behind_is_pruned_once_it_is_old
     other = cache.root / ".not-a-build"
     for directory in (old, recent, other):
         directory.mkdir()
-        (directory / "CohereBench").write_bytes(b"x" * 100)
+        (directory / "dictation-replay").write_bytes(b"x" * 100)
     for directory in (old, other):
         os.utime(directory, (time.time() - 2 * 3600, time.time() - 2 * 3600))
     cache.prune(keep_key="none")

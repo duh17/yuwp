@@ -196,17 +196,19 @@ uv run benchmarks/cli.py dictation run --label yuwp-installed --engine yuwp-stre
 # `report` compares the engine configs both labels ran, or, when each ran a
 # single different one (an R2T2 baseline against a Cohere live run), those two.
 
-# 3. Replay Oppi's phone pipeline at an oppi ref. The ref's commit is exported to a
-#    scratch dir, its Xcode project generated and CohereBench built with its own
-#    derived data, once: the products are kept in the build cache
-#    (<data root>/cache/oppi-cohere/<sha9>-<digest>/), keyed by the commit, the
-#    xcodebuild flags and the toolchain (Xcode and Metal compiler versions), so a
-#    second run at the same commit builds nothing and a moved branch, a changed
-#    flag or a new Xcode builds again. A cached entry that does not match its
-#    record is rebuilt; the newest 6 stay. A packed Nano model is converted from
-#    the official snapshot at run start and deleted after.
-uv run benchmarks/cli.py dictation run --label oppi-main-<sha> \
-  --engine oppi-cohere --oppi-ref main --repeat 2
+# 3. Replay Oppi's phone pipeline through YuwpKit's `dictation-replay` CLI at a
+#    yuwp-kit ref (`--kit-ref`, or its old name `--oppi-ref`). The ref's commit is
+#    exported from the local yuwp-kit clone to a scratch dir and built with
+#    `swift build -c release`, once: the products (`dictation-replay` and its
+#    resource bundle with the Cohere metallibs and Silero model) are kept in the
+#    build cache (<data root>/cache/oppi-cohere/<sha9>-<digest>/), keyed by the kit
+#    commit, the swift build flags and the toolchain (Swift compiler and Xcode
+#    versions), so a second run at the same commit builds nothing and a moved
+#    branch, a changed flag or a new toolchain builds again. A cached entry that
+#    does not match its record is rebuilt; the newest 6 stay. A packed Nano model
+#    is converted from the official snapshot at run start and deleted after.
+uv run benchmarks/cli.py dictation run --label kit-v0.1.1 \
+  --engine oppi-cohere --kit-ref v0.1.1 --repeat 2
 
 # 3b. The Mac mini is the second lane by default: `--jobs J` lanes stay here
 #     (default 2) and `--remote host[:N]` adds N there (default `mac-mini:1`),
@@ -218,19 +220,19 @@ uv run benchmarks/cli.py dictation run --label oppi-main-<sha> \
 #     `--remote none` stays here, and a host you name is never dropped. The
 #     fallback is made while preparing: a lane that dies mid-run fails the run.
 #     `--personal` refuses `--remote` and never gets the default. Only that
-#     lane's WAVs, the built CohereBench and its metallib are copied to
-#     ~/yuwp-bench/dictation-lane/<label>/ there, and the scratch is removed when
-#     the run ends, on failure too. The converted model goes to
+#     lane's WAVs, the built dictation-replay and its resource bundle are copied
+#     to ~/yuwp-bench/dictation-lane/<label>/ there, and the scratch is removed
+#     when the run ends, on failure too. The converted model goes to
 #     ~/yuwp-bench/dictation-cache/model-<content digest>/ and stays, so later
 #     runs copy nothing (the newest 3 stay; one unused for two hours may go).
 #     Per-clip step rows come back as JSON.
 #     A Studio build is copied when the remote macOS meets its minimum version.
 #     Quality is machine-independent; timing metrics are not, and each clip row
 #     records the host that ran it.
-uv run benchmarks/cli.py dictation run --label oppi-main-<sha>-local \
-  --engine oppi-cohere --oppi-ref main --remote none
-uv run benchmarks/cli.py dictation run --label oppi-main-<sha>-shared \
-  --engine oppi-cohere --oppi-ref main --jobs 1 --remote mac-mini \
+uv run benchmarks/cli.py dictation run --label kit-v0.1.1-local \
+  --engine oppi-cohere --kit-ref v0.1.1 --remote none
+uv run benchmarks/cli.py dictation run --label kit-v0.1.1-shared \
+  --engine oppi-cohere --kit-ref v0.1.1 --jobs 1 --remote mac-mini \
   --set librispeech-50 --set noise-only --limit-per-set 20
 
 # 3c. Screen first: `--fast` replays a fixed, stratified fifth of every clip set
@@ -241,22 +243,22 @@ uv run benchmarks/cli.py dictation run --label oppi-main-<sha>-shared \
 #     an HFP set samples the same utterances as its clean set. It is a pure
 #     function of `clips.jsonl` (`lib/dictation_fast.py`). Give a fast run its
 #     own label: its per-set metrics are over fewer clips than a full run's.
-uv run benchmarks/cli.py dictation run --label oppi-screen-<sha> \
-  --engine oppi-cohere --oppi-ref main --fast
+uv run benchmarks/cli.py dictation run --label kit-screen-v0.1.1 \
+  --engine oppi-cohere --kit-ref v0.1.1 --fast
 
 # 3d. Sweep settings in one process: each `--variant NAME=FLAGS` is a setting of
-#     CohereBench (`--bench-arg`s before them are shared), run over the same
-#     clips in one CohereBench process per lane that loads the model once and
+#     dictation-replay (`--bench-arg`s before them are shared), run over the same
+#     clips in one dictation-replay process per lane that loads the model once and
 #     makes one pass per variant. Variant NAME (letters, digits, `.`, `-`, `_`,
 #     starting with a letter or digit) is scored and written as the run
 #     `<label>-NAME`, the same as `--label <label>-NAME --bench-arg ...` alone
 #     would have written (its metadata carries `variant` and `sweep`, and its
 #     `run_seconds` is its share of the sweep's wall time), so `report` and
-#     `evidence` take it as is. A ref whose CohereBench has no `--variant` runs
-#     one process per setting on the same build instead. The build and the model
-#     conversion happen once for the whole sweep.
-uv run benchmarks/cli.py dictation run --label oppi-veto-<sha> \
-  --engine oppi-cohere --oppi-ref main --fast \
+#     `evidence` take it as is. A ref whose dictation-replay has no `--variant`
+#     runs one process per setting on the same build instead. The build and the
+#     model conversion happen once for the whole sweep.
+uv run benchmarks/cli.py dictation run --label kit-veto-v0.1.1 \
+  --engine oppi-cohere --kit-ref v0.1.1 --fast \
   --variant off='--veto-step-ctc-window off' \
   --variant w08='--veto-step-ctc-window 0.8' \
   --variant w09='--veto-step-ctc-window 0.9'
@@ -295,8 +297,8 @@ mid-take pauses, and a runaway check.
 ### Personal lane (your own saved dictation, local only)
 
 The `--personal` lane replays your saved Yuwp recordings through Oppi's
-CohereBench live pipeline (`oppi-cohere`) or Yuwp's own server route
-(`yuwp-stream:<config>`, with `--binary` as above). Recordings, transcripts, the clip manifest, timelines
+Cohere live pipeline (`oppi-cohere`, via yuwp-kit's `dictation-replay`) or Yuwp's
+own server route (`yuwp-stream:<config>`, with `--binary` as above). Recordings, transcripts, the clip manifest, timelines
 and per-clip text stay in the git-ignored `<data root>/personal/`; the committed
 `fixtures/dictation-replay/runs/personal-<label>.json` holds aggregate metrics
 only (the run refuses to write one with any per-clip value or text field).
@@ -312,11 +314,11 @@ variant).
 swift build -c release -Xcc -DNDEBUG -Xcxx -DNDEBUG --product vad-bench
 uv run benchmarks/cli.py dictation prepare --personal
 
-# Replay at an oppi ref (add --bench-arg=--pause-pass --bench-arg=on on refs that have it);
+# Replay at a yuwp-kit ref (add --bench-arg=--pause-pass --bench-arg=on on refs that have it);
 # `--fast` takes a fixed fifth of the takes, stratified by language and level
 # subset, from the manifest's tags and durations alone
-uv run benchmarks/cli.py dictation run --personal --label personal-main-<sha> \
-  --engine oppi-cohere --oppi-ref main --repeat 2 --jobs 3
+uv run benchmarks/cli.py dictation run --personal --label personal-kit-v0.1.1 \
+  --engine oppi-cohere --kit-ref v0.1.1 --repeat 2 --jobs 3
 uv run benchmarks/cli.py dictation run --personal --label personal-installed \
   --engine yuwp-stream:r2t2 --binary /Applications/Yuwp.app/Contents/MacOS/yuwp-asr --repeat 2
 uv run benchmarks/cli.py dictation report --personal \

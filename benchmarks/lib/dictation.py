@@ -2,15 +2,15 @@
 
     uv run benchmarks/cli.py dictation prepare
     uv run benchmarks/cli.py dictation run --label yuwp-master --engine yuwp-stream:r2t2 --repeat 2
-    uv run benchmarks/cli.py dictation run --label oppi-main-<sha> --engine oppi-cohere --oppi-ref main
-    uv run benchmarks/cli.py dictation run --label oppi-s0b-evidence --engine oppi-cohere --oppi-ref <ref> \
+    uv run benchmarks/cli.py dictation run --label kit-v0.1.1 --engine oppi-cohere --kit-ref v0.1.1
+    uv run benchmarks/cli.py dictation run --label kit-s0b-evidence --engine oppi-cohere --kit-ref <ref> \
         --silero-probs <vad-probs.jsonl>
-    uv run benchmarks/cli.py dictation run --label oppi-veto-<sha> --engine oppi-cohere --oppi-ref <ref> --fast \
+    uv run benchmarks/cli.py dictation run --label kit-veto-<ref> --engine oppi-cohere --kit-ref <ref> --fast \
         --variant off='--veto-step-ctc-window off' --variant w08='--veto-step-ctc-window 0.8'
-    uv run benchmarks/cli.py dictation report --before oppi-main-<sha> --after oppi-live-smooth-ecf484e1b
-    uv run benchmarks/cli.py dictation evidence --label oppi-live-smooth-ecf484e1b --field mean_logprob
+    uv run benchmarks/cli.py dictation report --before kit-v0.1.1 --after kit-v0.1.0
+    uv run benchmarks/cli.py dictation evidence --label kit-s0b-evidence --field mean_logprob
     uv run benchmarks/cli.py dictation prepare --personal
-    uv run benchmarks/cli.py dictation run --personal --label personal-<name> --engine oppi-cohere --oppi-ref main
+    uv run benchmarks/cli.py dictation run --personal --label personal-<name> --engine oppi-cohere --kit-ref v0.1.1
     uv run benchmarks/cli.py dictation run --personal --label personal-<name> --engine yuwp-stream:r2t2 \
         --binary /Applications/Yuwp.app/Contents/MacOS/yuwp-asr
     uv run benchmarks/cli.py dictation report --personal --before personal-<a> --after personal-<b>
@@ -23,9 +23,10 @@ the best single threshold that separates noise-only from speech decode steps.
 `--personal` swaps the public clip sets for the owner's saved Yuwp recordings
 (`dictation_personal`: local-only data, aggregate-only committed artifact).
 
-`run` of the public sets with the oppi-cohere engine uses the Mac mini as a second lane
-unless `--remote none`; `--fast` replays a fixed stratified fifth of every set; each
-`--variant NAME=FLAGS` is one setting of a sweep that shares one build, one model
+`run` of the public sets with the oppi-cohere engine builds YuwpKit's `dictation-replay`
+CLI from the yuwp-kit ref (`--kit-ref`, or its old name `--oppi-ref`) and uses the Mac mini
+as a second lane unless `--remote none`; `--fast` replays a fixed stratified fifth of every
+set; each `--variant NAME=FLAGS` is one setting of a sweep that shares one build, one model
 conversion and one engine process per lane (`dictation_replay`, `dictation_engines`).
 """
 
@@ -62,25 +63,25 @@ def print_usage() -> None:
         "\nExamples:\n"
         "  uv run benchmarks/cli.py dictation prepare\n"
         "  uv run benchmarks/cli.py dictation run --label yuwp-master --engine yuwp-stream:r2t2 --repeat 2\n"
-        "  uv run benchmarks/cli.py dictation run --label oppi-main-abc1234 --engine oppi-cohere --oppi-ref main\n"
-        "  uv run benchmarks/cli.py dictation run --label oppi-s0b-evidence --engine oppi-cohere --oppi-ref <ref>"
+        "  uv run benchmarks/cli.py dictation run --label kit-v0.1.1 --engine oppi-cohere --kit-ref v0.1.1\n"
+        "  uv run benchmarks/cli.py dictation run --label kit-s0b-evidence --engine oppi-cohere --kit-ref <ref>"
         " --silero-probs <vad-probs.jsonl>\n"
-        "  uv run benchmarks/cli.py dictation run --label oppi-veto-stepctc-0.9 --engine oppi-cohere"
-        " --oppi-ref <ref> --bench-arg=--veto-step-ctc --bench-arg=0.9\n"
-        "  uv run benchmarks/cli.py dictation run --label oppi-quick-shared --engine oppi-cohere"
-        " --oppi-ref main --jobs 1 --remote mac-mini --set noise-only --limit-per-set 5\n"
-        "  uv run benchmarks/cli.py dictation run --label oppi-screen-main --engine oppi-cohere"
-        " --oppi-ref main --fast\n"
-        "  uv run benchmarks/cli.py dictation run --label oppi-veto-main --engine oppi-cohere --oppi-ref main"
+        "  uv run benchmarks/cli.py dictation run --label kit-veto-stepctc-0.9 --engine oppi-cohere"
+        " --kit-ref <ref> --bench-arg=--veto-step-ctc --bench-arg=0.9\n"
+        "  uv run benchmarks/cli.py dictation run --label kit-quick-shared --engine oppi-cohere"
+        " --kit-ref v0.1.1 --jobs 1 --remote mac-mini --set noise-only --limit-per-set 5\n"
+        "  uv run benchmarks/cli.py dictation run --label kit-screen-v0.1.1 --engine oppi-cohere"
+        " --kit-ref v0.1.1 --fast\n"
+        "  uv run benchmarks/cli.py dictation run --label kit-veto-v0.1.1 --engine oppi-cohere --kit-ref v0.1.1"
         " --fast --variant off='--veto-step-ctc-window off' --variant w08='--veto-step-ctc-window 0.8'\n"
-        "  uv run benchmarks/cli.py dictation run --label oppi-local-main --engine oppi-cohere"
-        " --oppi-ref main --remote none\n"
-        "  uv run benchmarks/cli.py dictation report --before oppi-main-abc1234 --after oppi-live-smooth-ecf484e1b\n"
-        "  uv run benchmarks/cli.py dictation evidence --label oppi-live-smooth-ecf484e1b\n"
+        "  uv run benchmarks/cli.py dictation run --label kit-local-v0.1.1 --engine oppi-cohere"
+        " --kit-ref v0.1.1 --remote none\n"
+        "  uv run benchmarks/cli.py dictation report --before kit-v0.1.0 --after kit-v0.1.1\n"
+        "  uv run benchmarks/cli.py dictation evidence --label kit-s0b-evidence\n"
         "  uv run benchmarks/cli.py dictation prepare --personal\n"
-        "  uv run benchmarks/cli.py dictation run --personal --label personal-main --engine oppi-cohere"
-        " --oppi-ref main --repeat 2 --jobs 3\n"
-        "  uv run benchmarks/cli.py dictation report --personal --before personal-base --after personal-main"
+        "  uv run benchmarks/cli.py dictation run --personal --label personal-kit --engine oppi-cohere"
+        " --kit-ref v0.1.1 --repeat 2 --jobs 3\n"
+        "  uv run benchmarks/cli.py dictation report --personal --before personal-base --after personal-kit"
     )
 
 
@@ -103,20 +104,25 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--remote", metavar="HOST[:N]|none",
                         help="run: also run N engine processes on another Mac over ssh "
                              "(default 1); clips interleave over local and remote lanes, and only "
-                             "the needed audio, the built CohereBench, its metallib and the "
-                             "converted model are copied there. Without the flag, oppi-cohere runs "
+                             "the needed audio, the built dictation-replay, its resource bundle and "
+                             "the converted model are copied there. Without the flag, oppi-cohere runs "
                              "of the public clip sets use one lane on mac-mini when it is reachable; "
                              "`none` stays on this Mac. --personal refuses the flag")
     parser.add_argument("--variant", action="append", dest="variants", metavar="NAME=FLAGS",
-                        help="run: sweep this setting of the oppi-cohere engine over the same clips in "
-                             "one engine process, scored as the run <label>-NAME (repeatable; e.g. "
-                             "--variant 'w08=--veto-step-ctc-window 0.8' --variant w09='--veto-step-ctc-window 0.9')")
+                        help="run: sweep this setting of the oppi-cohere engine's dictation-replay over "
+                             "the same clips in one engine process, scored as the run <label>-NAME "
+                             "(repeatable; e.g. --variant 'w08=--veto-step-ctc-window 0.8' "
+                             "--variant w09='--veto-step-ctc-window 0.9')")
     parser.add_argument("--label", help="run label")
     parser.add_argument(
         "--engine", action="append",
         help="engine spec: oppi-cohere, yuwp-stream:r2t2, yuwp-stream:cohere-nano, yuwp-stream:cohere-2b",
     )
-    parser.add_argument("--oppi-ref", help="oppi git ref for oppi-cohere (exported to scratch, never checked out)")
+    parser.add_argument(
+        "--kit-ref", "--oppi-ref", dest="oppi_ref", metavar="REF",
+        help="yuwp-kit git ref for oppi-cohere (exported to scratch, never checked out); "
+             "--oppi-ref is its old name",
+    )
     parser.add_argument("--binary", type=Path, default=dictation_replay.DEFAULT_BINARY,
                         help="yuwp-asr binary for yuwp-stream and the reference aligner (default: this "
                              "checkout's release build; e.g. /Applications/Yuwp.app/Contents/MacOS/yuwp-asr "

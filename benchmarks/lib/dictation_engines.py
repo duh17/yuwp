@@ -3,27 +3,28 @@
 Each adapter feeds the same prepared WAVs through one live dictation pipeline and
 returns the shared step timeline from `dictation_metrics`:
 
-- `oppi-cohere`: Oppi's phone pipeline through its dev CLI `CohereBench live`
-  (client code `clients/apple/CohereBench/main.swift`, engine
-  `clients/apple/Packages/CohereKit/`). The ref is exported with
-  `git -C <oppi> archive <ref>` into a scratch dir under the benchmark data
-  root (the oppi checkout is never touched), its Xcode project is generated with
-  `clients/apple/scripts/generate-project.sh`, and `xcodebuild -scheme
-  CohereBench` writes into a private `-derivedDataPath`. The products are kept in
-  the build cache (`dictation_buildcache`), keyed by the commit, the xcodebuild
-  flags and the toolchain, so a second run at the same commit does none of that.
-  Oppi needs a converted packed model, so `CohereBench convert` builds one from the
-  official full-precision snapshot inside the run's scratch dir; it is deleted when
-  the run ends and its conversion time is recorded. When `--silero-probs` names
+- `oppi-cohere`: Oppi's phone pipeline through YuwpKit's `dictation-replay live`
+  CLI (formerly CohereBench: `Sources/dictation-replay/main.swift`, engine
+  `Sources/CohereKit/` at https://github.com/duh17/yuwp-kit). The yuwp-kit ref is
+  exported with `git -C <kit checkout> archive <ref>` into a scratch dir under the
+  benchmark data root (the kit checkout is never touched), then built with
+  `swift build -c release`. The products are kept in the build cache
+  (`dictation_buildcache`), keyed by the kit commit, the swift build flags and the
+  toolchain, so a second run at the same commit builds nothing. CohereKit's
+  metallibs and Silero model ship inside its SwiftPM resource bundle
+  (`YuwpKit_CohereKit.bundle`) next to the executable. Oppi needs a converted
+  packed model, so `dictation-replay convert` builds one from the official
+  full-precision snapshot inside the run's scratch dir; it is deleted when the run
+  ends and its conversion time is recorded. When `--silero-probs` names
   `vad-bench vad-probs` output (`dictation_silero`), each decoded step also
   carries the Silero speech probability of its newest 0.5 s and of its window.
-  `--remote host[:N]` copies that binary, metallib and the lane's audio to the other
-  Mac and runs lanes there over ssh; the converted model goes to a content-named
-  directory there that later runs reuse. Its step rows and summaries come back as
-  JSON and merge with the local lanes per clip.
+  `--remote host[:N]` copies that binary, its resource bundle and the lane's audio
+  to the other Mac and runs lanes there over ssh; the converted model goes to a
+  content-named directory there that later runs reuse. Its step rows and summaries
+  come back as JSON and merge with the local lanes per clip.
   A sweep (`run_variants`) runs several settings over the same clips in one
-  CohereBench process per lane, loading the model once, when the ref's CohereBench
-  has `--variant`, and one process per setting otherwise.
+  dictation-replay process per lane, loading the model once, when the yuwp-kit
+  ref's dictation-replay has `--variant`, and one process per setting otherwise.
 - `yuwp-stream`: Yuwp's own server dictation route (`POST
   /v1/audio/transcriptions/stream` -> feed -> `DELETE`) on a scratch
   `yuwp-asr serve --transport http` on a free port (never 7936). One config per
@@ -58,7 +59,7 @@ import time
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import numpy as np
 import requests
@@ -82,7 +83,8 @@ from .dictation_lanes import (
 from .dictation_metrics import SAMPLE_RATE, STEP_ROW_FIELDS, Step
 from .dictation_paths import REPO_ROOT
 
-OPPI_REPO = Path.home() / "workspace" / "oppi"
+# Local clone of https://github.com/duh17/yuwp-kit; refs are only read with `git archive`.
+YUWP_KIT_REPO = Path.home() / "workspace" / "yuwp-kit"
 YUWP_MODELS = Path.home() / "Library" / "Application Support" / "Yuwp" / "models"
 R2T2_LIVE = YUWP_MODELS / "mlx-community--Confucius4-R2T2-8bit"
 QWEN3_ALIGNER = YUWP_MODELS / "mlx-community--Qwen3-ForcedAligner-0.6B-8bit"
@@ -93,8 +95,8 @@ FORBIDDEN_PORT = 7936
 # yuwp-stream configs: live model, and the Cohere 2B stop pass for all of them.
 YUWP_STREAM_CONFIGS = ("r2t2", "cohere-nano", "cohere-2b")
 CHUNK_MS = 100
-# One scratch directory per run label on the remote Mac: binary, metallib and the
-# audio that run needs. Removed when the run ends, success or failure.
+# One scratch directory per run label on the remote Mac: binary, its resource bundle
+# and the audio that run needs. Removed when the run ends, success or failure.
 REMOTE_SCRATCH_PARENT = "yuwp-bench/dictation-lane"
 # Converted models on the remote Mac, one directory per content digest, kept across
 # runs (the newest few; see `ensure_remote_dir`).
@@ -185,7 +187,7 @@ class ScratchServer:
     def base_url(self) -> str:
         return f"http://127.0.0.1:{self.port}"
 
-    def __enter__(self) -> ScratchServer:
+    def __enter__(self) -> Self:
         self.start()
         return self
 
@@ -329,15 +331,15 @@ def parse_engine(spec: str) -> EngineSpec:
 
 # MARK: - variants
 
-# Starts with a letter or digit, so a name is never `.` or `..` (CohereBench writes a directory by it).
+# Starts with a letter or digit, so a name is never `.` or `..` (dictation-replay writes a directory by it).
 VARIANT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
-# CohereBench flags whose value is a file on the Mac that runs the harness, which another Mac lacks.
+# dictation-replay flags whose value is a file on the Mac that runs the harness, which another Mac lacks.
 LOCAL_FILE_FLAGS = frozenset({"--silero-probs", "--silero-model"})
 
 
 @dataclass(frozen=True)
 class Variant:
-    """One setting of a sweep: a name (it ends up in a label and a directory) and CohereBench flags."""
+    """One setting of a sweep: a name (it ends up in a label and a directory) and dictation-replay flags."""
 
     name: str
     args: tuple[str, ...] = ()
@@ -355,7 +357,7 @@ def parse_variant(value: str) -> Variant:
 
 
 def names_local_files(bench_args: Sequence[str], variants: Sequence[Variant]) -> bool:
-    """Whether a setting points CohereBench at a file that exists on this Mac only."""
+    """Whether a setting points dictation-replay at a file that exists on this Mac only."""
     flags = [*bench_args, *(arg for variant in variants for arg in variant.args)]
     return any(flag in LOCAL_FILE_FLAGS for flag in flags)
 
@@ -373,10 +375,10 @@ def parse_variants(values: Sequence[str] | None) -> list[Variant]:
 
 @dataclass
 class OppiCohereEngine:
-    """Oppi's `CohereBench live` at a git ref, built once per commit and toolchain."""
+    """Oppi's phone pipeline via yuwp-kit's `dictation-replay live`, built once per kit commit and toolchain."""
 
     scratch: Path
-    oppi_ref: str
+    oppi_ref: str  # yuwp-kit git ref
     live_root: Path
     label: str
     remote: Remote | None = None
@@ -389,7 +391,6 @@ class OppiCohereEngine:
 
     metadata: dict[str, Any] = field(default_factory=dict)
     binary: Path | None = None
-    metallib: Path | None = None
     resource_bundles: list[Path] = field(default_factory=list)
     model_dir: Path | None = None
     supports_preferred: bool = False
@@ -409,7 +410,7 @@ class OppiCohereEngine:
 
     def prepare(self) -> dict[str, Any]:
         sha = subprocess.run(
-            ["git", "-C", str(OPPI_REPO), "rev-parse", f"{self.oppi_ref}^{{commit}}"],
+            ["git", "-C", str(YUWP_KIT_REPO), "rev-parse", f"{self.oppi_ref}^{{commit}}"],
             check=True, capture_output=True, text=True,
         ).stdout.strip()
         self.scratch.mkdir(parents=True, exist_ok=True)
@@ -431,7 +432,6 @@ class OppiCohereEngine:
                     build, export_seconds, build_seconds = self._build(sha, key, toolchain, cache)
         eprint(f"[dictation] oppi-cohere: build {key} {'cached' if hit else 'built'}")
         self.binary = build.binary
-        self.metallib = build.metallib
         self.resource_bundles = build.bundles
         # The CLI changes between refs: `--preferred en,zh,ja` (the language-split
         # final pass) lands after some candidate branches, so drive only what the
@@ -483,7 +483,7 @@ class OppiCohereEngine:
             "mode": "clean",
             "preferred": ["en", "zh", "ja"] if self.supports_preferred else None,
             "preferred_note": None if self.supports_preferred else
-            "this ref's CohereBench has no --preferred flag; the run omits it and the "
+            "this yuwp-kit ref's dictation-replay has no --preferred flag; the run omits it and the "
             "stop pass uses the session language only",
             "summary_final_source": "final_text" if self.summary_has_final_text else "final_batch_text",
             "language": None,
@@ -491,7 +491,7 @@ class OppiCohereEngine:
             "chunk_ms": 100 if self.supports_chunk_ms else 160,
             "chunk_ms_note": (
                 None if self.supports_chunk_ms else
-                "CohereBench has no chunk-size flag at this ref; the CLI feeds 160 ms steps "
+                "dictation-replay has no chunk-size flag at this yuwp-kit ref; the CLI feeds 160 ms steps "
                 "(the app's tap size is 100 ms)"
             ),
             "step_evidence": self.supports_evidence,
@@ -529,14 +529,14 @@ class OppiCohereEngine:
     def _build(
         self, sha: str, key: str, toolchain: str, cache: BuildCache
     ) -> tuple[CachedBuild, float, float]:
-        """Export the commit, generate its project, build CohereBench and cache the products."""
+        """Export the kit commit, build dictation-replay and cache the products."""
         start = time.monotonic()
         export_dir = self.scratch / f"src-{sha[:9]}"
-        apple_dir = export_dir / "clients" / "apple"
-        if not (apple_dir / "project.yml").exists():
+        main_swift = export_dir / "Sources" / "dictation-replay" / "main.swift"
+        if not main_swift.exists():
             export_dir.mkdir(parents=True, exist_ok=True)
             archive = subprocess.Popen(
-                ["git", "-C", str(OPPI_REPO), "archive", sha], stdout=subprocess.PIPE
+                ["git", "-C", str(YUWP_KIT_REPO), "archive", sha], stdout=subprocess.PIPE
             )
             assert archive.stdout is not None
             subprocess.run(["tar", "-x", "-C", str(export_dir)], stdin=archive.stdout, check=True)
@@ -545,7 +545,7 @@ class OppiCohereEngine:
                 raise RuntimeError(f"git archive {sha} failed")
         export_seconds = time.monotonic() - start
 
-        bench_source = (apple_dir / "CohereBench" / "main.swift").read_text()
+        bench_source = main_swift.read_text()
         capabilities = {
             "preferred": '"--preferred"' in bench_source,
             "final_text": "let final_text: String" in bench_source,
@@ -554,20 +554,21 @@ class OppiCohereEngine:
             "variants": '"--variant"' in bench_source,
         }
         build_start = time.monotonic()
-        derived = self.scratch / f"derived-{sha[:9]}"
         with (self.scratch / "build.log").open("wb") as log:
             subprocess.run(
-                ["bash", "scripts/generate-project.sh"],
-                cwd=apple_dir, check=True, stdout=log, stderr=subprocess.STDOUT,
+                dictation_buildcache.swift_build_command(),
+                cwd=export_dir, check=True, stdout=log, stderr=subprocess.STDOUT,
             )
+        bin_path = Path(
             subprocess.run(
-                dictation_buildcache.xcodebuild_command(apple_dir / "Oppi.xcodeproj", derived),
-                check=True, stdout=log, stderr=subprocess.STDOUT,
-            )
+                dictation_buildcache.bin_path_command(),
+                cwd=export_dir, check=True, capture_output=True, text=True,
+            ).stdout.strip()
+        )
         build_seconds = time.monotonic() - build_start
         build = cache.publish(
             key,
-            derived / "Build" / "Products" / "Release",
+            bin_path,
             {
                 "sha": sha,
                 "ref": self.oppi_ref,
@@ -590,7 +591,7 @@ class OppiCohereEngine:
         self._cleanup_remote()
         if self._converted and self.model_dir is not None and self.model_dir.exists():
             shutil.rmtree(self.model_dir)
-        for pattern in ("src-*", "derived-*", "live-shard*", "live-remote*"):
+        for pattern in ("src-*", "live-shard*", "live-remote*"):
             for path in self.scratch.glob(pattern):
                 shutil.rmtree(path, ignore_errors=True)
 
@@ -601,9 +602,9 @@ class OppiCohereEngine:
         manifest_path: Path,
         jobs: int = 1,
     ) -> dict[str, tuple[list[Step], dict[str, Any]]]:
-        """Run every clip through CohereBench, split across local and remote lanes.
+        """Run every clip through dictation-replay, split across local and remote lanes.
 
-        Each lane is a normal CohereBench process on the same binary and converted
+        Each lane is a normal dictation-replay process on the same binary and converted
         model, with its own manifest, output directory and logs. A remote lane runs
         that process on the other Mac over ssh and brings its step rows back as
         JSON, then results merge per clip, so callers see exactly what one solo
@@ -621,14 +622,14 @@ class OppiCohereEngine:
     ) -> dict[str, dict[str, tuple[list[Step], dict[str, Any]]]]:
         """Run every clip once per variant: variant name -> what `run` returns for that setting.
 
-        With a CohereBench that has `--variant`, each lane loads the model once and
-        makes one pass per variant. An older ref's CohereBench takes one setting per
-        process, so each variant gets its own run on the same build and model.
+        With a dictation-replay that has `--variant`, each lane loads the model once and
+        makes one pass per variant. An older yuwp-kit ref's dictation-replay takes one
+        setting per process, so each variant gets its own run on the same build and model.
         """
         clip_list = list(clips)
         if self.supports_variants:
             return self._run(clip_list, manifest_path=manifest_path, jobs=jobs, variants=variants)
-        eprint("[dictation] this ref's CohereBench has no --variant flag: one process per setting")
+        eprint("[dictation] this yuwp-kit ref's dictation-replay has no --variant flag: one process per setting")
         return {
             variant.name: self._run(
                 clip_list, manifest_path=manifest_path, jobs=jobs, extra_args=variant.args
@@ -702,7 +703,7 @@ class OppiCohereEngine:
         for name in [variant.name for variant in variants] or [None]:
             results_by_lane: dict[int, dict[str, tuple[list[Step], dict[str, Any]]]] = {}
             for plan in plans:
-                # CohereBench writes step rows per clip and prints one summary row per
+                # dictation-replay writes step rows per clip and prints one summary row per
                 # clip (and variant) to stdout, which the run log holds.
                 summaries = read_cohere_summaries(plan["run_log"], name)
                 steps_dir = plan["out_dir"] if name is None else plan["out_dir"] / name
@@ -711,11 +712,11 @@ class OppiCohereEngine:
                     path = steps_dir / f"{clip['clip']}.jsonl"
                     if not path.exists():
                         raise FileNotFoundError(
-                            f"CohereBench wrote no steps for {clip['clip']} ({path})"
+                            f"dictation-replay wrote no steps for {clip['clip']} ({path})"
                         )
                     if clip["clip"] not in summaries:
                         raise RuntimeError(
-                            f"CohereBench printed no summary for {clip['clip']} in {plan['run_log']}"
+                            f"dictation-replay printed no summary for {clip['clip']} in {plan['run_log']}"
                         )
                     steps = read_cohere_steps(path)
                     if self.silero_probs is not None:
@@ -740,14 +741,14 @@ class OppiCohereEngine:
     # MARK: - remote lane
 
     def _prepare_remote(self) -> dict[str, Any]:
-        """Copy the built binary and metallib to the other Mac and make sure it has the model.
+        """Copy the built binary and its resource bundle to the other Mac and make sure it has the model.
 
         The build stays on this Mac when the remote macOS meets the binary's
         minimum; a remote build from a `git archive` export is not done here. The
         converted model lives in a directory named by its content digest, copied only
         when the remote does not have that one yet.
         """
-        if self.remote is None or self.binary is None or self.metallib is None:
+        if self.remote is None or self.binary is None:
             raise RuntimeError("prepare() must build the local artifacts before the remote copy")
         if self.model_dir is None:
             raise RuntimeError("prepare() must convert the model before the remote copy")
@@ -770,8 +771,8 @@ class OppiCohereEngine:
         minimum = binary_min_macos(self.binary)
         if minimum is not None and macos != "unknown" and macos_version(macos) < macos_version(minimum):
             raise RemoteUnavailable(
-                f"CohereBench needs macOS {minimum} but {self.remote.host} runs {macos}; "
-                "build CohereBench on that Mac instead of copying this one"
+                f"dictation-replay needs macOS {minimum} but {self.remote.host} runs {macos}; "
+                "build dictation-replay on that Mac instead of copying this one"
             )
         root = f"{home}/{REMOTE_SCRATCH_PARENT}/{self.label}"
         self._remote_root = root
@@ -783,12 +784,10 @@ class OppiCohereEngine:
             ),
         )
         copy_start = time.monotonic()
-        rsync_push(self.remote.host, [self.binary, self.metallib, *self.resource_bundles], f"{root}/bin")
-        copied_bytes = (
-            self.binary.stat().st_size
-            + self.metallib.stat().st_size
-            + sum(path.stat().st_size for bundle in self.resource_bundles
-                  for path in bundle.rglob("*") if path.is_file())
+        rsync_push(self.remote.host, [self.binary, *self.resource_bundles], f"{root}/bin")
+        copied_bytes = self.binary.stat().st_size + sum(
+            path.stat().st_size for bundle in self.resource_bundles
+            for path in bundle.rglob("*") if path.is_file()
         )
         digest = dictation_buildcache.tree_digest(self.model_dir)
         self._remote_model = f"{home}/{REMOTE_MODEL_CACHE}/model-{digest[:16]}"
@@ -843,7 +842,6 @@ class OppiCohereEngine:
         if (
             self.remote is None
             or self.binary is None
-            or self.metallib is None
             or self._remote_model is None
         ):
             raise RuntimeError("prepare() must run before run()")
@@ -864,11 +862,10 @@ class OppiCohereEngine:
         rsync_push(self.remote.host, [local_manifest], f"{root}/manifests")
         remote_out = f"{root}/out/shard{lane.index}"
         command = self._live_command(
-            binary=f"{root}/bin/CohereBench",
+            binary=f"{root}/bin/dictation-replay",
             model=self._remote_model,
             manifest=f"{root}/manifests/{local_manifest.name}",
             out_dir=remote_out,
-            metallib=f"{root}/bin/Cohere.metallib",
             variants=variants,
             extra_args=extra_args,
         )
@@ -914,7 +911,6 @@ class OppiCohereEngine:
         model: str | Path,
         manifest: str | Path,
         out_dir: str | Path,
-        metallib: str | Path,
         variants: Sequence[Variant] = (),
         extra_args: Sequence[str] = (),
     ) -> list[str]:
@@ -929,7 +925,7 @@ class OppiCohereEngine:
         command += [*self.bench_args, *extra_args]
         for variant in variants:
             command += ["--variant", variant.name, *variant.args]
-        command += ["--out-dir", str(out_dir), "--metallib", str(metallib)]
+        command += ["--out-dir", str(out_dir)]
         return command
 
     def _plan_shard(
@@ -942,7 +938,7 @@ class OppiCohereEngine:
         variants: Sequence[Variant],
         extra_args: Sequence[str],
     ) -> dict[str, Any]:
-        if self.binary is None or self.metallib is None or self.model_dir is None:
+        if self.binary is None or self.model_dir is None:
             raise RuntimeError("prepare() must run before run()")
         rows = [
             json.dumps({"id": clip["clip"], "audio": str(clip["audio_path"]), "language": None})
@@ -960,7 +956,6 @@ class OppiCohereEngine:
             model=self.model_dir,
             manifest=manifest_path,
             out_dir=out_dir,
-            metallib=self.metallib,
             variants=variants,
             extra_args=extra_args,
         )
@@ -983,7 +978,7 @@ class OppiCohereEngine:
         failures: list[tuple[dict[str, Any], int]] = []
         try:
             for plan in plans:
-                # CohereBench prints one summary row per clip to stdout and progress and
+                # dictation-replay prints one summary row per clip to stdout and progress and
                 # errors to stderr. They must stay in separate files: sharing one stream
                 # interleaves stderr mid-JSON and corrupts the summaries.
                 stdout = plan["run_log"].open("wb")
@@ -1024,7 +1019,7 @@ class OppiCohereEngine:
 
 
 def read_cohere_summaries(log_path: Path, variant: str | None = None) -> dict[str, dict[str, Any]]:
-    """The per-clip summary rows CohereBench prints to stdout, for one variant (None: a run without)."""
+    """The per-clip summary rows dictation-replay prints to stdout, for one variant (None: a run without)."""
     summaries: dict[str, dict[str, Any]] = {}
     for line in log_path.read_text(errors="replace").splitlines():
         if not line.startswith("{"):
@@ -1039,7 +1034,7 @@ def read_cohere_summaries(log_path: Path, variant: str | None = None) -> dict[st
 
 
 def read_cohere_steps(path: Path) -> list[Step]:
-    """CohereBench live step rows -> the shared step schema, keeping its evidence fields."""
+    """dictation-replay live step rows -> the shared step schema, keeping its evidence fields."""
     steps: list[Step] = []
     for line in path.read_text().splitlines():
         if not line.strip():
@@ -1058,7 +1053,7 @@ def read_cohere_steps(path: Path) -> list[Step]:
                 at_cap=row.get("at_cap"),
                 forced=None,
                 step_ms=float(row.get("step_ms") or 0.0),
-                # CohereBench may add per-step evidence such as mean_logprob,
+                # dictation-replay may add per-step evidence such as mean_logprob,
                 # blank_fraction, slice_rms or noise_floor_rms; keep whatever the
                 # ref emits without this adapter knowing the field names.
                 extra={key: value for key, value in row.items() if key not in STEP_ROW_FIELDS},
