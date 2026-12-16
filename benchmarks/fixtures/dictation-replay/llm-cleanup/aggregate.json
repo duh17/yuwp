@@ -1,0 +1,810 @@
+{
+  "created_at": "2026-12-16T09:21:09+00:00",
+  "dictionary": {
+    "path": "benchmarks/fixtures/dictation-replay/dict-terms/dictionary.txt",
+    "phrases": 44,
+    "sha256": "5c37b349436df4d5ce34e90215f74e971a131cd8f3ad08350155aa57ce4525df"
+  },
+  "endpoint": "http://127.0.0.1:8444/v1/chat/completions",
+  "model": "qwen4-35b-a3b",
+  "modes": {
+    "low": {
+      "examples_meaning_errors": [
+        {
+          "after": "Money, my iron's tight told. Please put it down to warm.",
+          "before": "Money, my iron's twight told. Please put it down to warm.",
+          "clip": "libri-2094-142345-0024",
+          "edits": [
+            {
+              "after": [
+                "tight"
+              ],
+              "after_errors": 3,
+              "before": [
+                "twight"
+              ],
+              "before_errors": 3,
+              "kind": "replace"
+            }
+          ],
+          "group": "librispeech-50",
+          "mode": "low",
+          "reference": "munny my iron's twite told pease put it down to warm"
+        },
+        {
+          "after": "Money, my iron's tight told. Please put it down to warm.",
+          "before": "Money, my iron's twight told. Please put it down to warm.",
+          "clip": "libri-hfp-2094-142345-0024",
+          "edits": [
+            {
+              "after": [
+                "tight"
+              ],
+              "after_errors": 3,
+              "before": [
+                "twight"
+              ],
+              "before_errors": 3,
+              "kind": "replace"
+            }
+          ],
+          "group": "librispeech-50-hfp",
+          "mode": "low",
+          "reference": "munny my iron's twite told pease put it down to warm"
+        }
+      ],
+      "groups": {
+        "librispeech-50": {
+          "calls": 50,
+          "cer_after": 0.004761,
+          "cer_before": 0.004578,
+          "changed_clips": 1,
+          "clips": 50,
+          "error_rate_after": 0.013278,
+          "error_rate_before": 0.013278,
+          "errors_after": 16,
+          "errors_before": 16,
+          "failed": 0,
+          "latency": {
+            "calls": 50,
+            "completion_tokens": 5410,
+            "median_tokens_per_s": 128.11,
+            "p50_ms": 647.25,
+            "p95_ms": 2000.44,
+            "prompt_tokens": 16317,
+            "reasoning_tokens": 3894
+          },
+          "meaning_error_clips": 1,
+          "meaning_error_ops": 1,
+          "scored_after": 50,
+          "skipped_empty": 0,
+          "terms_after": {
+            "clips_with_insertion": 0,
+            "exact_hits": 0,
+            "insertions_exact": 0,
+            "insertions_loose": 0,
+            "loose_hits": 0,
+            "missing_rows": 0,
+            "recall_exact": null,
+            "recall_loose": null,
+            "terms": 0
+          },
+          "terms_before": {
+            "clips_with_insertion": 0,
+            "exact_hits": 0,
+            "insertions_exact": 0,
+            "insertions_loose": 0,
+            "loose_hits": 0,
+            "missing_rows": 0,
+            "recall_exact": null,
+            "recall_loose": null,
+            "terms": 0
+          },
+          "units_after": 1205,
+          "units_before": 1205,
+          "wer_after": 0.013278,
+          "wer_before": 0.013278
+        },
+        "librispeech-50-hfp": {
+          "calls": 50,
+          "cer_after": 0.004761,
+          "cer_before": 0.004578,
+          "changed_clips": 1,
+          "clips": 50,
+          "error_rate_after": 0.016598,
+          "error_rate_before": 0.016598,
+          "errors_after": 20,
+          "errors_before": 20,
+          "failed": 0,
+          "latency": {
+            "calls": 50,
+            "completion_tokens": 5199,
+            "median_tokens_per_s": 122.9,
+            "p50_ms": 641.8,
+            "p95_ms": 1694.17,
+            "prompt_tokens": 16317,
+            "reasoning_tokens": 3683
+          },
+          "meaning_error_clips": 1,
+          "meaning_error_ops": 1,
+          "scored_after": 50,
+          "skipped_empty": 0,
+          "terms_after": {
+            "clips_with_insertion": 0,
+            "exact_hits": 0,
+            "insertions_exact": 0,
+            "insertions_loose": 0,
+            "loose_hits": 0,
+            "missing_rows": 0,
+            "recall_exact": null,
+            "recall_loose": null,
+            "terms": 0
+          },
+          "terms_before": {
+            "clips_with_insertion": 0,
+            "exact_hits": 0,
+            "insertions_exact": 0,
+            "insertions_loose": 0,
+            "loose_hits": 0,
+            "missing_rows": 0,
+            "recall_exact": null,
+            "recall_loose": null,
+            "terms": 0
+          },
+          "units_after": 1205,
+          "units_before": 1205,
+          "wer_after": 0.016598,
+          "wer_before": 0.016598
+        },
+        "mixed-zh-en": {
+          "calls": 12,
+          "cer_after": 0.157745,
+          "cer_before": 0.157745,
+          "changed_clips": 0,
+          "clips": 12,
+          "error_rate_after": 0.194545,
+          "error_rate_before": 0.194545,
+          "errors_after": 321,
+          "errors_before": 321,
+          "failed": 0,
+          "latency": {
+            "calls": 12,
+            "completion_tokens": 3264,
+            "median_tokens_per_s": 150.4,
+            "p50_ms": 1756.65,
+            "p95_ms": 3262.03,
+            "prompt_tokens": 4338,
+            "reasoning_tokens": 2478
+          },
+          "meaning_error_clips": 0,
+          "meaning_error_ops": 0,
+          "scored_after": 12,
+          "skipped_empty": 0,
+          "terms_after": {
+            "clips_with_insertion": 0,
+            "exact_hits": 0,
+            "insertions_exact": 0,
+            "insertions_loose": 0,
+            "loose_hits": 0,
+            "missing_rows": 0,
+            "recall_exact": null,
+            "recall_loose": null,
+            "terms": 0
+          },
+          "terms_before": {
+            "clips_with_insertion": 0,
+            "exact_hits": 0,
+            "insertions_exact": 0,
+            "insertions_loose": 0,
+            "loose_hits": 0,
+            "missing_rows": 0,
+            "recall_exact": null,
+            "recall_loose": null,
+            "terms": 0
+          },
+          "units_after": 1650,
+          "units_before": 1650,
+          "wer_after": 0.190647,
+          "wer_before": 0.190647
+        }
+      },
+      "latency": {
+        "calls": 112,
+        "completion_tokens": 13873,
+        "failed": 0,
+        "median_tokens_per_s": 128.17,
+        "p50_ms": 679.65,
+        "p95_ms": 2490.31,
+        "prompt_tokens": 36972,
+        "reasoning_tokens": 10055,
+        "skipped_empty": 0,
+        "total_tokens_per_s": 134.18
+      }
+    },
+    "off": {
+      "examples_meaning_errors": [
+        {
+          "after": "Brother McCardle, Brother Kypu.",
+          "before": "Brother McCardle, Brother Keoff.",
+          "clip": "libri-1089-134691-0010",
+          "edits": [
+            {
+              "after": [
+                "kypu"
+              ],
+              "after_errors": 3,
+              "before": [
+                "keoff"
+              ],
+              "before_errors": 3,
+              "kind": "replace"
+            }
+          ],
+          "group": "librispeech-50",
+          "mode": "off",
+          "reference": "brother mac ardle brother keogh"
+        },
+        {
+          "after": "Now here is Raphael, exactly between the two, trees still drawn leaf by leaf, wholly formal, but beautiful mists coming gradually into the distance.",
+          "before": "Now here is Raphael, exactly between the two, trees still drawn leaf by leaf, wholly formal, but beautiful mist coming gradually into the distance.",
+          "clip": "libri-1188-133604-0027",
+          "edits": [
+            {
+              "after": [
+                "mists"
+              ],
+              "after_errors": 1,
+              "before": [
+                "mist"
+              ],
+              "before_errors": 0,
+              "kind": "replace"
+            }
+          ],
+          "group": "librispeech-50",
+          "mode": "off",
+          "reference": "now here is raphael exactly between the two trees still drawn leaf by leaf wholly formal but beautiful mist coming gradually into the distance"
+        },
+        {
+          "after": "In both these Hellenistic mythological subjects, the surrounding nature, though suffering, is still dignified and beautiful.",
+          "before": "In both these high mythical subjects, the surrounding nature, though suffering, is still dignified and beautiful.",
+          "clip": "libri-1188-133604-0036",
+          "edits": [
+            {
+              "after": [
+                "hellenistic",
+                "mythological"
+              ],
+              "after_errors": 2,
+              "before": [
+                "high",
+                "mythical"
+              ],
+              "before_errors": 0,
+              "kind": "replace"
+            }
+          ],
+          "group": "librispeech-50",
+          "mode": "off",
+          "reference": "in both these high mythical subjects the surrounding nature though suffering is still dignified and beautiful"
+        },
+        {
+          "after": "Also, a popular contrive, whereby love-making may be suspended but not stopped, during the picnic season.",
+          "before": "Also, a popular contrivance whereby love making may be suspended but not stopped during the picnic season.",
+          "clip": "libri-121-121726-0000",
+          "edits": [
+            {
+              "after": [
+                "contrive"
+              ],
+              "after_errors": 1,
+              "before": [
+                "contrivance"
+              ],
+              "before_errors": 0,
+              "kind": "replace"
+            }
+          ],
+          "group": "librispeech-50",
+          "mode": "off",
+          "reference": "also a popular contrivance whereby love making may be suspended but not stopped during the picnic season"
+        },
+        {
+          "after": "It appears to be a literary passage, likely from a novel. The text you've provided is already well-written and doesn't seem to contain any speech recognition errors. It reads as a complete, coherent sentence describing a sad woman observing",
+          "before": "How strange it seemed to the sad woman as she watched the growth and the beauty that became every day more brilliant, and the intelligence that threw its quivering sunshine over the tiny features of this child.",
+          "clip": "libri-1221-135766-0000",
+          "edits": [
+            {
+              "after": [],
+              "after_errors": 2,
+              "before": [
+                "how",
+                "strange"
+              ],
+              "before_errors": 0,
+              "kind": "delete"
+            },
+            {
+              "after": [
+                "appears"
+              ],
+              "after_errors": 1,
+              "before": [
+                "seemed"
+              ],
+              "before_errors": 0,
+              "kind": "replace"
+            },
+            {
+              "after": [
+                "be",
+                "a",
+                "literary",
+                "passage",
+                "likely",
+                "from",
+                "a",
+                "novel"
+              ],
+              "after_errors": 8,
+              "before": [],
+              "before_errors": 0,
+              "kind": "insert"
+            },
+            {
+              "after": [
+                "text",
+                "youve",
+                "provided",
+                "is",
+                "already",
+                "well",
+                "written",
+                "and",
+                "doesnt",
+                "seem",
+                "to",
+                "contain",
+                "any",
+                "speech",
+                "recognition",
+                "errors",
+                "it",
+                "reads",
+                "as",
+                "a",
+                "complete",
+                "coherent",
+                "sentence",
+                "describing",
+                "a"
+              ],
+              "after_errors": 25,
+              "before": [],
+              "before_errors": 0,
+              "kind": "insert"
+            }
+          ],
+          "group": "librispeech-50",
+          "mode": "off",
+          "reference": "how strange it seemed to the sad woman as she watched the growth and the beauty that became every day more brilliant and the intelligence that threw its quivering sunshine over the tiny features of this child"
+        },
+        {
+          "after": "He wore blue silk stockings, blue knee pants with gold buckles, a blue ruffled waistcoat, and a jacket of bright blue braided with gold.",
+          "before": "He wore blue silk stockings, blue knee pants with gold buckles, a blue ruffled waist, and a jacket of bright blue braided with gold.",
+          "clip": "libri-1284-1180-0000",
+          "edits": [
+            {
+              "after": [
+                "waistcoat"
+              ],
+              "after_errors": 1,
+              "before": [
+                "waist"
+              ],
+              "before_errors": 0,
+              "kind": "replace"
+            }
+          ],
+          "group": "librispeech-50",
+          "mode": "off",
+          "reference": "he wore blue silk stockings blue knee pants with gold buckles a blue ruffled waist and a jacket of bright blue braided with gold"
+        },
+        {
+          "after": "\"That is one reason you are Jo the Unlucky,\" said the woman in a sympathetic tone.",
+          "before": "That is one reason you are Ojo the Unlucky,\" said the woman in a sympathetic tone.",
+          "clip": "libri-1284-1180-0024",
+          "edits": [
+            {
+              "after": [
+                "jo"
+              ],
+              "after_errors": 1,
+              "before": [
+                "ojo"
+              ],
+              "before_errors": 0,
+              "kind": "replace"
+            }
+          ],
+          "group": "librispeech-50",
+          "mode": "off",
+          "reference": "that is one reason you are ojo the unlucky said the woman in a sympathetic tone"
+        },
+        {
+          "after": "The hair was made of brown yarn and hung down on her neck in several neat braids.",
+          "before": "The hair was of brown yarn and hung down on her neck in several neat braids.",
+          "clip": "libri-1284-1181-0003",
+          "edits": [
+            {
+              "after": [
+                "made"
+              ],
+              "after_errors": 1,
+              "before": [],
+              "before_errors": 0,
+              "kind": "insert"
+            }
+          ],
+          "group": "librispeech-50",
+          "mode": "off",
+          "reference": "the hair was of brown yarn and hung down on her neck in several neat braids"
+        },
+        {
+          "after": "The text you've provided is already a well-formed English sentence with no apparent speech-recognition errors. It reads correctly as:\n\n\"I will endeavor in my statement to avoid such terms as would serve to limit the events to any particular",
+          "before": "I will endeavor in my statement to avoid such terms as would serve to limit the events to any particular place or give a clue as to the people concerned.",
+          "clip": "libri-1580-141083-0000",
+          "edits": [
+            {
+              "after": [
+                "the",
+                "text",
+                "youve",
+                "provided",
+                "is",
+                "already",
+                "a",
+                "well",
+                "formed",
+                "english",
+                "sentence",
+                "with",
+                "no",
+                "apparent",
+                "speech",
+                "recognition",
+                "errors",
+                "it",
+                "reads",
+                "correctly",
+                "as"
+              ],
+              "after_errors": 22,
+              "before": [],
+              "before_errors": 1,
+              "kind": "insert"
+            },
+            {
+              "after": [
+                "there",
+                "are",
+                "no",
+                "misheard",
+                "words",
+                "or",
+                "dictionary",
+                "terms",
+                "that",
+                "need",
+                "correction",
+                "here",
+                "if",
+                "this",
+                "was",
+                "meant",
+                "to",
+                "be",
+                "something",
+                "else",
+                "could",
+                "you",
+                "clarify"
+              ],
+              "after_errors": 24,
+              "before": [],
+              "before_errors": 1,
+              "kind": "insert"
+            }
+          ],
+          "group": "librispeech-50",
+          "mode": "off",
+          "reference": "i will endeavour in my statement to avoid such terms as would serve to limit the events to any particular place or give a clue as to the people concerned"
+        },
+        {
+          "after": "There is no Oppi except the one pane,\" said our learned guide.",
+          "before": "There is no opening except the one pane,\" said our learned guide.",
+          "clip": "libri-1580-141083-0021",
+          "edits": [
+            {
+              "after": [
+                "oppi"
+              ],
+              "after_errors": 1,
+              "before": [
+                "opening"
+              ],
+              "before_errors": 0,
+              "kind": "replace"
+            }
+          ],
+          "group": "librispeech-50",
+          "mode": "off",
+          "reference": "there is no opening except the one pane said our learned guide"
+        },
+        {
+          "after": "The text appears to be a quote from Charles Dickens' *Great Expectations* — the original line is: \"My scholar has been left very poor, but he is hard-working and industrious. He will do well.\" There are no misheard words here, so the text i",
+          "before": "My scholar has been left very poor, but he is hard-working and industrious. He will do well.",
+          "clip": "libri-1580-141083-0042",
+          "edits": [
+            {
+              "after": [
+                "the",
+                "text",
+                "appears",
+                "to",
+                "be",
+                "a",
+                "quote",
+                "from",
+                "charles",
+                "dickens",
+                "great",
+                "expectations",
+                "the",
+                "original",
+                "line",
+                "is"
+              ],
+              "after_errors": 16,
+              "before": [],
+              "before_errors": 0,
+              "kind": "insert"
+            },
+            {
+              "after": [
+                "there",
+                "are",
+                "no",
+                "misheard",
+                "words",
+                "here",
+                "so",
+                "the",
+                "text",
+                "is",
+                "unchanged"
+              ],
+              "after_errors": 11,
+              "before": [],
+              "before_errors": 0,
+              "kind": "insert"
+            }
+          ],
+          "group": "librispeech-50",
+          "mode": "off",
+          "reference": "my scholar has been left very poor but he is hard working and industrious he will do well"
+        },
+        {
+          "after": "\"A Qwen!\" She paused.",
+          "before": "\"A cotton!\" She paused.",
+          "clip": "libri-1995-1826-0014",
+          "edits": [
+            {
+              "after": [
+                "qwen"
+              ],
+              "after_errors": 2,
+              "before": [
+                "cotton"
+              ],
+              "before_errors": 1,
+              "kind": "replace"
+            }
+          ],
+          "group": "librispeech-50",
+          "mode": "off",
+          "reference": "cotton she paused"
+        }
+      ],
+      "groups": {
+        "librispeech-50": {
+          "calls": 50,
+          "cer_after": 0.130745,
+          "cer_before": 0.004578,
+          "changed_clips": 16,
+          "clips": 50,
+          "error_rate_after": 0.141079,
+          "error_rate_before": 0.013278,
+          "errors_after": 170,
+          "errors_before": 16,
+          "failed": 0,
+          "latency": {
+            "calls": 50,
+            "completion_tokens": 1632,
+            "median_tokens_per_s": 70.43,
+            "p50_ms": 374.35,
+            "p95_ms": 770.74,
+            "prompt_tokens": 16367,
+            "reasoning_tokens": 0
+          },
+          "meaning_error_clips": 16,
+          "meaning_error_ops": 24,
+          "scored_after": 50,
+          "skipped_empty": 0,
+          "terms_after": {
+            "clips_with_insertion": 3,
+            "exact_hits": 0,
+            "insertions_exact": 2,
+            "insertions_loose": 3,
+            "loose_hits": 0,
+            "missing_rows": 0,
+            "recall_exact": null,
+            "recall_loose": null,
+            "terms": 0
+          },
+          "terms_before": {
+            "clips_with_insertion": 0,
+            "exact_hits": 0,
+            "insertions_exact": 0,
+            "insertions_loose": 0,
+            "loose_hits": 0,
+            "missing_rows": 0,
+            "recall_exact": null,
+            "recall_loose": null,
+            "terms": 0
+          },
+          "units_after": 1205,
+          "units_before": 1205,
+          "wer_after": 0.141079,
+          "wer_before": 0.013278
+        },
+        "librispeech-50-hfp": {
+          "calls": 50,
+          "cer_after": 0.051456,
+          "cer_before": 0.004578,
+          "changed_clips": 13,
+          "clips": 50,
+          "error_rate_after": 0.060581,
+          "error_rate_before": 0.016598,
+          "errors_after": 73,
+          "errors_before": 20,
+          "failed": 0,
+          "latency": {
+            "calls": 50,
+            "completion_tokens": 1530,
+            "median_tokens_per_s": 81.21,
+            "p50_ms": 317.95,
+            "p95_ms": 612.4,
+            "prompt_tokens": 16367,
+            "reasoning_tokens": 0
+          },
+          "meaning_error_clips": 13,
+          "meaning_error_ops": 14,
+          "scored_after": 50,
+          "skipped_empty": 0,
+          "terms_after": {
+            "clips_with_insertion": 3,
+            "exact_hits": 0,
+            "insertions_exact": 2,
+            "insertions_loose": 3,
+            "loose_hits": 0,
+            "missing_rows": 0,
+            "recall_exact": null,
+            "recall_loose": null,
+            "terms": 0
+          },
+          "terms_before": {
+            "clips_with_insertion": 0,
+            "exact_hits": 0,
+            "insertions_exact": 0,
+            "insertions_loose": 0,
+            "loose_hits": 0,
+            "missing_rows": 0,
+            "recall_exact": null,
+            "recall_loose": null,
+            "terms": 0
+          },
+          "units_after": 1205,
+          "units_before": 1205,
+          "wer_after": 0.060581,
+          "wer_before": 0.016598
+        },
+        "mixed-zh-en": {
+          "calls": 12,
+          "cer_after": 0.361719,
+          "cer_before": 0.157745,
+          "changed_clips": 9,
+          "clips": 12,
+          "error_rate_after": 0.24303,
+          "error_rate_before": 0.194545,
+          "errors_after": 401,
+          "errors_before": 321,
+          "failed": 0,
+          "latency": {
+            "calls": 12,
+            "completion_tokens": 933,
+            "median_tokens_per_s": 134.88,
+            "p50_ms": 554.25,
+            "p95_ms": 952.19,
+            "prompt_tokens": 4350,
+            "reasoning_tokens": 0
+          },
+          "meaning_error_clips": 9,
+          "meaning_error_ops": 11,
+          "scored_after": 12,
+          "skipped_empty": 0,
+          "terms_after": {
+            "clips_with_insertion": 0,
+            "exact_hits": 0,
+            "insertions_exact": 0,
+            "insertions_loose": 0,
+            "loose_hits": 0,
+            "missing_rows": 0,
+            "recall_exact": null,
+            "recall_loose": null,
+            "terms": 0
+          },
+          "terms_before": {
+            "clips_with_insertion": 0,
+            "exact_hits": 0,
+            "insertions_exact": 0,
+            "insertions_loose": 0,
+            "loose_hits": 0,
+            "missing_rows": 0,
+            "recall_exact": null,
+            "recall_loose": null,
+            "terms": 0
+          },
+          "units_after": 1650,
+          "units_before": 1650,
+          "wer_after": 0.286571,
+          "wer_before": 0.190647
+        }
+      },
+      "latency": {
+        "calls": 112,
+        "completion_tokens": 4095,
+        "failed": 0,
+        "median_tokens_per_s": 78.6,
+        "p50_ms": 359.05,
+        "p95_ms": 735.43,
+        "prompt_tokens": 37084,
+        "reasoning_tokens": 0,
+        "skipped_empty": 0,
+        "total_tokens_per_s": 92.81
+      }
+    }
+  },
+  "not_covered": {
+    "negative": "run by the Anthropic step (dict-terms per-clip rows live under personal/)",
+    "personal": "run by the Anthropic step (dict-terms per-clip rows live under personal/)",
+    "synthetic": "run by the Anthropic step (dict-terms per-clip rows live under personal/)"
+  },
+  "prompt_sha256": "e2d50e1836213e5e59fccaa99031c9995993d20d869638326314a1525de87dd7",
+  "schema_version": 1,
+  "sources": {
+    "librispeech-50": {
+      "kind": "public-run",
+      "run_label": "oppi-pause-pass-fix2-d49b97d9e"
+    },
+    "librispeech-50-hfp": {
+      "kind": "public-run",
+      "run_label": "oppi-pause-pass-fix-71e6b15a3"
+    },
+    "mixed-zh-en": {
+      "kind": "public-run",
+      "run_label": "ready-fast-branch"
+    }
+  },
+  "temperature": 0
+}
