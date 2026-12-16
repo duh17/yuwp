@@ -10,7 +10,8 @@ it contains (`dictation_terms`; the dictionary is
   form (`Oppi` -> "Oppy"); the reference keeps the written form.
 - `negative`: clips where no term should appear, with near-miss words a biaser might
   rewrite: the plan's synthetic near-miss and sound-alike sentences (`negative/tts`:
-  "coherent metal", "OB", "tail scale", "pie", "rex"...), LibriSpeech test-clean
+  "coherent metal", "OB", "pie", "rex"...; the plan's `relabelled` turns one the owner
+  wants written as a term, "tail scale" -> Tailscale, into a synthetic positive), LibriSpeech test-clean
   utterances that contain a `near_miss_words` word (`negative/librispeech`,
   round-robin over the words, utterances in id order, at most `max_s` long), and
   takes with no speech at all (`negative/noise`: the main harness's `noise-only`
@@ -178,6 +179,9 @@ def prepare(*, root_arg: Path | None, force: bool) -> int:
 
     sentences = [("synthetic", f"dict-pos-{i:02d}", text) for i, text in enumerate(plan["positives"])]
     sentences += [("negative", f"dict-neg-tts-{i:02d}", text) for i, text in enumerate(plan["negatives"])]
+    # A negative the owner decided is a term after all (`tail scale` -> Tailscale): same audio,
+    # scored as a synthetic positive under its new reference.
+    relabelled = plan.get("relabelled", {})
     if force or any(not (audio_dir / f"{clip}.wav").exists() for _, clip, _ in sentences):
         check_tts(url)
     for index, (group, clip, text) in enumerate(sentences):
@@ -188,7 +192,11 @@ def prepare(*, root_arg: Path | None, force: bool) -> int:
         if force or not (audio_dir / f"{clip}.wav").exists():
             eprint(f"[dict-terms] tts {clip} ({voice['name']}, {speed}x)")
             samples = synthesize(url, spoken, voice["instructions"], speed, plan["tts"])
-        add(clip, group, "tts", text, samples, spoken=spoken, voice=voice["name"], speed=speed)
+        if clip in relabelled:
+            group, reference = "synthetic", relabelled[clip]
+        else:
+            reference = text
+        add(clip, group, "tts", reference, samples, spoken=spoken, voice=voice["name"], speed=speed)
 
     for utterance, reference, word, flac in librispeech_negatives(root, plan["librispeech"]):
         clip = f"dict-neg-libri-{utterance}"

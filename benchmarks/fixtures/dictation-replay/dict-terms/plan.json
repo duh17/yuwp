@@ -142,6 +142,9 @@
     "Can you cope here without the car for a week?",
     "Hand me the deep dish and the swift kit."
   ],
+  "relabelled": {
+    "dict-neg-tts-20": "A single Tailscale fell off the lizard."
+  },
   "librispeech": {
     "count": 40,
     "max_s": 20.0,
