@@ -47,10 +47,10 @@ struct DictationSessionTests {
 
     // MARK: - Start
 
-    @Test func startCapturesTargetAndBeginsSession() {
+    @Test func startCapturesTargetAndBeginsSession() async {
         let (session, stt, audio, injector, events) = makeSession()
 
-        session.start()
+        await session.start()
 
         #expect(session.isActive)
         #expect(injector.captureCallCount == 1)
@@ -60,16 +60,16 @@ struct DictationSessionTests {
         #expect(events.presentations.last?.surfaceMode == .nativeField)
     }
 
-    @Test func startIsIdempotent() {
+    @Test func startIsIdempotent() async {
         let (session, stt, _, _, _) = makeSession()
 
-        session.start()
-        session.start() // second call should no-op
+        await session.start()
+        await session.start() // second call should no-op
 
         #expect(stt.beginCallCount == 1)
     }
 
-    @Test func startPassesLanguageHintToSttSession() {
+    @Test func startPassesLanguageHintToSttSession() async {
         let stt = MockSttSession()
         let audio = MockAudioCapture()
         let injector = MockTextInjector()
@@ -80,12 +80,12 @@ struct DictationSessionTests {
             languageHint: "Chinese"
         )
 
-        session.start()
+        await session.start()
 
         #expect(stt.beginLanguage == "Chinese")
     }
 
-    @Test func debugSessionIDPassesThroughFromSttSession() {
+    @Test func debugSessionIDPassesThroughFromSttSession() async {
         let (session, stt, _, _, _) = makeSession()
         stt.debugSessionID = "abc123"
 
@@ -94,12 +94,12 @@ struct DictationSessionTests {
 
     // MARK: - Stop
 
-    @Test func stopEndsSessionAndReturnsAudio() {
+    @Test func stopEndsSessionAndReturnsAudio() async {
         let (session, stt, audio, _, _) = makeSession()
         audio.stopReturnData = Data([1, 2, 3, 4])
 
-        session.start()
-        let pcm = session.stop()
+        await session.start()
+        let pcm = await session.stop()
 
         #expect(!session.isActive)
         #expect(stt.endCallCount == 1)
@@ -107,20 +107,20 @@ struct DictationSessionTests {
         #expect(pcm?.count == 4)
     }
 
-    @Test func stopIsGuardedWhenNotActive() {
+    @Test func stopIsGuardedWhenNotActive() async {
         let (session, stt, _, _, _) = makeSession()
 
-        let pcm = session.stop()
+        let pcm = await session.stop()
 
         #expect(pcm == nil)
         #expect(stt.endCallCount == 0)
     }
 
-    @Test func stopBeforeDelayedStartFinishesAndBlocksTheStart() {
+    @Test func stopBeforeDelayedStartFinishesAndBlocksTheStart() async {
         let (session, stt, audio, _, events) = makeSession()
 
-        _ = session.stop()
-        session.start()
+        _ = await session.stop()
+        await session.start()
 
         #expect(events.events == [.finished])
         #expect(!session.isActive)
@@ -135,12 +135,12 @@ struct DictationSessionTests {
         var finalTranscripts: [String] = []
         session.onFinalTranscript = { finalTranscripts.append($0) }
 
-        session.start()
+        await session.start()
         stt.simulatePartial("hello there")
         await Task.yield()
         #expect(injector.injectCallCount == 1)
 
-        session.cancel()
+        await session.cancel()
 
         #expect(!session.isActive)
         #expect(audio.stopCallCount == 1)
@@ -163,11 +163,11 @@ struct DictationSessionTests {
         #expect(injector.commitCallCount == 0)
     }
 
-    @Test func cancelBeforeDelayedStartFinishesAndBlocksTheStart() {
+    @Test func cancelBeforeDelayedStartFinishesAndBlocksTheStart() async {
         let (session, stt, audio, injector, events) = makeSession()
 
-        session.cancel()
-        session.start()
+        await session.cancel()
+        await session.start()
 
         #expect(events.events == [.finished])
         #expect(audio.startCallCount == 0)
@@ -181,7 +181,7 @@ struct DictationSessionTests {
     @Test func partialResultInjectsFullTextIntoLiveSurface() async {
         let (session, stt, _, injector, events) = makeSession()
         injector.surfaceMode = .nativeField
-        session.start()
+        await session.start()
 
         stt.simulatePartial("Hello world")
         await Task.yield()
@@ -194,7 +194,7 @@ struct DictationSessionTests {
 
     @Test func partialResultFiltersEmptyText() async {
         let (session, stt, _, injector, events) = makeSession()
-        session.start()
+        await session.start()
 
         stt.simulatePartial("")
         await Task.yield()
@@ -212,7 +212,7 @@ struct DictationSessionTests {
     @Test func bubbleClipboardPartialShowsTranscriptBubble() async {
         let (session, stt, _, injector, events) = makeSession()
         injector.surfaceMode = .bubbleClipboard
-        session.start()
+        await session.start()
 
         stt.simulatePartial("hello this is long enough to animate quickly")
         await waitForCondition {
@@ -229,7 +229,7 @@ struct DictationSessionTests {
         let (session, stt, _, injector, events) = makeSession()
         injector.surfaceMode = .terminal
         injector.targetPosition = NSPoint(x: 100, y: 200)
-        session.start()
+        await session.start()
 
         stt.simulatePartial("Hello")
         await Task.yield()
@@ -245,7 +245,7 @@ struct DictationSessionTests {
     @Test func segmentCommitContinuesTypewriterAndEventuallyReachesCommittedText() async {
         let (session, stt, _, injector, events) = makeSession()
         injector.surfaceMode = .bubbleClipboard
-        session.start()
+        await session.start()
 
         stt.simulatePartial("hello im testing this")
         await Task.yield()
@@ -264,7 +264,7 @@ struct DictationSessionTests {
     @Test func partialRewriteStillProgressesInsteadOfFreezingPreview() async {
         let (session, stt, _, injector, events) = makeSession()
         injector.surfaceMode = .bubbleClipboard
-        session.start()
+        await session.start()
 
         stt.simulatePartial("So the final.")
         await Task.yield()
@@ -282,7 +282,7 @@ struct DictationSessionTests {
         let (session, stt, _, injector, events) = makeSession()
         injector.surfaceMode = .terminal
         injector.targetPosition = NSPoint(x: 100, y: 200)
-        session.start()
+        await session.start()
 
         stt.simulateSegmentCommit("Hello world")
         await Task.yield()
@@ -295,7 +295,7 @@ struct DictationSessionTests {
     @Test func segmentCommitWithoutRecentPartialStillAnimatesToCompletion() async {
         let (session, stt, _, injector, events) = makeSession()
         injector.surfaceMode = .bubbleClipboard
-        session.start()
+        await session.start()
 
         stt.simulateSegmentCommit("So the final output is actually good.")
         await Task.yield()
@@ -311,8 +311,8 @@ struct DictationSessionTests {
 
     @Test func finalResultCommitsTextAndFinishes() async {
         let (session, stt, _, injector, events) = makeSession()
-        session.start()
-        _ = session.stop()
+        await session.start()
+        _ = await session.stop()
 
         stt.simulateFinal("Hello world")
         await Task.yield()
@@ -332,8 +332,8 @@ struct DictationSessionTests {
         }
         session.onFinalTranscript = { callbackTranscript = $0 }
 
-        session.start()
-        _ = session.stop()
+        await session.start()
+        _ = await session.stop()
 
         stt.simulateFinal("Hello world")
         await Task.yield()
@@ -344,8 +344,8 @@ struct DictationSessionTests {
 
     @Test func finalResultAfterStopReleasesInjector() async {
         let (session, stt, _, injector, _) = makeSession()
-        session.start()
-        _ = session.stop()
+        await session.start()
+        _ = await session.stop()
 
         stt.simulateFinal("Done")
         await Task.yield()
@@ -360,12 +360,12 @@ struct DictationSessionTests {
         var finalTranscript: String?
         session.onFinalTranscript = { finalTranscript = $0 }
 
-        session.start()
+        await session.start()
         stt.simulatePartial("hello world")
         await Task.yield()
         #expect(injector.lastInjected == "hello world")
 
-        _ = session.stop()
+        _ = await session.stop()
         stt.simulateFinal(emptyFinal)
         await Task.yield()
 
@@ -387,12 +387,12 @@ struct DictationSessionTests {
             commitBeforeRelease = injector.releaseCallCount == 0
         }
 
-        session.start()
+        await session.start()
         stt.simulatePartial("Hello from Oppi")
         await waitForCondition {
             events.presentations.contains(where: { $0.bubbleStyle == .transcript })
         }
-        _ = session.stop()
+        _ = await session.stop()
         #expect(injector.injectCallCount == 0)
 
         session.finalResultTimedOut()
@@ -416,10 +416,10 @@ struct DictationSessionTests {
         injector.surfaceMode = .bubbleClipboard
         var reported = false
         session.onFinalTranscript = { _ in reported = true }
-        session.start()
+        await session.start()
         stt.simulatePartial(text)
         await Task.yield()
-        _ = session.stop()
+        _ = await session.stop()
         session.finalResultTimedOut()
 
         #expect(injector.commitCallCount == 0)
@@ -436,7 +436,7 @@ struct DictationSessionTests {
         let fullText = "A complete live transcript that is long enough to still be animating"
         var reported: String?
         session.onFinalTranscript = { reported = $0 }
-        session.start()
+        await session.start()
         stt.simulatePartial(fullText)
         if surface == .bubbleClipboard {
             await waitForCondition {
@@ -451,7 +451,7 @@ struct DictationSessionTests {
 
         stt.simulatePartial(invalid)
         await Task.yield()
-        _ = session.stop()
+        _ = await session.stop()
         session.finalResultTimedOut()
 
         #expect(injector.commitCallCount == 1)
@@ -470,7 +470,7 @@ struct DictationSessionTests {
         let fullText = "A complete live transcript that is long enough to still be animating"
         var reported: String?
         session.onFinalTranscript = { reported = $0 }
-        session.start()
+        await session.start()
         stt.simulatePartial(fullText)
         if surface == .bubbleClipboard {
             await waitForCondition {
@@ -498,7 +498,7 @@ struct DictationSessionTests {
     @Test func missingFinalUsesVisibleBubbleTextWhenLatestPartialIsNone() async {
         let (session, stt, _, injector, events) = makeSession()
         injector.surfaceMode = .bubbleClipboard
-        session.start()
+        await session.start()
         stt.simulateSegmentCommit("Hello from Oppi")
         await waitForCondition {
             events.presentations.last?.displayText == "Hello from Oppi"
@@ -506,7 +506,7 @@ struct DictationSessionTests {
         #expect(events.presentations.last?.displayText == "Hello from Oppi")
         stt.simulatePartial("none")
         await Task.yield()
-        _ = session.stop()
+        _ = await session.stop()
         session.finalResultTimedOut()
 
         #expect(injector.lastCommitted == "Hello from Oppi")
@@ -524,7 +524,7 @@ struct DictationSessionTests {
             commitBeforeRelease = injector.releaseCallCount == 0
         }
 
-        session.start()
+        await session.start()
         stt.simulatePartial("Hello from Oppi")
         await waitForCondition {
             events.presentations.contains(where: { $0.bubbleStyle == .transcript })
@@ -545,11 +545,11 @@ struct DictationSessionTests {
 
     // MARK: - Audio Start Failure
 
-    @Test func startAbortsWhenAudioCaptureFails() {
+    @Test func startAbortsWhenAudioCaptureFails() async {
         let (session, stt, audio, injector, events) = makeSession()
         audio.startShouldSucceed = false
 
-        session.start()
+        await session.start()
 
         // Session should have aborted
         #expect(!session.isActive)
@@ -562,7 +562,7 @@ struct DictationSessionTests {
     @Test func sttErrorStopsSessionAndPreventsFurtherAudio() async {
         let (session, stt, audio, injector, events) = makeSession()
 
-        session.start()
+        await session.start()
         stt.simulateError("decoder crashed")
         await Task.yield()
 
@@ -585,7 +585,7 @@ struct DictationSessionTests {
         injector.targetPosition = NSPoint(x: 50, y: 50)
 
         // Start
-        session.start()
+        await session.start()
         #expect(session.isActive)
         #expect(injector.captureCallCount == 1)
         #expect(events.presentations.last?.bubbleStyle == .compact)
@@ -608,7 +608,7 @@ struct DictationSessionTests {
         #expect(injector.lastInjected == "Hello world")
 
         // Stop
-        _ = session.stop()
+        _ = await session.stop()
         #expect(!session.isActive)
 
         // Final arrives with batch-corrected text
@@ -625,7 +625,7 @@ struct DictationSessionTests {
         injector.surfaceMode = .bubbleClipboard
 
         // Start
-        session.start()
+        await session.start()
         #expect(events.presentations.last?.bubbleStyle == .compact)
 
         // Stream audio
@@ -640,7 +640,7 @@ struct DictationSessionTests {
         #expect(injector.injectCallCount == 0)
 
         // Stop + final
-        _ = session.stop()
+        _ = await session.stop()
         stt.simulateFinal("Hello")
         await Task.yield()
         #expect(injector.commitCallCount == 1)
@@ -651,7 +651,7 @@ struct DictationSessionTests {
     @Test func multiplePartialsAllInjected() async {
         let (session, stt, _, injector, _) = makeSession()
         injector.surfaceMode = .terminal
-        session.start()
+        await session.start()
 
         stt.simulatePartial("H")
         await Task.yield()
@@ -671,13 +671,13 @@ struct DictationSessionTests {
 
     @Test func finalCommitOverridesPartials() async {
         let (session, stt, _, injector, _) = makeSession()
-        session.start()
+        await session.start()
 
         // Stream partials with typos
         stt.simulatePartial("Helo wrld")
         await Task.yield()
 
-        _ = session.stop()
+        _ = await session.stop()
 
         // Final has batch-corrected text
         stt.simulateFinal("Hello world")
@@ -692,7 +692,7 @@ struct DictationSessionTests {
         var stopRequested = false
         session.onRequestStop = { stopRequested = true }
 
-        session.start()
+        await session.start()
         #expect(session.isActive)
 
         // Simulate the max duration firing
@@ -716,7 +716,7 @@ struct DictationSessionTests {
             let events = EventCollector()
             session.onEvent = { events.handler($0) }
 
-            session.start()
+            await session.start()
             #expect(session.isActive, "Session \(i) should be active after start")
             #expect(audio.startCallCount == i, "Audio start should be called for session \(i)")
 
@@ -726,7 +726,7 @@ struct DictationSessionTests {
             await Task.yield()
 
             // Stop and finalize
-            _ = session.stop()
+            _ = await session.stop()
             stt.simulateFinal("hello")
             await Task.yield()
 
@@ -739,8 +739,8 @@ struct DictationSessionTests {
         let (session, stt, audio, _, events) = makeSession()
 
         // Start and immediately stop (0 audio, like key repeat scenario)
-        session.start()
-        _ = session.stop()
+        await session.start()
+        _ = await session.stop()
         stt.simulateFinal("")
         await Task.yield()
         #expect(events.events.contains(.finished))
@@ -754,11 +754,11 @@ struct DictationSessionTests {
         let events2 = EventCollector()
         session2.onEvent = { events2.handler($0) }
 
-        session2.start()
+        await session2.start()
         #expect(session2.isActive, "Second session should start after rapid stop")
         #expect(audio.startCallCount == 2)
 
-        _ = session2.stop()
+        _ = await session2.stop()
         stt.simulateFinal("ok")
         await Task.yield()
         #expect(events2.events.contains(.finished))
@@ -766,9 +766,9 @@ struct DictationSessionTests {
 
     // MARK: - Audio Forwarding
 
-    @Test func audioBuffersForwardedToSttSession() {
+    @Test func audioBuffersForwardedToSttSession() async {
         let (session, stt, audio, _, _) = makeSession()
-        session.start()
+        await session.start()
 
         let pcm = Data([0, 1, 2, 3])
         audio.simulateBuffer(pcm)
@@ -779,7 +779,7 @@ struct DictationSessionTests {
 
     @Test func audioLevelForwardedAsEvent() async {
         let (session, _, audio, _, events) = makeSession()
-        session.start()
+        await session.start()
 
         audio.simulateAudioLevel(0.75)
         await Task.yield()
@@ -793,7 +793,7 @@ struct DictationSessionTests {
         let (session, _, audio, _, _) = makeSession()
         var stopRequested = false
         session.onRequestStop = { stopRequested = true }
-        session.start()
+        await session.start()
 
         audio.onWarning?(.routeChanged)
         await Task.yield()
@@ -805,7 +805,7 @@ struct DictationSessionTests {
         let (session, _, audio, _, _) = makeSession()
         var stopRequested = false
         session.onRequestStop = { stopRequested = true }
-        session.start()
+        await session.start()
 
         audio.onWarning?(.silentInput(seconds: 2.0))
         await Task.yield()

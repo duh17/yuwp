@@ -1,8 +1,8 @@
 import Testing
 @testable import Yuwp
 
-@Suite("AudioCapture")
-struct AudioCaptureTests {
+@Suite("Capture warning tracker")
+struct CaptureWarningTrackerTests {
     private struct ReferenceWarningTracker {
         var speechPauseTimeout: Double?
         var consecutiveSilentBuffers = 0
@@ -19,25 +19,25 @@ struct AudioCaptureTests {
             speechPauseFired = false
         }
 
-        mutating func ingest(rms: Float) -> [AudioCaptureWarning] {
-            if rms >= AudioCapture.WarningTracker.speechDetectRmsThreshold {
+        mutating func ingest(rms: Float) -> [CaptureWarning] {
+            if rms >= CaptureWarningTracker.speechDetectRmsThreshold {
                 hasDetectedSpeech = true
                 consecutiveSilentBuffers = 0
                 consecutivePauseBuffers = 0
                 return []
             }
 
-            var warnings: [AudioCaptureWarning] = []
+            var warnings: [CaptureWarning] = []
 
             if !hasDetectedSpeech {
-                if rms < AudioCapture.WarningTracker.deadMicRmsThreshold {
+                if rms < CaptureWarningTracker.deadMicRmsThreshold {
                     consecutiveSilentBuffers += 1
-                    let threshold = AudioCapture.WarningTracker.bufferThreshold(
-                        for: AudioCapture.WarningTracker.silenceWarningSeconds
+                    let threshold = CaptureWarningTracker.bufferThreshold(
+                        for: CaptureWarningTracker.silenceWarningSeconds
                     )
                     if consecutiveSilentBuffers >= threshold, !silenceWarningFired {
                         silenceWarningFired = true
-                        warnings.append(.silentInput(seconds: AudioCapture.WarningTracker.silenceWarningSeconds))
+                        warnings.append(.silentInput(seconds: CaptureWarningTracker.silenceWarningSeconds))
                     }
                 } else {
                     consecutiveSilentBuffers = 0
@@ -47,9 +47,9 @@ struct AudioCaptureTests {
             }
 
             if let timeout = speechPauseTimeout, !speechPauseFired, hasDetectedSpeech {
-                if rms < AudioCapture.WarningTracker.speechPauseRmsThreshold {
+                if rms < CaptureWarningTracker.speechPauseRmsThreshold {
                     consecutivePauseBuffers += 1
-                    let threshold = AudioCapture.WarningTracker.bufferThreshold(for: timeout)
+                    let threshold = CaptureWarningTracker.bufferThreshold(for: timeout)
                     if consecutivePauseBuffers >= threshold {
                         speechPauseFired = true
                         warnings.append(.speechPause(seconds: timeout))
@@ -89,15 +89,15 @@ struct AudioCaptureTests {
     }
 
     private var silenceThresholdBuffers: Int {
-        AudioCapture.WarningTracker.bufferThreshold(for: AudioCapture.WarningTracker.silenceWarningSeconds)
+        CaptureWarningTracker.bufferThreshold(for: CaptureWarningTracker.silenceWarningSeconds)
     }
 
     private func collectWarnings(
-        tracker: inout AudioCapture.WarningTracker,
+        tracker: inout CaptureWarningTracker,
         rms: Float,
         count: Int
-    ) -> [AudioCaptureWarning] {
-        var warnings: [AudioCaptureWarning] = []
+    ) -> [CaptureWarning] {
+        var warnings: [CaptureWarning] = []
         for _ in 0..<count {
             warnings.append(contentsOf: tracker.ingest(rms: rms))
         }
@@ -109,19 +109,19 @@ struct AudioCaptureTests {
         case 0:
             return 0
         case 1:
-            return AudioCapture.WarningTracker.deadMicRmsThreshold * 0.5
+            return CaptureWarningTracker.deadMicRmsThreshold * 0.5
         case 2:
-            return AudioCapture.WarningTracker.deadMicRmsThreshold * 1.5
+            return CaptureWarningTracker.deadMicRmsThreshold * 1.5
         case 3:
-            return AudioCapture.WarningTracker.speechPauseRmsThreshold * 0.5
+            return CaptureWarningTracker.speechPauseRmsThreshold * 0.5
         case 4:
-            return AudioCapture.WarningTracker.speechPauseRmsThreshold * 1.2
+            return CaptureWarningTracker.speechPauseRmsThreshold * 1.2
         case 5:
-            return (AudioCapture.WarningTracker.speechPauseRmsThreshold + AudioCapture.WarningTracker.speechDetectRmsThreshold) / 2
+            return (CaptureWarningTracker.speechPauseRmsThreshold + CaptureWarningTracker.speechDetectRmsThreshold) / 2
         case 6:
-            return AudioCapture.WarningTracker.speechDetectRmsThreshold
+            return CaptureWarningTracker.speechDetectRmsThreshold
         case 7:
-            return AudioCapture.WarningTracker.speechDetectRmsThreshold * 1.5
+            return CaptureWarningTracker.speechDetectRmsThreshold * 1.5
         default:
             return generator.nextFloat(in: 0 ... 0.03)
         }
@@ -133,10 +133,10 @@ struct AudioCaptureTests {
     }
 
     @Test func silentInputWarningFiresOnceAfterThreshold() {
-        var tracker = AudioCapture.WarningTracker()
+        var tracker = CaptureWarningTracker()
 
         var warnings = collectWarnings(tracker: &tracker, rms: 0, count: silenceThresholdBuffers)
-        #expect(warnings == [.silentInput(seconds: AudioCapture.WarningTracker.silenceWarningSeconds)])
+        #expect(warnings == [.silentInput(seconds: CaptureWarningTracker.silenceWarningSeconds)])
         #expect(tracker.silenceWarningFired)
 
         warnings.append(contentsOf: collectWarnings(tracker: &tracker, rms: 0, count: silenceThresholdBuffers))
@@ -144,42 +144,42 @@ struct AudioCaptureTests {
     }
 
     @Test func audibleBufferResetsSilentCounterBeforeWarning() {
-        var tracker = AudioCapture.WarningTracker()
+        var tracker = CaptureWarningTracker()
 
         _ = collectWarnings(tracker: &tracker, rms: 0, count: silenceThresholdBuffers - 1)
         #expect(tracker.consecutiveSilentBuffers == silenceThresholdBuffers - 1)
         #expect(!tracker.silenceWarningFired)
 
-        _ = tracker.ingest(rms: AudioCapture.WarningTracker.deadMicRmsThreshold * 4)
+        _ = tracker.ingest(rms: CaptureWarningTracker.deadMicRmsThreshold * 4)
         #expect(tracker.consecutiveSilentBuffers == 0)
         #expect(!tracker.silenceWarningFired)
 
         let warnings = collectWarnings(tracker: &tracker, rms: 0, count: silenceThresholdBuffers)
-        #expect(warnings == [.silentInput(seconds: AudioCapture.WarningTracker.silenceWarningSeconds)])
+        #expect(warnings == [.silentInput(seconds: CaptureWarningTracker.silenceWarningSeconds)])
     }
 
     @Test func deadMicWarningDoesNotFireAfterSpeechWasDetected() {
-        var tracker = AudioCapture.WarningTracker()
+        var tracker = CaptureWarningTracker()
         tracker.speechPauseTimeout = 2.0
 
-        _ = tracker.ingest(rms: AudioCapture.WarningTracker.speechDetectRmsThreshold)
+        _ = tracker.ingest(rms: CaptureWarningTracker.speechDetectRmsThreshold)
         #expect(tracker.hasDetectedSpeech)
 
         let warnings = collectWarnings(tracker: &tracker, rms: 0, count: silenceThresholdBuffers + 5)
-        #expect(!warnings.contains(.silentInput(seconds: AudioCapture.WarningTracker.silenceWarningSeconds)))
+        #expect(!warnings.contains(.silentInput(seconds: CaptureWarningTracker.silenceWarningSeconds)))
         #expect(warnings.contains(.speechPause(seconds: 2.0)))
     }
 
     @Test func speechPauseRequiresSpeechAndFiresOnce() {
-        var tracker = AudioCapture.WarningTracker()
+        var tracker = CaptureWarningTracker()
         tracker.speechPauseTimeout = 2.0
-        let pauseThresholdBuffers = AudioCapture.WarningTracker.bufferThreshold(for: 2.0)
+        let pauseThresholdBuffers = CaptureWarningTracker.bufferThreshold(for: 2.0)
 
         let beforeSpeech = collectWarnings(tracker: &tracker, rms: 0.001, count: pauseThresholdBuffers + 5)
         #expect(beforeSpeech.isEmpty)
         #expect(!tracker.hasDetectedSpeech)
 
-        _ = tracker.ingest(rms: AudioCapture.WarningTracker.speechDetectRmsThreshold)
+        _ = tracker.ingest(rms: CaptureWarningTracker.speechDetectRmsThreshold)
         #expect(tracker.hasDetectedSpeech)
 
         let almostPaused = collectWarnings(tracker: &tracker, rms: 0.001, count: pauseThresholdBuffers - 1)
@@ -195,11 +195,11 @@ struct AudioCaptureTests {
     }
 
     @Test func speechPauseUsesFullFractionalTimeout() {
-        var tracker = AudioCapture.WarningTracker()
+        var tracker = CaptureWarningTracker()
         tracker.speechPauseTimeout = 0.25
-        let pauseThresholdBuffers = AudioCapture.WarningTracker.bufferThreshold(for: 0.25)
+        let pauseThresholdBuffers = CaptureWarningTracker.bufferThreshold(for: 0.25)
 
-        _ = tracker.ingest(rms: AudioCapture.WarningTracker.speechDetectRmsThreshold)
+        _ = tracker.ingest(rms: CaptureWarningTracker.speechDetectRmsThreshold)
 
         let earlyWarnings = collectWarnings(tracker: &tracker, rms: 0.001, count: pauseThresholdBuffers - 1)
         #expect(earlyWarnings.isEmpty)
@@ -210,15 +210,15 @@ struct AudioCaptureTests {
     }
 
     @Test func postSpeechNoiseResetsPauseCountdown() {
-        var tracker = AudioCapture.WarningTracker()
+        var tracker = CaptureWarningTracker()
         tracker.speechPauseTimeout = 0.5
-        let pauseThresholdBuffers = AudioCapture.WarningTracker.bufferThreshold(for: 0.5)
+        let pauseThresholdBuffers = CaptureWarningTracker.bufferThreshold(for: 0.5)
 
-        _ = tracker.ingest(rms: AudioCapture.WarningTracker.speechDetectRmsThreshold)
+        _ = tracker.ingest(rms: CaptureWarningTracker.speechDetectRmsThreshold)
         _ = collectWarnings(tracker: &tracker, rms: 0.001, count: pauseThresholdBuffers - 1)
         #expect(tracker.consecutivePauseBuffers == pauseThresholdBuffers - 1)
 
-        _ = tracker.ingest(rms: AudioCapture.WarningTracker.speechPauseRmsThreshold * 1.2)
+        _ = tracker.ingest(rms: CaptureWarningTracker.speechPauseRmsThreshold * 1.2)
         #expect(tracker.consecutivePauseBuffers == 0)
 
         let warnings = collectWarnings(tracker: &tracker, rms: 0.001, count: pauseThresholdBuffers)
@@ -226,25 +226,25 @@ struct AudioCaptureTests {
     }
 
     @Test func routeChangeGracePeriodSuppressesStartupNoise() {
-        #expect(AudioCapture.WarningTracker.warningForRouteChange(elapsedSinceStart: 0.2) == nil)
+        #expect(CaptureWarningTracker.warningForRouteChange(elapsedSinceStart: 0.2) == nil)
         #expect(
-            AudioCapture.WarningTracker.warningForRouteChange(
-                elapsedSinceStart: AudioCapture.WarningTracker.routeChangeGracePeriod
+            CaptureWarningTracker.warningForRouteChange(
+                elapsedSinceStart: CaptureWarningTracker.routeChangeGracePeriod
             ) == .routeChanged
         )
-        #expect(AudioCapture.WarningTracker.warningForRouteChange(elapsedSinceStart: 3.0) == .routeChanged)
+        #expect(CaptureWarningTracker.warningForRouteChange(elapsedSinceStart: 3.0) == .routeChanged)
     }
 
     @Test func resetClearsWarningStateForNextSession() {
-        var tracker = AudioCapture.WarningTracker()
+        var tracker = CaptureWarningTracker()
         tracker.speechPauseTimeout = 1.0
 
         _ = collectWarnings(tracker: &tracker, rms: 0, count: silenceThresholdBuffers)
-        _ = tracker.ingest(rms: AudioCapture.WarningTracker.speechDetectRmsThreshold)
+        _ = tracker.ingest(rms: CaptureWarningTracker.speechDetectRmsThreshold)
         _ = collectWarnings(
             tracker: &tracker,
             rms: 0.001,
-            count: AudioCapture.WarningTracker.bufferThreshold(for: 1.0)
+            count: CaptureWarningTracker.bufferThreshold(for: 1.0)
         )
 
         #expect(tracker.silenceWarningFired)
@@ -261,19 +261,19 @@ struct AudioCaptureTests {
         #expect(tracker.speechPauseTimeout == 1.0)
 
         let warnings = collectWarnings(tracker: &tracker, rms: 0, count: silenceThresholdBuffers)
-        #expect(warnings == [.silentInput(seconds: AudioCapture.WarningTracker.silenceWarningSeconds)])
+        #expect(warnings == [.silentInput(seconds: CaptureWarningTracker.silenceWarningSeconds)])
     }
 
     @Test(arguments: Array(0..<24))
     func warningTrackerFuzzMatchesReferenceModel(seed: Int) {
-        var actual = AudioCapture.WarningTracker()
+        var actual = CaptureWarningTracker()
         var expected = ReferenceWarningTracker()
         var generator = SeededGenerator(seed: seed)
 
         for step in 0..<400 {
             let action = generator.nextInt(upperBound: 10)
-            let actualWarnings: [AudioCaptureWarning]
-            let expectedWarnings: [AudioCaptureWarning]
+            let actualWarnings: [CaptureWarning]
+            let expectedWarnings: [CaptureWarning]
 
             switch action {
             case 0:
@@ -324,8 +324,8 @@ struct AudioCaptureTests {
         }
     }
 
-    @Test func stopReturnsNilWhenNotRunning() {
-        let capture = AudioCapture()
-        #expect(capture.stop() == nil)
+    @Test @MainActor func stopReturnsNilWhenNotRunning() async {
+        let capture = YuwpDictationCapture()
+        #expect(await capture.stop() == nil)
     }
 }

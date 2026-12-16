@@ -73,7 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         p.diagnosticLoggingEnabled = Config.shared.diagnosticLoggingEnabled
         return p
     }()
-    private lazy var audioCapture = AudioCapture(inputCatalog: audioInputCatalog)
+    private lazy var audioCapture = YuwpDictationCapture(inputCatalog: audioInputCatalog)
     private let micPanel = MicPanel()
     private let chimePlayer = DictationChimePlayer()
 
@@ -274,7 +274,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .stopDictation:
                 performStopDictation()
             case .cancelDictation:
-                session?.cancel()
+                Task { @MainActor [weak self] in await self?.session?.cancel() }
             case .replayEnter:
                 replayEnterKey()
             case .requestMicrophonePermission:
@@ -367,7 +367,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Give the start cue a brief head start before audio capture spins up.
         // Capture startup can mask/cut the cue tail if we start immediately.
         if startChime.selection == .none {
-            s.start()
+            Task { @MainActor [weak self, weak s] in
+                guard let self, let s, self.session === s else { return }
+                await s.start()
+            }
         } else {
             let leadInMs: UInt64 = switch startChime.selection {
             case .mechanical: 260
@@ -379,7 +382,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Task { @MainActor [weak self, weak s] in
                 try? await Task.sleep(for: .milliseconds(leadInMs))
                 guard let self, let s, self.session === s else { return }
-                s.start()
+                await s.start()
             }
         }
     }
@@ -387,12 +390,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func performStopDictation() {
         guard let s = session else { return }
         let sessionID = s.debugSessionID
-        let pcmData = s.stop()
         chimePlayer.play(.stop)
-
-        if Config.shared.saveRecordings, let pcmData, !pcmData.isEmpty {
-            pendingRecordingArtifact = saveRecording(pcmData, sessionID: sessionID)
-            flushPendingRecordingTranscriptIfPossible()
+        Task { @MainActor [weak self] in
+            let pcmData = await s.stop()
+            guard let self else { return }
+            if Config.shared.saveRecordings, let pcmData, !pcmData.isEmpty {
+                self.pendingRecordingArtifact = self.saveRecording(pcmData, sessionID: sessionID)
+                self.flushPendingRecordingTranscriptIfPossible()
+            }
         }
     }
 

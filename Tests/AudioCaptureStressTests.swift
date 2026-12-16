@@ -10,6 +10,7 @@ import Testing
         "Set AUDIO_STRESS_TEST=1 (requires microphone permission)."
     )
 )
+@MainActor
 struct AudioCaptureStressTests {
     private enum StressFailure: Error, CustomStringConvertible {
         case noInputDevices
@@ -65,14 +66,14 @@ struct AudioCaptureStressTests {
         stopTimeoutMs = max(250, Self.intEnv(env, "AUDIO_STRESS_STOP_TIMEOUT_MS", default: 4000))
     }
 
-    @Test func rapidStartStopOnSystemDefault() throws {
-        try runLoop(
+    @Test func rapidStartStopOnSystemDefault() async throws {
+        try await runLoop(
             selections: [.systemDefault],
             iterations: baseIterations
         )
     }
 
-    @Test func startStopWhileSwitchingInputSelections() throws {
+    @Test func startStopWhileSwitchingInputSelections() async throws {
         let devices = catalog.availableInputDevices()
         guard !devices.isEmpty else {
             throw StressFailure.noInputDevices
@@ -83,7 +84,7 @@ struct AudioCaptureStressTests {
 
         // Ensure each discovered selection is exercised multiple times.
         let iterations = max(baseIterations, selections.count * 20)
-        try runLoop(
+        try await runLoop(
             selections: selections,
             iterations: iterations
         )
@@ -92,16 +93,15 @@ struct AudioCaptureStressTests {
     private func runLoop(
         selections: [AudioInputSelection],
         iterations: Int
-    ) throws {
+    ) async throws {
         guard !selections.isEmpty else { throw StressFailure.noInputDevices }
 
         for iteration in 0..<iterations {
             let selection = selections[iteration % selections.count]
             let selectionLabel = selection.persistenceString
-            let capture = AudioCapture(inputCatalog: catalog)
-            capture.inputSelection = selection
+            let capture = YuwpDictationCapture(inputCatalog: catalog, inputSelection: selection)
 
-            let started = try startWithTimeout(
+            let started = try await startWithTimeout(
                 capture,
                 iteration: iteration,
                 selectionLabel: selectionLabel
@@ -113,58 +113,59 @@ struct AudioCaptureStressTests {
                 )
             }
 
-            Thread.sleep(forTimeInterval: holdSeconds)
-            try stopWithTimeout(
+            try await Task.sleep(for: .seconds(holdSeconds))
+            try await stopWithTimeout(
                 capture,
                 iteration: iteration,
                 selectionLabel: selectionLabel
             )
             if settleSeconds > 0 {
-                Thread.sleep(forTimeInterval: settleSeconds)
+                try await Task.sleep(for: .seconds(settleSeconds))
             }
         }
     }
 
     private func startWithTimeout(
-        _ capture: AudioCapture,
+        _ capture: YuwpDictationCapture,
         iteration: Int,
         selectionLabel: String
-    ) throws -> Bool {
+    ) async throws -> Bool {
         let result = LockedBox<Bool>()
-        let sema = DispatchSemaphore(value: 0)
-
-        DispatchQueue.global(qos: .userInitiated).async {
-            let started = capture.start { _ in }
+        let task = Task { @MainActor in
+            let started = await capture.start { _ in }
             result.set(started)
-            sema.signal()
         }
-
-        let timeout = DispatchTime.now() + .milliseconds(startTimeoutMs)
-        guard sema.wait(timeout: timeout) == .success else {
+        let deadline = ContinuousClock.now + .milliseconds(startTimeoutMs)
+        while result.get() == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        guard let started = result.get() else {
+            task.cancel()
             throw StressFailure.startTimedOut(
                 iteration: iteration,
                 selection: selectionLabel,
                 timeoutMs: startTimeoutMs
             )
         }
-
-        return result.get() ?? false
+        return started
     }
 
     private func stopWithTimeout(
-        _ capture: AudioCapture,
+        _ capture: YuwpDictationCapture,
         iteration: Int,
         selectionLabel: String
-    ) throws {
-        let sema = DispatchSemaphore(value: 0)
-
-        DispatchQueue.global(qos: .userInitiated).async {
-            _ = capture.stop()
-            sema.signal()
+    ) async throws {
+        let finished = LockedBox<Bool>()
+        let task = Task { @MainActor in
+            _ = await capture.stop()
+            finished.set(true)
         }
-
-        let timeout = DispatchTime.now() + .milliseconds(stopTimeoutMs)
-        guard sema.wait(timeout: timeout) == .success else {
+        let deadline = ContinuousClock.now + .milliseconds(stopTimeoutMs)
+        while finished.get() == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        guard finished.get() != nil else {
+            task.cancel()
             throw StressFailure.stopTimedOut(
                 iteration: iteration,
                 selection: selectionLabel,

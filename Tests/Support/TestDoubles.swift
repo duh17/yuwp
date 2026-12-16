@@ -58,9 +58,10 @@ final class MockSttSession: SttSession, @unchecked Sendable {
 
 // MARK: - Mock Audio Capture
 
-final class MockAudioCapture: AudioCapturing, @unchecked Sendable {
+@MainActor
+final class MockAudioCapture: AudioCapturing {
     var onAudioLevel: (@Sendable (Float) -> Void)?
-    var onWarning: (@Sendable (AudioCaptureWarning) -> Void)?
+    var onWarning: (@Sendable (CaptureWarning) -> Void)?
 
     var startCallCount = 0
     var stopCallCount = 0
@@ -69,7 +70,7 @@ final class MockAudioCapture: AudioCapturing, @unchecked Sendable {
     var startShouldSucceed = true
 
     @discardableResult
-    func start(onBuffer: @escaping @Sendable (Data) -> Void) -> Bool {
+    func start(onBuffer: @escaping @Sendable (Data) -> Void) async -> Bool {
         startCallCount += 1
         if startShouldSucceed {
             onBufferCallback = onBuffer
@@ -77,7 +78,7 @@ final class MockAudioCapture: AudioCapturing, @unchecked Sendable {
         return startShouldSucceed
     }
 
-    func stop() -> Data? {
+    func stop() async -> Data? {
         stopCallCount += 1
         onBufferCallback = nil
         return stopReturnData

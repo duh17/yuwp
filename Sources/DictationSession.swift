@@ -38,14 +38,15 @@ protocol SttSession: AnyObject, Sendable {
 
 // MARK: - Audio & Text Injection Protocols
 
-/// Audio capture abstraction. Real implementation: `AudioCapture`.
-/// Not actor-isolated — AudioCapture is `@unchecked Sendable`.
-protocol AudioCapturing: AnyObject, Sendable {
+/// Audio capture abstraction. Real implementation: `YuwpDictationCapture`, which runs the
+/// microphone through YuwpKit's `DictationMicrophone` and `YuwpDictationAudioSession`.
+@MainActor
+protocol AudioCapturing: AnyObject {
     var onAudioLevel: (@Sendable (Float) -> Void)? { get set }
-    var onWarning: (@Sendable (AudioCaptureWarning) -> Void)? { get set }
+    var onWarning: (@Sendable (CaptureWarning) -> Void)? { get set }
     @discardableResult
-    func start(onBuffer: @escaping @Sendable (Data) -> Void) -> Bool
-    func stop() -> Data?
+    func start(onBuffer: @escaping @Sendable (Data) -> Void) async -> Bool
+    func stop() async -> Data?
 }
 
 /// Text injection abstraction. Real implementation: `TextInjector`.
@@ -113,7 +114,7 @@ enum DictationEvent: Equatable {
 /// Owns the dictation state machine but not the UI. Emits `DictationEvent`s
 /// that the caller (AppDelegate) maps to MicPanel and status icon updates.
 ///
-/// Testable: inject mock SttProvider, TextInjector, AudioCapture.
+/// Testable: inject mock SttProvider, TextInjector, AudioCapturing.
 @MainActor
 final class DictationSession {
     let textInjector: any TextInjecting
@@ -159,7 +160,7 @@ final class DictationSession {
     }
 
     /// Start a dictation session. Captures the focused element, begins audio + STT.
-    func start() {
+    func start() async {
         // A session stopped or cancelled before its delayed start never starts.
         guard !didStart, !didFinalize else { return }
         didStart = true
@@ -174,7 +175,7 @@ final class DictationSession {
             Task { @MainActor in self?.handleUpdate(update) }
         }
         sttSession.onError = { [weak self] msg in
-            Task { @MainActor in self?.handleFailure(msg) }
+            Task { @MainActor in await self?.handleFailure(msg) }
         }
         sttSession.begin(language: languageHint)
 
@@ -200,13 +201,12 @@ final class DictationSession {
             }
         }
 
-        if let capture = audioCapture as? AudioCapture {
-            capture.speechPauseTimeout = nil
-        }
-
-        let started = audioCapture.start { [weak self] buffer in
+        let started = await audioCapture.start { [weak self] buffer in
             self?.sttSession.feedAudio(buffer)
         }
+
+        // Stop or cancel may have run while capture was starting.
+        guard !didFinalize, isActive else { return }
 
         if !started {
             yuwpLog("Audio capture failed to start — aborting session")
@@ -231,7 +231,7 @@ final class DictationSession {
     /// Stop recording and wait for the final transcription.
     /// Returns the captured PCM data for archival (WAV saving).
     @discardableResult
-    func stop() -> Data? {
+    func stop() async -> Data? {
         guard isActive else {
             if !didStart {
                 yuwpLog("Stop before start — finishing without capture")
@@ -243,7 +243,7 @@ final class DictationSession {
 
         maxDurationTask?.cancel()
         maxDurationTask = nil
-        let pcmData = audioCapture.stop()
+        let pcmData = await audioCapture.stop()
         sttSession.end()
         typewriterDriveTask?.cancel()
         typewriterDriveTask = nil
@@ -262,11 +262,11 @@ final class DictationSession {
 
     /// Abandon the dictation: no final pass, no commit, no transcript; live-typed text is removed.
     /// Also finishes a session whose start is still pending.
-    func cancel() {
+    func cancel() async {
         guard !didFinalize else { return }
         if isActive {
             isActive = false
-            _ = audioCapture.stop()
+            _ = await audioCapture.stop()
             sttSession.discard()
             textInjector.discard()
         }
@@ -332,7 +332,7 @@ final class DictationSession {
 
     // MARK: - Private
 
-    private func handleFailure(_ message: String) {
+    private func handleFailure(_ message: String) async {
         guard !didFinalize else { return }
 
         yuwpLog("STT error: \(message) — stopping session")
@@ -344,7 +344,7 @@ final class DictationSession {
             finalTimeoutTask = nil
             typewriterDriveTask?.cancel()
             typewriterDriveTask = nil
-            _ = audioCapture.stop()
+            _ = await audioCapture.stop()
             sttSession.end()
         }
 

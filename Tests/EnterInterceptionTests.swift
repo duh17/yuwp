@@ -107,12 +107,12 @@ struct EnterInterceptionTests {
         }
 
         // Start dictation
-        session.start()
+        await session.start()
         #expect(session.isActive)
 
         // Simulate Enter pressed during session (what HotkeyManager fires)
         pendingEnter = true
-        _ = session.stop()
+        _ = await session.stop()
         #expect(!session.isActive)
 
         // Final arrives after stop (batch correction completes)
@@ -146,11 +146,11 @@ struct EnterInterceptionTests {
             }
         }
 
-        session.start()
+        await session.start()
 
         // Enter immediately, no audio, no partials
         pendingEnter = true
-        _ = session.stop()
+        _ = await session.stop()
 
         stt.simulateFinal("")
         await Task.yield()
@@ -179,8 +179,8 @@ struct EnterInterceptionTests {
             }
         }
 
-        session.start()
-        _ = session.stop()
+        await session.start()
+        _ = await session.stop()
 
         stt.simulateFinal("hello")
         await Task.yield()

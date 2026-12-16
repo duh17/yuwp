@@ -241,13 +241,13 @@ struct TerminalInjectionRegressionTests {
         let final = try #require(updates.last)
         let nonFinal = updates.dropLast()
 
-        session.start()
+        await session.start()
         for update in nonFinal {
             stt.onUpdate?(update.asTranscriptUpdate)
             await Task.yield()
         }
 
-        _ = session.stop()
+        _ = await session.stop()
         stt.onUpdate?(final.asTranscriptUpdate)
         await Task.yield()
     }
