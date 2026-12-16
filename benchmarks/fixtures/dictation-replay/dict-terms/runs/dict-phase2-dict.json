@@ -2229,7 +2229,7 @@
       "metadata": {
         "bench_args": [
           "--dictionary",
-          "~/.config/oppi/worktrees/ZiMTM_cT/wt_dict-phase2-eval/benchmarks/fixtures/dictation-replay/dict-terms/dictionary.txt",
+          "benchmarks/fixtures/dictation-replay/dict-terms/dictionary.txt",
           "--dict-check",
           "known",
           "--dict-sigma",

@@ -192,3 +192,17 @@ def test_llm_cleanup_does_not_read_public_rows_from_the_personal_dir(tmp_path: P
         module.load_dict_terms_clips(tmp_path, {"synthetic"}, label)
     # Personal rows still come from the personal file.
     assert [item["clip"] for item in module.load_dict_terms_clips(tmp_path, {"personal"}, label)] == ["per-1"]
+
+
+def test_llm_cleanup_keeps_personal_output_under_personal_and_unmixed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    module = load_llm_cleanup()
+    monkeypatch.setattr(module, "resolve_root", lambda root_arg: tmp_path)
+    for out in (tmp_path, tmp_path / "cleanup"):
+        with pytest.raises(SystemExit, match="personal data root"):
+            module.main(["--group", "personal", "--out", str(out)])
+    personal_out = tmp_path / "personal" / "cleanup"
+    for public in (["--group", "synthetic"], ["--set", "librispeech-50"]):
+        with pytest.raises(SystemExit, match="cannot be mixed"):
+            module.main(["--group", "personal", *public, "--out", str(personal_out)])

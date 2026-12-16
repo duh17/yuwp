@@ -2241,7 +2241,7 @@
       "metadata": {
         "bench_args": [
           "--dictionary",
-          "~/.config/oppi/worktrees/zs1JP9sA/wt_yuwp-cohere-bias/benchmarks/fixtures/dictation-replay/dict-terms/dictionary.txt",
+          "benchmarks/fixtures/dictation-replay/dict-terms/dictionary.txt",
           "--dict-check",
           "known",
           "--dict-sigma",

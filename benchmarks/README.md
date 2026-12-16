@@ -197,8 +197,10 @@ uv run benchmarks/cli.py dictation run --label yuwp-installed --engine yuwp-stre
 # single different one (an R2T2 baseline against a Cohere live run), those two.
 
 # 3. Replay Oppi's phone pipeline through YuwpKit's `dictation-replay` CLI at a
-#    yuwp-kit ref (`--kit-ref`, or its old name `--oppi-ref`). The ref's commit is
-#    exported from the local yuwp-kit clone to a scratch dir and built with
+#    yuwp-kit ref (`--kit-ref`, or its old name `--oppi-ref`); a ref is looked up
+#    in yuwp-kit first (so `main` means yuwp-kit main), and an oppi commit before
+#    baf61343e still builds the old CohereBench. The ref's commit is exported
+#    from the local yuwp-kit clone to a scratch dir and built with
 #    `swift build -c release`, once: the products (`dictation-replay` and its
 #    resource bundle with the Cohere metallibs and Silero model) are kept in the
 #    build cache (<data root>/cache/oppi-cohere/<sha9>-<digest>/), keyed by the kit

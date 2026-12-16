@@ -22,6 +22,21 @@ def step(text: str) -> Step:
     return Step(step=0, audio_end_sample=1600, audio_end_s=0.1, committed_text=text, active_text="", decoded=True)
 
 
+def test_recorded_paths_inside_the_repo_are_repo_relative(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = Path.home() / ".config" / "oppi" / "worktrees" / "id" / "wt_run"
+    monkeypatch.setattr(dictation_replay, "REPO_ROOT", repo)
+    dictionary = repo / "benchmarks" / "fixtures" / "dictation-replay" / "dict-terms" / "dictionary.txt"
+    notes = Path.home() / "notes.txt"
+    assert dictation_replay.scrub_home(
+        {"bench_args": ["--dictionary", str(dictionary)], "notes": [str(notes)]}
+    ) == {
+        "bench_args": ["--dictionary", "benchmarks/fixtures/dictation-replay/dict-terms/dictionary.txt"],
+        "notes": ["~/notes.txt"],
+    }
+
+
 def manifest_rows(count: int) -> list[dict[str, Any]]:
     rows = [json.loads(line) for line in CLIPS_PATH.read_text().splitlines() if line.strip()]
     return [row for row in rows if row["set"] == "librispeech-50"][:count]

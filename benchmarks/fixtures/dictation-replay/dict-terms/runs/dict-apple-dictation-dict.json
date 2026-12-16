@@ -2243,7 +2243,7 @@
         "analyzer_options": "priority .userInitiated, modelRetention .processLifetime",
         "bench_args": [
           "--dictionary",
-          "~/.config/oppi/worktrees/ZiMTM_cT/wt_subagent-worker-apple-dict-eval-UfnNGyo4/benchmarks/fixtures/dictation-replay/dict-terms/dictionary.txt"
+          "benchmarks/fixtures/dictation-replay/dict-terms/dictionary.txt"
         ],
         "build_s": 2.8,
         "chunk_ms": 100,

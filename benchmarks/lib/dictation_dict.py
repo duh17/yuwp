@@ -479,7 +479,7 @@ def score_engine(
     engine_dir: Path,
     phrases: Sequence[str],
     *,
-    public_dir: Path | None = None,
+    public_dir: Path,
     repeat: int,
     jobs: int,
     load_before: dict[str, Any],
@@ -496,15 +496,12 @@ def score_engine(
              "final_text": meta.get("final_text") or "",
              "live_text": meta.get("live_text") or ""},
             ensure_ascii=False, sort_keys=True)))
-    if public_dir is None:
-        (engine_dir / "clips.jsonl").write_text("\n".join(line for _group, line in lines) + "\n")
-    else:
-        public_dir.mkdir(parents=True, exist_ok=True)
-        engine_dir.mkdir(parents=True, exist_ok=True)
-        public_lines = [line for group, line in lines if group != "personal"]
-        personal_lines = [line for group, line in lines if group == "personal"]
-        (public_dir / "clips.jsonl").write_text("\n".join(public_lines) + ("\n" if public_lines else ""))
-        (engine_dir / "clips.jsonl").write_text("\n".join(personal_lines) + ("\n" if personal_lines else ""))
+    public_dir.mkdir(parents=True, exist_ok=True)
+    engine_dir.mkdir(parents=True, exist_ok=True)
+    public_lines = [line for group, line in lines if group != "personal"]
+    personal_lines = [line for group, line in lines if group == "personal"]
+    (public_dir / "clips.jsonl").write_text("\n".join(public_lines) + ("\n" if public_lines else ""))
+    (engine_dir / "clips.jsonl").write_text("\n".join(personal_lines) + ("\n" if personal_lines else ""))
     public = [record for record in records if record["group"] != "personal"]
     personal = [record for record in records if record["group"] == "personal"]
     groups = summarize(records)

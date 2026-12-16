@@ -129,9 +129,14 @@ def write_timeline(directory: Path, clip: str, steps: Sequence[Step]) -> None:
 
 
 def scrub_home(value: Any) -> Any:
-    """Replace the home directory in recorded paths with `~` (no private paths in commits)."""
+    """Record paths inside the repo relative to it and the home directory as `~`."""
     home = str(Path.home())
+    repo = str(REPO_ROOT)
     if isinstance(value, str):
+        # The repo first: a checkout under the home directory must stay repo-relative.
+        value = value.replace(repo + "/", "")
+        if value == repo:
+            value = "."
         return value.replace(home, "~")
     if isinstance(value, list):
         return [scrub_home(item) for item in value]

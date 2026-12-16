@@ -951,6 +951,17 @@ def main(argv: list[str] | None = None) -> int:
     terms = load_dictionary(DICT_PATH)
     out_dir = args.out.expanduser().resolve()
     dirs = [out_dir, *(path.expanduser().resolve() for path in args.include)]
+    if "personal" in groups:
+        # Personal per-clip texts stay on a git-ignored path and never share a run with public rows.
+        if groups - {"personal"} or sets_set:
+            raise SystemExit(
+                "personal groups cannot be mixed with public groups or sets in one invocation"
+            )
+        personal_root = (data_root / "personal").resolve()
+        if out_dir != personal_root and personal_root not in out_dir.parents:
+            raise SystemExit(
+                f"personal output must live under the git-ignored personal data root {personal_root}"
+            )
     if args.report_only:
         out_dir.mkdir(parents=True, exist_ok=True)
         write_aggregate(out_dir, dirs, {}, args.model, args.url, terms)
@@ -969,13 +980,6 @@ def main(argv: list[str] | None = None) -> int:
         }
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    if "personal" in groups:
-        # Personal per-clip texts must stay on a git-ignored path.
-        data_marker = data_root.resolve()
-        if out_dir != data_marker and data_marker not in out_dir.parents:
-            raise SystemExit(
-                f"personal output must live under the git-ignored data root {data_marker}"
-            )
 
     system_prompt = build_system_prompt(terms)
     api_key: str | None = None
