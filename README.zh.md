@@ -275,7 +275,7 @@ scripts/build.sh
 scripts/run.sh
 ```
 
-Cohere 运行在 [YuwpKit](https://github.com/duh17/yuwp-kit) 的 CohereKit 上，这是 Yuwp 与 Oppi 共用的包。`Package.swift` 用 `exact:` 固定一个标签，`Package.resolved` 记录它；CohereKit 的改动先在 yuwp-kit 合入并打标签，从不在这里修改。升级时把 `exact:` 改成新标签，再重新运行 `swift build`、`swift test`、`scripts/build.sh release`，并在临时的 `yuwp-asr serve` 上跑一次 Cohere 流式转写。
+Cohere 运行在 [YuwpKit](https://github.com/duh17/yuwp-kit) 的 CohereKit 上，这是 Yuwp 与 Oppi 共用的包。`Package.swift` 用 `exact:` 固定一个标签（当前为 0.1.1），`Package.resolved` 记录它；CohereKit 的改动先在 yuwp-kit 合入并打标签，从不在这里修改。升级时把 `exact:` 改成新标签，再重新运行 `swift build`（会更新 `Package.resolved`）、`swift test`、`scripts/build.sh release`，并在临时的 `yuwp-asr serve` 上跑一次 Cohere 流式转写。
 
 要试用尚未打标签的 YuwpKit 改动，用 `swift package edit yuwp-kit --path ~/workspace/yuwp-kit` 把依赖指向本地检出，用 `swift package unedit yuwp-kit` 恢复。`edit` 会先解析固定的标签，所以在该标签推送到 GitHub 之前，改用本地的 `.package(path: "~/workspace/yuwp-kit")`，且永远不要提交它。
 

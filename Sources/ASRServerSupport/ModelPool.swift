@@ -174,6 +174,13 @@ public final class ASRModelPool: @unchecked Sendable {
         return entries[model.key] != nil
     }
 
+    /// The model's loaded transcriber, without leasing it or changing its use order.
+    func loadedTranscriber(for model: InstalledASRModel) -> (any BatchASRTranscriber)? {
+        lock.lock()
+        defer { lock.unlock() }
+        return entries[model.key]?.transcriber
+    }
+
     public func isKeptLoaded(_ model: InstalledASRModel) -> Bool {
         keptKeys.contains(model.key)
     }

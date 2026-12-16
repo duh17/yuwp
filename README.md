@@ -440,7 +440,7 @@ scripts/build.sh
 scripts/run.sh
 ```
 
-Cohere runs on CohereKit from [YuwpKit](https://github.com/duh17/yuwp-kit), the package Yuwp shares with Oppi. `Package.swift` pins one tag with `exact:` and `Package.resolved` records it; a change to CohereKit lands and is tagged in yuwp-kit first, never here. To bump, change `exact:` to the new tag, then re-run `swift build`, `swift test`, `scripts/build.sh release` and a Cohere stream on a scratch `yuwp-asr serve`.
+Cohere runs on CohereKit from [YuwpKit](https://github.com/duh17/yuwp-kit), the package Yuwp shares with Oppi. `Package.swift` pins one tag with `exact:` (currently 0.1.1) and `Package.resolved` records it; a change to CohereKit lands and is tagged in yuwp-kit first, never here. To bump, change `exact:` to the new tag, then re-run `swift build` (which updates `Package.resolved`), `swift test`, `scripts/build.sh release` and a Cohere stream on a scratch `yuwp-asr serve`.
 
 To try an untagged YuwpKit change, point the dependency at a local checkout with `swift package edit yuwp-kit --path ~/workspace/yuwp-kit`, and go back with `swift package unedit yuwp-kit`. `edit` first resolves the pinned tag, so before that tag is on GitHub use a local `.package(path: "~/workspace/yuwp-kit")` instead, and never commit it.
 

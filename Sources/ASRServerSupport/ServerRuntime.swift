@@ -168,6 +168,9 @@ private final class ManagedStreamingSession: @unchecked Sendable {
     var batchRole: SessionBatchRole?
     /// The model the session asked for its stop pass; nil keeps the configured one.
     var stopModel: InstalledASRModel?
+    /// Keeps the stop pass's Cohere engine weights GPU-resident during a take on
+    /// another live model; nil when the stop pass has no separate Cohere model.
+    var refreshStopResidency: (@Sendable () -> Void)?
     /// The loaded model a realtime item runs live on instead of the live role, held
     /// for the session's lifetime.
     var liveLease: ASRModelLease?
@@ -487,6 +490,9 @@ final class StreamingSessionManager: @unchecked Sendable {
         )
         managedSession.batchRole = batchRole
         managedSession.stopModel = stopModel
+        managedSession.refreshStopResidency = batchRetranscribeEnabled
+            ? stopPassResidencyRefresh(stopModel: stopModel)
+            : nil
         stateLock.lock()
         sessions[sid] = managedSession
         stateLock.unlock()
@@ -512,6 +518,19 @@ final class StreamingSessionManager: @unchecked Sendable {
         return SessionCreateResult(sessionID: sid, contextApplied: !contextualStrings.isEmpty && contextDroppedBy == nil)
     }
 
+    /// A refresher for the stop pass's Cohere engine when it is not the live model.
+    /// The live Cohere session refreshes its own engine every step, so only a
+    /// separate stop model needs it from the feed path.
+    private func stopPassResidencyRefresh(stopModel: InstalledASRModel?) -> (@Sendable () -> Void)? {
+        let target = stopModel.flatMap { models.loadedTranscriber(for: $0) } ?? (stopModel == nil ? batchModel : nil)
+        guard let target,
+              let cohere = target as? any CohereResidencyRefreshing,
+              InstalledASRModel.key(for: target.descriptor.directory)
+                  != InstalledASRModel.key(for: transcriber.descriptor.directory)
+        else { return nil }
+        return { [weak cohere] in cohere?.refreshResidency() }
+    }
+
     func feed(_ sid: String, pcmData: Data) -> [String: Any]? {
         feedDecoding(sid, pcmData: pcmData)?.response
     }
@@ -530,6 +549,7 @@ final class StreamingSessionManager: @unchecked Sendable {
         return managedSession.gate.withActiveOperation {
             managedSession.lastActivity = Date()
             managedSession.recordingData?.append(pcmData)
+            managedSession.refreshStopResidency?()
 
             let samples = pcmData.withUnsafeBytes { buffer -> [Float] in
                 let int16s = buffer.bindMemory(to: Int16.self)

@@ -814,6 +814,33 @@ struct ASRServerSupportTests {
         #expect(batch.passes.count == 1)
     }
 
+    /// A separate Cohere stop model asks CohereKit to keep its weights GPU-resident
+    /// on every audio feed. A same-model live Cohere session refreshes itself every
+    /// step, and with the stop pass off there is nothing to refresh.
+    @Test func feedRefreshResidencyForSeparateCohereStopModel() {
+        let live = MockLiveASRModel(name: "live")
+        let batch = ResidencyRefreshBatchTranscriber(name: "cohere-batch")
+        let manager = StreamingSessionManager(transcriber: live, batchTranscriber: batch)
+
+        let sid = manager.create().sessionID
+        _ = manager.feed(sid, pcmData: Data(repeating: 0, count: 640))
+        _ = manager.feed(sid, pcmData: Data(repeating: 0, count: 640))
+        #expect(batch.refreshCount == 2)
+
+        let offManager = StreamingSessionManager(
+            transcriber: live, batchTranscriber: batch, batchRetranscribeEnabled: false
+        )
+        let offSID = offManager.create().sessionID
+        _ = offManager.feed(offSID, pcmData: Data(repeating: 0, count: 640))
+        #expect(batch.refreshCount == 2)
+
+        let cohereLive = MockLiveASRModel(name: "cohere-live", family: .cohereTranscribe2)
+        let cohereManager = StreamingSessionManager(transcriber: cohereLive)
+        let cohereSID = cohereManager.create().sessionID
+        _ = cohereManager.feed(cohereSID, pcmData: Data(repeating: 0, count: 640))
+        #expect(cohereLive.refreshCount == 0)
+    }
+
     /// `auto` and blank are no hint: the model must detect the language, not be
     /// told it is called "auto". Covers sessions (HTTP, stdio and realtime all
     /// create through the manager) and batch requests.

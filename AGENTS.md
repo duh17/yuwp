@@ -24,7 +24,7 @@ mid-session corrections stay on the live model. `ASRModelDescriptor` resolves a 
 capabilities; never sniff model paths.
 
 Cohere Transcribe 2 (2B and Nano) runs on CohereKit, the Metal 4 engine Yuwp shares with Oppi, from the
-YuwpKit package (github.com/duh17/yuwp-kit, pinned with `exact:` in `Package.swift`):
+YuwpKit package (github.com/duh17/yuwp-kit, pinned with `exact:` in `Package.swift`, currently 0.1.1):
 `CohereEngine` for the batch role and CohereKit's `CohereLiveSession` (its defaults) for the live role, both
 through `Sources/CohereASR`, in verbatim mode (`CohereKitTranscriber.mode`). A Cohere live take ends as in Oppi
 (`CohereTakeEnd`): no speech from the server's VAD gives "", a stop pass's text wins even when empty, and the
@@ -52,8 +52,9 @@ swift build -c release -Xcc -DNDEBUG -Xcxx -DNDEBUG --product yuwp-asr
 scripts/build.sh release   # adds the NDEBUG flags and checks them
 
 # CohereKit comes from YuwpKit at one exact tag; a change lands and is tagged in yuwp-kit first.
-# Bump: change `exact:` in Package.swift, then re-run swift build, swift test, scripts/build.sh release
-# and a Cohere stream on a scratch server. Work against a local checkout without a tag:
+# Bump: change `exact:` in Package.swift, then re-run swift build (it updates Package.resolved,
+# which is committed with the bump), swift test, scripts/build.sh release and a Cohere stream
+# on a scratch server. Work against a local checkout without a tag:
 swift package edit yuwp-kit --path ~/workspace/yuwp-kit   # needs the pinned tag on GitHub
 swift package unedit yuwp-kit
 # Before the tag is pushed, edit cannot resolve: use .package(path:) locally and never commit it.

@@ -27,6 +27,12 @@ public protocol CohereLiveItemModel: AnyObject {
     func makeLiveItemSession(language: String?, languages: [String]) -> any LiveTranscriptionSession
 }
 
+/// A Cohere model whose GPU weights can be kept resident while another model runs live.
+public protocol CohereResidencyRefreshing: AnyObject, Sendable {
+    /// Non-blocking and coalesced: asks CohereKit to keep this model's weights in GPU memory.
+    func refreshResidency()
+}
+
 /// Load a Cohere checkpoint on CohereKit; throws `CohereError.metal4Unsupported` below
 /// macOS 26.
 public func loadCohereTranscriber(_ descriptor: ASRModelDescriptor) throws -> any LiveASRModel {
@@ -37,7 +43,7 @@ public func loadCohereTranscriber(_ descriptor: ASRModelDescriptor) throws -> an
 }
 
 @available(macOS 26, *)
-public final class CohereKitTranscriber: LiveASRModel, CohereLiveItemModel, @unchecked Sendable {
+public final class CohereKitTranscriber: LiveASRModel, CohereLiveItemModel, CohereResidencyRefreshing, @unchecked Sendable {
     /// The transcript style of every Cohere decode here, batch and live: verbatim, as Yuwp's
     /// Cohere transcripts have always been (disfluencies kept).
     static let mode = "verbatim"
@@ -89,6 +95,10 @@ public final class CohereKitTranscriber: LiveASRModel, CohereLiveItemModel, @unc
             descriptor: descriptor, engine: engine, voiceActivity: voiceActivity,
             preferredLanguages: preferredLanguages
         )
+    }
+
+    public func refreshResidency() {
+        engine.refreshResidency()
     }
 
     // MARK: - Batch role

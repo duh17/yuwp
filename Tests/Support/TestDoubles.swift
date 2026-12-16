@@ -1,3 +1,4 @@
+import CohereASR
 import Foundation
 import Testing
 @testable import ASRServerSupport
@@ -177,13 +178,36 @@ final class MockBatchTranscriber: BatchASRTranscriber, @unchecked Sendable {
     func warmup() throws {}
 }
 
+/// A batch model that counts Cohere residency refreshes from the server's feed path.
+final class ResidencyRefreshBatchTranscriber: BatchASRTranscriber, CohereResidencyRefreshing, @unchecked Sendable {
+    let descriptor: ASRModelDescriptor
+    private(set) var refreshCount = 0
+
+    init(name: String) {
+        descriptor = ASRModelDescriptor(
+            family: .cohereTranscribe2, directory: URL(fileURLWithPath: "/models/\(name)"), weightBytes: 0
+        )
+    }
+
+    func refreshResidency() { refreshCount += 1 }
+
+    func transcribe(audio: [Float], request: BatchASRRequest) throws -> TranscriptionResult {
+        TranscriptionResult(text: "batch", language: request.language, audioDuration: 0, processingTime: 0)
+    }
+
+    func warmup() throws {}
+}
+
 /// A live model that records the batch role the server gave each session.
-final class MockLiveASRModel: LiveASRModel, @unchecked Sendable {
+final class MockLiveASRModel: LiveASRModel, CohereResidencyRefreshing, @unchecked Sendable {
     let name: String
     let descriptor: ASRModelDescriptor
     private(set) var sessionBatches: [String?] = []
     private(set) var sessionLanguages: [String?] = []
     private(set) var sessionHints: [[String]] = []
+    private(set) var refreshCount = 0
+
+    func refreshResidency() { refreshCount += 1 }
 
     init(name: String, family: ASRModelFamily = .qwen3ASR) {
         self.name = name
