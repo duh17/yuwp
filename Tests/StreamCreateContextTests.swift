@@ -1,4 +1,5 @@
 import ASRIPC
+import DictationCore
 import Foundation
 import Testing
 @testable import ASRServerSupport
@@ -553,8 +554,8 @@ private final class ContextFakeManager: ASRServing, @unchecked Sendable {
         return SessionCreateResult(sessionID: createdSessionID, contextApplied: !contextualStrings.isEmpty)
     }
 
-    func feed(_ sid: String, pcmData: Data) -> [String: Any]? { nil }
-    func stop(_ sid: String) -> [String: Any]? { nil }
+    func feed(_ sid: String, pcmData: Data) -> ASRStreamWire.Update? { nil }
+    func stop(_ sid: String) -> ASRStreamWire.Update? { nil }
     func discard(_ sid: String) -> Bool { false }
 
     func transcribeAudio(audio: [Float], language: String?, temperature: Float) throws -> TranscriptionResult {

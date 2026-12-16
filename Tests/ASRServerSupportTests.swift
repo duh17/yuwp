@@ -1,4 +1,5 @@
 import ASRIPC
+import DictationCore
 import Foundation
 import Testing
 @testable import ASRServerSupport
@@ -537,8 +538,12 @@ struct ASRServerSupportTests {
 
     @Test func streamRoutesDelegateToManager() throws {
         let manager = FakeManager()
-        manager.feedResponse = ["text": "partial"]
-        manager.stopResponse = ["text": "final"]
+        manager.feedResponse = ASRStreamWire.Update(
+            text: "partial", committedText: "", activeText: "partial", updateKind: .partial, isFinal: false
+        )
+        manager.stopResponse = ASRStreamWire.Update(
+            text: "final", committedText: "final", activeText: "", updateKind: .final, isFinal: true
+        )
         let context = ASRRouteContext(
             manager: manager,
             aligner: nil,
@@ -566,6 +571,33 @@ struct ASRServerSupportTests {
         #expect(stopJSON["text"] as? String == "final")
         #expect(manager.lastStoppedSessionID == "abc123")
         #expect(manager.discardedSessionIDs.isEmpty)
+    }
+
+    @Test func ipcResponseMapsTypedStreamUpdate() {
+        let update = ASRStreamWire.Update(
+            text: "hello world",
+            committedText: "hello",
+            activeText: "world",
+            updateKind: .segmentCommit,
+            isFinal: false,
+            batchCorrected: true,
+            words: [ASRStreamWire.Word(word: "hello", start: 0.1, end: 0.5)],
+            batchModel: "batch-model",
+            pausePass: ASRStreamWire.PausePass(
+                liveText: "wrld", revisedText: "world", startUTF16: 6, settledPrefixUTF16: 11
+            )
+        )
+        let response = makeIPCResponse(id: 7, update: update)
+        #expect(response.id == 7)
+        #expect(response.ok)
+        #expect(response.text == "hello world")
+        #expect(response.committedText == "hello")
+        #expect(response.activeText == "world")
+        #expect(response.updateKind == "segment_commit")
+        #expect(response.batchCorrected == true)
+        #expect(response.isFinal == false)
+        #expect(response.words == [ASRIPCWord(word: "hello", start: 0.1, end: 0.5)])
+        #expect(response.batchModel == "batch-model")
     }
 
     @Test func streamDeleteWithDiscardDropsSessionWithoutStopping() throws {
@@ -796,7 +828,7 @@ struct ASRServerSupportTests {
         let stopped = try #require(manager.stop(sid))
 
         #expect(live.sessionBatches == ["batch"])
-        #expect(stopped["text"] as? String == "from the batch role")
+        #expect(stopped.text == "from the batch role")
         #expect(batch.passes == [0])
 
         // With the final accuracy pass off the session gets no batch role and
@@ -810,7 +842,7 @@ struct ASRServerSupportTests {
         let offStopped = try #require(offManager.stop(offSID))
 
         #expect(offLive.sessionBatches == [nil])
-        #expect(offStopped["text"] as? String == "live")
+        #expect(offStopped.text == "live")
         #expect(batch.passes.count == 1)
     }
 
@@ -880,8 +912,8 @@ private final class FakeManager: ASRServing, @unchecked Sendable {
     let models = ASRModelPool()
     func batchService(for model: InstalledASRModel) throws -> any BatchTranscriptionServing { self }
     var createdSessionID = "fake-session"
-    var feedResponse: [String: Any]? = nil
-    var stopResponse: [String: Any]? = nil
+    var feedResponse: ASRStreamWire.Update? = nil
+    var stopResponse: ASRStreamWire.Update? = nil
     var transcribeResult = TranscriptionResult(text: "", language: nil, audioDuration: 0, processingTime: 0)
     var subtitleResult: (transcript: String, language: String, items: [ForcedAlignItem]) = ("", "English", [])
 
@@ -899,12 +931,12 @@ private final class FakeManager: ASRServing, @unchecked Sendable {
         return SessionCreateResult(sessionID: createdSessionID, contextApplied: !contextualStrings.isEmpty)
     }
 
-    func feed(_ sid: String, pcmData: Data) -> [String: Any]? {
+    func feed(_ sid: String, pcmData: Data) -> ASRStreamWire.Update? {
         lastFedSessionID = sid
         return feedResponse
     }
 
-    func stop(_ sid: String) -> [String: Any]? {
+    func stop(_ sid: String) -> ASRStreamWire.Update? {
         lastStoppedSessionID = sid
         return stopResponse
     }

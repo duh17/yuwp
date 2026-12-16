@@ -24,6 +24,8 @@ final class CohereKitLiveSession: LiveTranscriptionSession, @unchecked Sendable 
     private var words: [LiveWord] = []
     private var finalizedText: String?
     private var chunkCount = 0
+    /// Drops a repeated last-step result's pause pass, which reports the same step index.
+    private var pausePassGate = CoherePausePassGate()
     /// What the server's VAD said about the take: nil without hints, else whether any
     /// chunk held speech.
     private var hintedSpeech: Bool?
@@ -70,7 +72,20 @@ final class CohereKitLiveSession: LiveTranscriptionSession, @unchecked Sendable 
             if timed.count != words.count {
                 words = timed.map { LiveWord(word: $0.text, start: $0.start, end: $0.end) }
             }
-            return ChunkResult(text: shown, isPartial: true, totalMs: step.stepWallSeconds * 1_000)
+            let pausePass = step.pausePass.flatMap {
+                pausePassGate.take(
+                    stepIndex: step.stepIndex,
+                    liveText: $0.liveText,
+                    revisedText: $0.revisedText,
+                    characterStart: $0.startOffset,
+                    characterSettledPrefix: $0.settledPrefixLength,
+                    durationMs: $0.durationMs
+                )
+            }
+            return ChunkResult(
+                text: shown, isPartial: true, totalMs: step.stepWallSeconds * 1_000,
+                pausePass: pausePass
+            )
         } catch {
             fputs("[Cohere] live step failed; keeping the live text: \(error.localizedDescription)\n", stderr)
             return ChunkResult(text: shown, isPartial: true)
@@ -137,6 +152,31 @@ final class CohereKitLiveSession: LiveTranscriptionSession, @unchecked Sendable 
     private func record(_ hint: SpeechActivityHint?) {
         guard let hint else { return }
         hintedSpeech = (hintedSpeech ?? false) || hint.hasSpeech
+    }
+}
+
+/// Surfaces each CohereKit step's pause pass once. A processChunk call that makes
+/// no new step repeats the last step result with the same step index.
+struct CoherePausePassGate {
+    private var lastStepIndex = -1
+
+    mutating func take(
+        stepIndex: Int,
+        liveText: String,
+        revisedText: String,
+        characterStart: Int,
+        characterSettledPrefix: Int,
+        durationMs: Double
+    ) -> LivePausePass? {
+        guard stepIndex != lastStepIndex else { return nil }
+        lastStepIndex = stepIndex
+        return LivePausePass(
+            liveText: liveText,
+            revisedText: revisedText,
+            characterStart: characterStart,
+            characterSettledPrefix: characterSettledPrefix,
+            durationMs: durationMs
+        )
     }
 }
 

@@ -1,3 +1,4 @@
+import DictationCore
 import Foundation
 import NativeASR
 import YuwpRealtimeSupport
@@ -26,7 +27,7 @@ protocol RealtimeASRServing: AnyObject, Sendable {
     /// Why items cannot run live on `model` (`transcription.yuwp_live`); nil when they can.
     func liveRefusal(model: String?) -> String?
     func feedRealtimeItem(_ sid: String, pcmData: Data) -> RealtimeFeedResult?
-    func stop(_ sid: String) -> [String: Any]?
+    func stop(_ sid: String) -> ASRStreamWire.Update?
     @discardableResult func discard(_ sid: String) -> Bool
 }
 
@@ -432,7 +433,7 @@ final class RealtimeTranscriptionSession: RealtimeSocketSession, @unchecked Send
             abandon(job)
             return
         }
-        guard !job.failed, let sid = job.sessionID, let payload = backend.stop(sid) else {
+        guard !job.failed, let sid = job.sessionID, let update = backend.stop(sid) else {
             if let sid = job.sessionID { backend.discard(sid) }
             emit("conversation.item.input_audio_transcription.failed", [
                 "item_id": job.id,
@@ -444,12 +445,11 @@ final class RealtimeTranscriptionSession: RealtimeSocketSession, @unchecked Send
             ])
             return
         }
-        let transcript = payload["text"] as? String ?? ""
-        emitDelta(job, text: transcript)
+        emitDelta(job, text: update.text)
         emit("conversation.item.input_audio_transcription.completed", [
             "item_id": job.id,
             "content_index": 0,
-            "transcript": transcript,
+            "transcript": update.text,
             "usage": [
                 "type": "duration",
                 "seconds": Double(job.sampleCount) / Double(Self.sampleRate),

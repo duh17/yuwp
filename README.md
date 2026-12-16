@@ -143,7 +143,7 @@ Voice clients can ask the server to detect the end of speech with `stream_config
 - `trailing_silence_ms`: silence since speech last ended; 0 while speaking, absent before the first speech.
 - `speech_final`: true on exactly one feed response per utterance, once trailing silence reaches `endpointing_ms`. VAD scores the same chunks the ASR transcribes, so `text` in that response already covers the speech.
 
-Streams without `endpointing_ms` keep the old response shape.
+Streams without `endpointing_ms` keep the old response shape. Feed and stop responses may also add `pause_pass` (`live_text`, `revised_text`, `start_utf16`, `settled_prefix_utf16`); its offsets are UTF-16 code units into `text`.
 
 `GET /v1/realtime?intent=transcription` (WebSocket) serves an OpenAI Realtime GA transcription session, so Realtime clients can use Yuwp as a local speech-to-text backend:
 

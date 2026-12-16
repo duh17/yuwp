@@ -5,6 +5,7 @@ import Glibc
 #endif
 import ASRIPC
 import CohereASR
+import DictationCore
 import Foundation
 import MLX
 import NativeASR
@@ -174,6 +175,13 @@ private final class ManagedStreamingSession: @unchecked Sendable {
     /// The loaded model a realtime item runs live on instead of the live role, held
     /// for the session's lifetime.
     var liveLease: ASRModelLease?
+    /// Pause passes queued for the wire, whose single-slot limit is one
+    /// `pause_pass` per update: `pendingPausePass` goes out on the next update, a
+    /// second pass from the same feed waits in `deferredPausePass` for the update
+    /// after only while its revised text is still in the session text, and any
+    /// later pass in the same feed replaces or drops that waiting slot.
+    var pendingPausePass: DictationRevision?
+    var deferredPausePass: DictationRevision?
 
     init(
         session: any LiveTranscriptionSession,
@@ -531,7 +539,7 @@ final class StreamingSessionManager: @unchecked Sendable {
         return { [weak cohere] in cohere?.refreshResidency() }
     }
 
-    func feed(_ sid: String, pcmData: Data) -> [String: Any]? {
+    func feed(_ sid: String, pcmData: Data) -> ASRStreamWire.Update? {
         feedDecoding(sid, pcmData: pcmData)?.response
     }
 
@@ -539,11 +547,11 @@ final class StreamingSessionManager: @unchecked Sendable {
     /// chunk and `text` repeats the previous decode, so it is no new evidence.
     func feedRealtimeItem(_ sid: String, pcmData: Data) -> RealtimeFeedResult? {
         feedDecoding(sid, pcmData: pcmData).map {
-            RealtimeFeedResult(text: $0.response["text"] as? String ?? "", decodedChunks: $0.decodedChunks)
+            RealtimeFeedResult(text: $0.response.text, decodedChunks: $0.decodedChunks)
         }
     }
 
-    private func feedDecoding(_ sid: String, pcmData: Data) -> (response: [String: Any], decodedChunks: Int)? {
+    private func feedDecoding(_ sid: String, pcmData: Data) -> (response: ASRStreamWire.Update, decodedChunks: Int)? {
         guard let managedSession = sessionState(for: sid) else { return nil }
 
         return managedSession.gate.withActiveOperation {
@@ -581,6 +589,9 @@ final class StreamingSessionManager: @unchecked Sendable {
                 decodedChunks += 1
                 managedSession.preview.canonicalChunkProcessed(text: result.text)
                 if result.batchCorrected { batchCorrected = true }
+                if let pausePass = result.pausePass {
+                    recordPausePass(managedSession, pausePass, text: session.finalText())
+                }
                 processedChunksSinceCacheTrim += 1
                 if processedChunksSinceCacheTrim >= cacheTrimChunkInterval {
                     Self.trimMLXCache()
@@ -604,29 +615,37 @@ final class StreamingSessionManager: @unchecked Sendable {
             }
 
             attemptPreview(managedSession, sid: sid)
-            var response = transcriptPayload(
-                session: session,
-                kind: batchCorrected ? "segment_commit" : "partial",
-                isFinal: false,
-                batchCorrected: batchCorrected,
-                preview: managedSession.preview
-            )
             // Additive: the words committed since the previous response, timed by
             // the live model's own heads (Cohere Transcribe 2 only).
             let words = session.committedWords
+            var wordUpdate: [ASRStreamWire.Word]?
             if words.count > managedSession.reportedWordCount {
-                response["words"] = words[managedSession.reportedWordCount...].map {
-                    ["word": $0.word, "start": $0.start, "end": $0.end] as [String: Any]
+                wordUpdate = words[managedSession.reportedWordCount...].map {
+                    ASRStreamWire.Word(word: $0.word, start: $0.start, end: $0.end)
                 }
                 managedSession.reportedWordCount = words.count
             }
+            var speechActive: Bool?
+            var speechFinalValue: Bool?
+            var trailingSilenceMs: Int?
             if let endpoint = managedSession.endpoint {
-                response["speech_active"] = endpoint.speechActive
-                response["speech_final"] = speechFinal
-                if let silence = endpoint.trailingSilenceMs {
-                    response["trailing_silence_ms"] = silence
-                }
+                speechActive = endpoint.speechActive
+                speechFinalValue = speechFinal
+                trailingSilenceMs = endpoint.trailingSilenceMs
             }
+            let pausePass = takePendingPausePass(managedSession, text: session.finalText())
+            let response = transcriptPayload(
+                session: session,
+                kind: batchCorrected ? .segmentCommit : .partial,
+                isFinal: false,
+                batchCorrected: batchCorrected,
+                preview: managedSession.preview,
+                words: wordUpdate,
+                speechActive: speechActive,
+                speechFinal: speechFinalValue,
+                trailingSilenceMs: trailingSilenceMs,
+                pausePass: pausePass
+            )
             return (response, decodedChunks)
         }
     }
@@ -675,10 +694,10 @@ final class StreamingSessionManager: @unchecked Sendable {
 #endif
     }
 
-    func stop(_ sid: String) -> [String: Any]? {
+    func stop(_ sid: String) -> ASRStreamWire.Update? {
         guard let managedSession = sessionState(for: sid) else { return nil }
 
-        let stopped = managedSession.gate.close { () -> (response: [String: Any], text: String, recording: Data?) in
+        let stopped = managedSession.gate.close { () -> (response: ASRStreamWire.Update, text: String, recording: Data?) in
             removeSession(sid, matching: managedSession)
             let pending = managedSession.pendingAudio.drain()
             let session = managedSession.session
@@ -697,16 +716,20 @@ final class StreamingSessionManager: @unchecked Sendable {
             }
             managedSession.batchRole?.endStopPass()
             let text = finished.text
-            var response = transcriptPayload(
-                session: session,
-                kind: "final",
-                isFinal: true,
-                batchCorrected: false
-            )
             // The model whose final pass produced the text; none when the live text stood.
+            var batchModel: String?
             if finished.stopPassAdopted, let ran = managedSession.batchRole?.stopPassModel {
-                response["batch_model"] = InstalledASRModel(descriptor: ran).id
+                batchModel = InstalledASRModel(descriptor: ran).id
             }
+            let pausePass = takePendingPausePass(managedSession, text: session.finalText())
+            let response = transcriptPayload(
+                session: session,
+                kind: .final,
+                isFinal: true,
+                batchCorrected: false,
+                batchModel: batchModel,
+                pausePass: pausePass
+            )
 #if YUWP_INTERNAL_DIAGNOSTICS
             log(
                 "PERF sid=\(sid) stop_skip_provisional=\(finished.skippedProvisionalDecode ? 1 : 0) "
@@ -789,28 +812,81 @@ final class StreamingSessionManager: @unchecked Sendable {
         return sessions.isEmpty
     }
 
+    /// Converts one engine pause pass's Character offsets to UTF-16 once, through
+    /// `DictationRevision`, and queues it for the next update.
+    private func recordPausePass(
+        _ managedSession: ManagedStreamingSession,
+        _ pausePass: LivePausePass,
+        text: String
+    ) {
+        let revision = DictationRevision(
+            liveText: pausePass.liveText,
+            revisedText: pausePass.revisedText,
+            characterStart: pausePass.characterStart,
+            characterSettledPrefix: pausePass.characterSettledPrefix,
+            in: text,
+            durationMs: pausePass.durationMs
+        )
+        if managedSession.pendingPausePass == nil {
+            managedSession.pendingPausePass = revision
+        } else if text.contains(revision.revisedText) {
+            managedSession.deferredPausePass = revision
+        }
+    }
+
+    /// Takes the pause pass for the next update. The wire has one `pause_pass` slot:
+    /// a deferred second pass moves up only while its revised text is still in `text`.
+    private func takePendingPausePass(
+        _ managedSession: ManagedStreamingSession,
+        text: String
+    ) -> DictationRevision? {
+        let pass = managedSession.pendingPausePass
+        managedSession.pendingPausePass = managedSession.deferredPausePass
+        managedSession.deferredPausePass = nil
+        if let pending = managedSession.pendingPausePass, !text.contains(pending.revisedText) {
+            managedSession.pendingPausePass = nil
+        }
+        guard let pass, text.contains(pass.revisedText) else { return nil }
+        return pass
+    }
+
     private func transcriptPayload(
         session: any LiveTranscriptionSession,
-        kind: String,
+        kind: ASRStreamWire.UpdateKind,
         isFinal: Bool,
         batchCorrected: Bool,
-        preview: FirstPartialPreview? = nil
-    ) -> [String: Any] {
+        preview: FirstPartialPreview? = nil,
+        words: [ASRStreamWire.Word]? = nil,
+        speechActive: Bool? = nil,
+        speechFinal: Bool? = nil,
+        trailingSilenceMs: Int? = nil,
+        batchModel: String? = nil,
+        pausePass: DictationRevision? = nil
+    ) -> ASRStreamWire.Update {
         let canonicalText = session.finalText()
         let canonicalActiveText = isFinal ? "" : session.activeSegmentText()
         let visibleText = preview?.visibleText(canonicalText: canonicalText, isFinal: isFinal) ?? canonicalText
+        let visibleActive = isFinal
+            ? ""
+            : (preview?.visibleText(canonicalText: canonicalActiveText, isFinal: false) ?? canonicalActiveText)
         let showsPreview = !isFinal && canonicalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !visibleText.isEmpty
-        var response: [String: Any] = [
-            "text": visibleText,
-            "committed_text": session.committedSegmentText(),
-            "active_text": isFinal ? "" : (preview?.visibleText(canonicalText: canonicalActiveText, isFinal: false) ?? canonicalActiveText),
-            "update_kind": showsPreview ? "partial" : kind,
-            "is_final": isFinal,
-        ]
-        if showsPreview { response["batch_corrected"] = false }
-        else if batchCorrected { response["batch_corrected"] = true }
-        return response
+        var corrected: Bool?
+        if showsPreview { corrected = false } else if batchCorrected { corrected = true }
+        return ASRStreamWire.Update(
+            text: visibleText,
+            committedText: session.committedSegmentText(),
+            activeText: visibleActive,
+            updateKind: showsPreview ? .partial : kind,
+            isFinal: isFinal,
+            batchCorrected: corrected,
+            words: words,
+            speechActive: speechActive,
+            speechFinal: speechFinal,
+            trailingSilenceMs: trailingSilenceMs,
+            batchModel: batchModel,
+            pausePass: pausePass.map { ASRStreamWire.PausePass($0) }
+        )
     }
 
     func transcribeAudio(
@@ -1144,22 +1220,20 @@ private func readStdioFrame() -> StdioFrameReadResult {
     return .frame(ASRIPCFrame(metadata: metadata, binary: binary))
 }
 
-private func makeIPCResponse(id: UInt64, from payload: [String: Any]) -> ASRIPCResponse {
+func makeIPCResponse(id: UInt64, update: ASRStreamWire.Update) -> ASRIPCResponse {
     ASRIPCResponse(
         id: id,
         ok: true,
-        text: payload["text"] as? String,
-        committedText: payload["committed_text"] as? String,
-        activeText: payload["active_text"] as? String,
-        updateKind: payload["update_kind"] as? String,
-        batchCorrected: payload["batch_corrected"] as? Bool,
-        isFinal: payload["is_final"] as? Bool,
-        words: (payload["words"] as? [[String: Any]])?.compactMap { word in
-            guard let text = word["word"] as? String, let start = word["start"] as? Double,
-                  let end = word["end"] as? Double else { return nil }
-            return ASRIPCWord(word: text, start: start, end: end)
+        text: update.text,
+        committedText: update.committedText,
+        activeText: update.activeText,
+        updateKind: update.updateKind.rawValue,
+        batchCorrected: update.batchCorrected,
+        isFinal: update.isFinal,
+        words: update.words?.map {
+            ASRIPCWord(word: $0.word, start: $0.start, end: $0.end)
         },
-        batchModel: payload["batch_model"] as? String
+        batchModel: update.batchModel
     )
 }
 
@@ -1227,21 +1301,21 @@ func startStdioServer(
                     response = ASRIPCResponse(id: request.id, ok: false, error: "missing session_id")
                     break
                 }
-                guard let payload = mgr.feed(sid, pcmData: frame.binary) else {
+                guard let update = mgr.feed(sid, pcmData: frame.binary) else {
                     response = ASRIPCResponse(id: request.id, ok: false, error: "session not found")
                     break
                 }
-                response = makeIPCResponse(id: request.id, from: payload)
+                response = makeIPCResponse(id: request.id, update: update)
             case .stop:
                 guard let sid = request.sessionID else {
                     response = ASRIPCResponse(id: request.id, ok: false, error: "missing session_id")
                     break
                 }
-                guard let payload = mgr.stop(sid) else {
+                guard let update = mgr.stop(sid) else {
                     response = ASRIPCResponse(id: request.id, ok: false, error: "session not found")
                     break
                 }
-                response = makeIPCResponse(id: request.id, from: payload)
+                response = makeIPCResponse(id: request.id, update: update)
             case .discard:
                 guard let sid = request.sessionID else {
                     response = ASRIPCResponse(id: request.id, ok: false, error: "missing session_id")

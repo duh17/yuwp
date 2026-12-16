@@ -1,3 +1,4 @@
+import DictationCore
 import Foundation
 import NativeASR
 import YuwpRealtimeSupport
@@ -26,8 +27,8 @@ public protocol ASRServing: BatchTranscriptionServing, AnyObject, Sendable {
     /// manager ignores it when no live VAD is loaded. `model` may pick the
     /// stop-pass model; any value the server cannot use keeps the configured one.
     func create(language: String?, contextualStrings: [String], endpointingMs: Int?, model: String?) -> SessionCreateResult
-    func feed(_ sid: String, pcmData: Data) -> [String: Any]?
-    func stop(_ sid: String) -> [String: Any]?
+    func feed(_ sid: String, pcmData: Data) -> ASRStreamWire.Update?
+    func stop(_ sid: String) -> ASRStreamWire.Update?
     /// Drops a stream without the final pass or a saved recording. False if it is gone.
     @discardableResult func discard(_ sid: String) -> Bool
     func transcribeAudio(audio: [Float], language: String?, temperature: Float) throws -> TranscriptionResult
@@ -216,10 +217,10 @@ private func handleStreamRoute(_ req: HTTPRequest, path: String, context: ASRRou
 
     switch req.method {
     case "POST":
-        guard let result = context.manager.feed(sid, pcmData: req.body) else {
+        guard let update = context.manager.feed(sid, pcmData: req.body) else {
             return jsonResponse(status: 404, ["error": "session not found"])
         }
-        return jsonResponse(status: 200, result)
+        return streamUpdateResponse(update)
     case "DELETE":
         guard let query = requestQueryParameters(req.path) else {
             return jsonResponse(status: 400, ["error": "malformed query string"])
@@ -230,12 +231,24 @@ private func handleStreamRoute(_ req: HTTPRequest, path: String, context: ASRRou
             }
             return jsonResponse(status: 200, ["session_id": sid, "discarded": true])
         }
-        guard let result = context.manager.stop(sid) else {
+        guard let update = context.manager.stop(sid) else {
             return jsonResponse(status: 404, ["error": "session not found"])
         }
-        return jsonResponse(status: 200, result)
+        return streamUpdateResponse(update)
     default:
         return jsonResponse(status: 405, ["error": "method not allowed"])
+    }
+}
+
+private func streamUpdateResponse(_ update: ASRStreamWire.Update) -> HTTPResponse {
+    do {
+        let body = try JSONEncoder().encode(update)
+        return HTTPResponse(status: 200, contentType: "application/json", body: body)
+    } catch {
+        return errorResponse(
+            "Failed to encode stream update: \(error.localizedDescription)",
+            type: "server_error", status: 500, code: "encode_failed"
+        )
     }
 }
 

@@ -1,3 +1,4 @@
+import DictationCore
 import Foundation
 import Testing
 @testable import ASRServerSupport
@@ -127,7 +128,7 @@ struct ModelChoiceTests {
         #expect(before["cohere"]?["keep_loaded"] as? Bool == true)
         #expect(before["cohere"]?["loaded"] as? Bool == false)
         let sid = server.manager.create().sessionID
-        #expect(server.manager.stop(sid)?["text"] as? String == "from batch")
+        #expect(server.manager.stop(sid)?.text == "from batch")
         #expect(server.loads.names.isEmpty)
 
         server.manager.loadKeptModels()
@@ -419,8 +420,8 @@ struct ModelChoiceTests {
         _ = server.manager.feed(created.sessionID, pcmData: Data(repeating: 0, count: 640))
         let stopped = try #require(server.manager.stop(created.sessionID))
 
-        #expect(stopped["text"] as? String == "from cohere-transcribe-2-nano")
-        #expect(stopped["batch_model"] as? String == "cohere-transcribe-2-nano")
+        #expect(stopped.text == "from cohere-transcribe-2-nano")
+        #expect(stopped.batchModel == "cohere-transcribe-2-nano")
         #expect(server.loads.names == ["cohere-transcribe-2-nano"])
         #expect(server.batchModel.requests.isEmpty)
     }
@@ -435,8 +436,8 @@ struct ModelChoiceTests {
         let sid = server.manager.create(model: model).sessionID
         let stopped = try #require(server.manager.stop(sid))
 
-        #expect(stopped["text"] as? String == "from batch")
-        #expect(stopped["batch_model"] as? String == "batch")
+        #expect(stopped.text == "from batch")
+        #expect(stopped.batchModel == "batch")
         #expect(server.loads.names.isEmpty)
     }
 
@@ -446,7 +447,7 @@ struct ModelChoiceTests {
             language: nil, systemContext: "Vocabulary: Yuwp", model: "cohere-transcribe-2-nano", liveLanguages: nil
         ))
         let stopped = try #require(server.manager.stop(sid))
-        #expect(stopped["batch_model"] as? String == "cohere-transcribe-2-nano")
+        #expect(stopped.batchModel == "cohere-transcribe-2-nano")
     }
 
     /// A realtime session runs live only on a kept Cohere model: asking never loads one,
@@ -509,9 +510,9 @@ struct ModelChoiceTests {
         let server = TestServer(discovered: [], live: CorrectingLiveModel())
         let sid = server.manager.create().sessionID
         let fed = try #require(server.manager.feed(sid, pcmData: Data(count: 2 * ASRAudio.sampleRate * 2)))
-        #expect(fed["text"] as? String == "corrected by live")
+        #expect(fed.text == "corrected by live")
         let stopped = try #require(server.manager.stop(sid))
-        #expect(stopped["text"] as? String == "from batch")
+        #expect(stopped.text == "from batch")
     }
 
     /// A live model without prompt context (Cohere) cannot read a dictation's hints,
@@ -570,8 +571,8 @@ struct ModelChoiceTests {
         let server = TestServer(discovered: [nano()], loads: loads, live: try SeededLiveModel())
         let sid = server.manager.create(model: model).sessionID
         let stopped = try #require(server.manager.stop(sid))
-        #expect(stopped["text"] as? String == text)
-        #expect(stopped["batch_model"] as? String == batchModel)
+        #expect(stopped.text == text)
+        #expect(stopped.batchModel == batchModel)
     }
 
     /// A separate final model runs on every take, past the 12 s live-batch cap too,
@@ -583,8 +584,8 @@ struct ModelChoiceTests {
             discovered: [], batchReply: "short final", live: try SeededLiveModel(family: family, seconds: seconds)
         )
         let stopped = try #require(server.manager.stop(server.manager.create().sessionID))
-        #expect(stopped["text"] as? String == "short final")
-        #expect(stopped["batch_model"] as? String == "batch")
+        #expect(stopped.text == "short final")
+        #expect(stopped.batchModel == "batch")
     }
 
     /// A final model that returns nothing usable (blank, or only R2T2's language
@@ -595,8 +596,8 @@ struct ModelChoiceTests {
             discovered: [], batchReply: reply, live: try SeededLiveModel(family: family, seconds: 20)
         )
         let stopped = try #require(server.manager.stop(server.manager.create().sessionID))
-        #expect(stopped["text"] as? String == seededLiveText)
-        #expect(stopped["batch_model"] == nil)
+        #expect(stopped.text == seededLiveText)
+        #expect(stopped.batchModel == nil)
     }
 
     /// With the live model as the final pass, R2T2 keeps its rules: the pass runs only
@@ -611,7 +612,7 @@ struct ModelChoiceTests {
             discovered: [], batchIsLive: true, live: try SeededLiveModel(seconds: seconds, reply: reply)
         )
         let stopped = try #require(server.manager.stop(server.manager.create().sessionID))
-        #expect(stopped["text"] as? String == text)
+        #expect(stopped.text == text)
     }
 #endif
 }

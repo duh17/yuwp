@@ -1,3 +1,4 @@
+import DictationCore
 import Foundation
 import Testing
 @testable import ASRServerSupport
@@ -47,11 +48,14 @@ private final class FakeRealtimeBackend: RealtimeASRServing, @unchecked Sendable
         return RealtimeFeedResult(text: decoded, decodedChunks: 1)
     }
 
-    func stop(_ sid: String) -> [String: Any]? {
+    func stop(_ sid: String) -> ASRStreamWire.Update? {
         lock.lock(); defer { lock.unlock() }
         guard live.remove(sid) != nil else { return nil }
         stopped.append(sid)
-        return ["text": finalText]
+        return ASRStreamWire.Update(
+            text: finalText, committedText: finalText, activeText: "",
+            updateKind: .final, isFinal: true
+        )
     }
 
     func discard(_ sid: String) -> Bool {

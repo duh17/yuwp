@@ -147,6 +147,7 @@ hints of its own. `yuwp-asr dict add|remove|list|path [--json]` edits Yuwp's fil
 `stream_config.endpointing_ms` (0–5000) opts a stream into server endpointing: create returns
 `endpointing_applied` (true only with live VAD), and feed responses add `speech_active`,
 `trailing_silence_ms`, and one `speech_final` per utterance (`SpeechEndpointTracker`).
+Feed and stop updates may add `pause_pass` (`live_text`, `revised_text`, `start_utf16`, `settled_prefix_utf16`), whose offsets are UTF-16 code units into `text`.
 
 `/v1/realtime` speaks the OpenAI Realtime GA transcription-session wire (README has the event list).
 Each server-VAD or manual commit is one `StreamingSessionManager` session; the transcription `prompt`

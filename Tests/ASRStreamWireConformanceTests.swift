@@ -267,6 +267,264 @@ struct ASRStreamWireConformanceTests {
         #expect(secondUpdate.words == [ASRStreamWire.Word(word: "what", start: 3.04, end: 3.32)])
     }
 
+    @Test("Emoji pause_pass reaches the wire with UTF-16 offsets")
+    func emojiPausePassConforms() throws {
+        let schema = try loadSchema()
+        let live = WireLiveModel(name: "wire-pause-emoji")
+        let manager = StreamingSessionManager(transcriber: live, chunkSec: 0.2)
+        let context = makeContext(manager: manager, roles: ASRModelRoles(live: live.descriptor))
+
+        let create = routeRequest(
+            HTTPRequest(method: "POST", path: "/v1/audio/transcriptions/stream", headers: [:], body: Data()),
+            context: context
+        )
+        #expect(create.status == 200)
+        let created = try JSONDecoder().decode(ASRStreamWire.CreateResponse.self, from: create.body)
+        let feedPath = "/v1/audio/transcriptions/stream/\(created.sessionID)"
+        let chunk = Data(repeating: 0, count: 6_400)
+        let session = live.session
+
+        // Live text before the pause pass revises the finished segment.
+        session.committed = "👍 Great work on the blinker"
+        session.full = session.committed
+        let before = routeRequest(
+            HTTPRequest(method: "POST", path: feedPath, headers: [:], body: chunk), context: context
+        )
+        #expect(before.status == 200)
+        try schema.validate(before.body, as: "Update")
+
+        // 👍 is one Character and two UTF-16 code units; the segment starts after
+        // "👍 " (3 UTF-16 units) and settles at 27.
+        session.committed = "👍 Great work on the linker"
+        session.active = "next"
+        session.full = "👍 Great work on the linker next"
+        session.pausePass = LivePausePass(
+            liveText: "Great work on the blinker",
+            revisedText: "Great work on the linker",
+            characterStart: 2,
+            characterSettledPrefix: 26,
+            durationMs: 31
+        )
+        let feed = routeRequest(
+            HTTPRequest(method: "POST", path: feedPath, headers: [:], body: chunk), context: context
+        )
+        #expect(feed.status == 200)
+        let update = try JSONDecoder().decode(ASRStreamWire.Update.self, from: feed.body)
+        try schema.validate(feed.body, as: "Update")
+        #expect(update.text == "👍 Great work on the linker next")
+        #expect(update.committedText == "👍 Great work on the linker")
+        #expect(update.activeText == "next")
+        #expect(update.updateKind == .partial)
+        #expect(update.batchCorrected == nil)
+        #expect(update.pausePass == ASRStreamWire.PausePass(
+            liveText: "Great work on the blinker",
+            revisedText: "Great work on the linker",
+            startUTF16: 3,
+            settledPrefixUTF16: 27
+        ))
+
+        // The pass is emitted once, on the update for its step.
+        session.pausePass = nil
+        let next = routeRequest(
+            HTTPRequest(method: "POST", path: feedPath, headers: [:], body: chunk), context: context
+        )
+        let nextUpdate = try JSONDecoder().decode(ASRStreamWire.Update.self, from: next.body)
+        try schema.validate(next.body, as: "Update")
+        #expect(nextUpdate.pausePass == nil)
+    }
+
+    @Test("CJK pause_pass reaches the wire with UTF-16 offsets")
+    func cjkPausePassConforms() throws {
+        let schema = try loadSchema()
+        let live = WireLiveModel(name: "wire-pause-cjk")
+        let manager = StreamingSessionManager(transcriber: live, chunkSec: 0.2)
+        let context = makeContext(manager: manager, roles: ASRModelRoles(live: live.descriptor))
+
+        let create = routeRequest(
+            HTTPRequest(method: "POST", path: "/v1/audio/transcriptions/stream", headers: [:], body: Data()),
+            context: context
+        )
+        #expect(create.status == 200)
+        let created = try JSONDecoder().decode(ASRStreamWire.CreateResponse.self, from: create.body)
+        let feedPath = "/v1/audio/transcriptions/stream/\(created.sessionID)"
+        let chunk = Data(repeating: 0, count: 6_400)
+        let session = live.session
+
+        session.committed = "我们今天去测试接口"
+        session.full = session.committed
+        let before = routeRequest(
+            HTTPRequest(method: "POST", path: feedPath, headers: [:], body: chunk), context: context
+        )
+        #expect(before.status == 200)
+        try schema.validate(before.body, as: "Update")
+
+        // "我们今天" is 4 UTF-16 units; the settled prefix is 9.
+        session.committed = "我们今天去调试接口"
+        session.active = "然后继续"
+        session.full = "我们今天去调试接口然后继续"
+        session.pausePass = LivePausePass(
+            liveText: "去测试接口",
+            revisedText: "去调试接口",
+            characterStart: 4,
+            characterSettledPrefix: 9,
+            durationMs: 27
+        )
+        let feed = routeRequest(
+            HTTPRequest(method: "POST", path: feedPath, headers: [:], body: chunk), context: context
+        )
+        #expect(feed.status == 200)
+        let update = try JSONDecoder().decode(ASRStreamWire.Update.self, from: feed.body)
+        try schema.validate(feed.body, as: "Update")
+        #expect(update.text == "我们今天去调试接口然后继续")
+        #expect(update.committedText == "我们今天去调试接口")
+        #expect(update.activeText == "然后继续")
+        #expect(update.updateKind == .partial)
+        #expect(update.batchCorrected == nil)
+        #expect(update.pausePass == ASRStreamWire.PausePass(
+            liveText: "去测试接口",
+            revisedText: "去调试接口",
+            startUTF16: 4,
+            settledPrefixUTF16: 9
+        ))
+        session.pausePass = nil
+        let next = routeRequest(
+            HTTPRequest(method: "POST", path: feedPath, headers: [:], body: chunk), context: context
+        )
+        let nextUpdate = try JSONDecoder().decode(ASRStreamWire.Update.self, from: next.body)
+        try schema.validate(next.body, as: "Update")
+        #expect(nextUpdate.pausePass == nil)
+    }
+
+    @Test("A second pause pass in one feed waits for the next update")
+    func secondPausePassWaitsForNextUpdate() throws {
+        let schema = try loadSchema()
+        let live = WireLiveModel(name: "wire-pause-two")
+        let manager = StreamingSessionManager(transcriber: live, chunkSec: 0.2)
+        let context = makeContext(manager: manager, roles: ASRModelRoles(live: live.descriptor))
+
+        let create = routeRequest(
+            HTTPRequest(method: "POST", path: "/v1/audio/transcriptions/stream", headers: [:], body: Data()),
+            context: context
+        )
+        #expect(create.status == 200)
+        let created = try JSONDecoder().decode(ASRStreamWire.CreateResponse.self, from: create.body)
+        let feedPath = "/v1/audio/transcriptions/stream/\(created.sessionID)"
+        let chunk = Data(repeating: 0, count: 6_400)
+        let session = live.session
+
+        session.chunkSteps = [
+            (
+                full: "we saw the cat",
+                committed: "we saw",
+                active: "the cat",
+                pausePass: LivePausePass(
+                    liveText: "teh", revisedText: "the",
+                    characterStart: 7, characterSettledPrefix: 10, durationMs: 12
+                )
+            ),
+            (
+                full: "we saw the cat again",
+                committed: "we saw the cat",
+                active: "again",
+                pausePass: LivePausePass(
+                    liveText: "agen", revisedText: "again",
+                    characterStart: 15, characterSettledPrefix: 20, durationMs: 13
+                )
+            ),
+        ]
+        let feed = routeRequest(
+            HTTPRequest(method: "POST", path: feedPath, headers: [:], body: Data(repeating: 0, count: 12_800)),
+            context: context
+        )
+        #expect(feed.status == 200)
+        let update = try JSONDecoder().decode(ASRStreamWire.Update.self, from: feed.body)
+        try schema.validate(feed.body, as: "Update")
+        #expect(update.text == "we saw the cat again")
+        #expect(update.committedText == "we saw the cat")
+        #expect(update.activeText == "again")
+        #expect(update.pausePass == ASRStreamWire.PausePass(
+            liveText: "teh", revisedText: "the", startUTF16: 7, settledPrefixUTF16: 10
+        ))
+
+        // The second pass's revised text is still in the text, so it reaches the next update.
+        let next = routeRequest(
+            HTTPRequest(method: "POST", path: feedPath, headers: [:], body: chunk),
+            context: context
+        )
+        #expect(next.status == 200)
+        let nextUpdate = try JSONDecoder().decode(ASRStreamWire.Update.self, from: next.body)
+        try schema.validate(next.body, as: "Update")
+        #expect(nextUpdate.pausePass == ASRStreamWire.PausePass(
+            liveText: "agen", revisedText: "again", startUTF16: 15, settledPrefixUTF16: 20
+        ))
+
+        session.full = "we saw the cat again"
+        session.committed = "we saw the cat again"
+        session.active = ""
+        let after = routeRequest(
+            HTTPRequest(method: "POST", path: feedPath, headers: [:], body: chunk),
+            context: context
+        )
+        let afterUpdate = try JSONDecoder().decode(ASRStreamWire.Update.self, from: after.body)
+        #expect(afterUpdate.pausePass == nil)
+    }
+
+    @Test("A second pause pass is dropped when its revised text is not in the text")
+    func secondPausePassDroppedWhenRevisedTextMissing() throws {
+        let live = WireLiveModel(name: "wire-pause-drop")
+        let manager = StreamingSessionManager(transcriber: live, chunkSec: 0.2)
+        let context = makeContext(manager: manager, roles: ASRModelRoles(live: live.descriptor))
+
+        let create = routeRequest(
+            HTTPRequest(method: "POST", path: "/v1/audio/transcriptions/stream", headers: [:], body: Data()),
+            context: context
+        )
+        #expect(create.status == 200)
+        let created = try JSONDecoder().decode(ASRStreamWire.CreateResponse.self, from: create.body)
+        let feedPath = "/v1/audio/transcriptions/stream/\(created.sessionID)"
+        let chunk = Data(repeating: 0, count: 6_400)
+        let session = live.session
+
+        session.chunkSteps = [
+            (
+                full: "we saw the cat",
+                committed: "we saw",
+                active: "the cat",
+                pausePass: LivePausePass(
+                    liveText: "teh", revisedText: "the",
+                    characterStart: 7, characterSettledPrefix: 10, durationMs: 12
+                )
+            ),
+            (
+                full: "we saw the cat again",
+                committed: "we saw the cat",
+                active: "again",
+                pausePass: LivePausePass(
+                    liveText: "agen", revisedText: "gone",
+                    characterStart: 15, characterSettledPrefix: 20, durationMs: 13
+                )
+            ),
+        ]
+        let feed = routeRequest(
+            HTTPRequest(method: "POST", path: feedPath, headers: [:], body: Data(repeating: 0, count: 12_800)),
+            context: context
+        )
+        #expect(feed.status == 200)
+        let update = try JSONDecoder().decode(ASRStreamWire.Update.self, from: feed.body)
+        #expect(update.pausePass == ASRStreamWire.PausePass(
+            liveText: "teh", revisedText: "the", startUTF16: 7, settledPrefixUTF16: 10
+        ))
+
+        session.committed = "we saw the cat again"
+        session.active = ""
+        let next = routeRequest(
+            HTTPRequest(method: "POST", path: feedPath, headers: [:], body: chunk),
+            context: context
+        )
+        let nextUpdate = try JSONDecoder().decode(ASRStreamWire.Update.self, from: next.body)
+        #expect(nextUpdate.pausePass == nil)
+    }
+
     @Test("Endpointing feed payloads conform to the kit shape")
     func endpointingFeedPayloadsConform() throws {
         let schema = try loadSchema()
@@ -392,6 +650,30 @@ struct ASRStreamWireConformanceTests {
 
     // MARK: - 413
 
+    @Test("Realtime item feed and stop read the typed update text")
+    func realtimeItemFeedAndStopUseTypedUpdate() throws {
+        let live = WireLiveModel(name: "wire-realtime")
+        let manager = StreamingSessionManager(transcriber: live, chunkSec: 0.2)
+        let sid = try #require(manager.createRealtimeItem(
+            language: nil, systemContext: nil, model: nil, liveLanguages: nil
+        ))
+        let session = live.session
+        session.committed = "I want"
+        session.active = "to check"
+        session.full = "I want to check"
+        let chunk = Data(repeating: 0, count: 6_400)
+
+        let fed = try #require(manager.feedRealtimeItem(sid, pcmData: chunk))
+        #expect(fed.decodedChunks == 1)
+        #expect(fed.text == "I want to check")
+
+        session.stopResultText = "I want to check."
+        let stopped = try #require(manager.stop(sid))
+        #expect(stopped.text == "I want to check.")
+        #expect(stopped.updateKind == .final)
+        #expect(stopped.isFinal)
+    }
+
     @Test("The 413 payload-too-large response conforms to the kit error shape")
     func payloadTooLargeResponseConforms() throws {
         let schema = try loadSchema()
@@ -482,10 +764,23 @@ private final class WireLiveSession: LiveTranscriptionSession, @unchecked Sendab
     var words: [LiveWord] = []
     var stopPassAdopted = false
     var stopResultText = "wire final"
+    var pausePass: LivePausePass?
+    var chunkSteps: [(full: String, committed: String, active: String, pausePass: LivePausePass?)] = []
     var batch: (any BatchASRTranscriber)?
 
     func processChunk(_ audioChunk: [Float], speechHint: SpeechActivityHint?) -> ChunkResult {
-        ChunkResult(text: full, isPartial: true, batchCorrected: chunkBatchCorrected)
+        if !chunkSteps.isEmpty {
+            let step = chunkSteps.removeFirst()
+            full = step.full
+            committed = step.committed
+            active = step.active
+            return ChunkResult(text: full, isPartial: true, pausePass: step.pausePass)
+        }
+        let pass = pausePass
+        pausePass = nil
+        return ChunkResult(
+            text: full, isPartial: true, batchCorrected: chunkBatchCorrected, pausePass: pass
+        )
     }
 
     func committedSegmentText() -> String { committed }
@@ -527,7 +822,7 @@ private final class WireLiveSession: LiveTranscriptionSession, @unchecked Sendab
 
 /// The subset of JSON Schema the kit's `asr-stream` schema uses, matching the
 /// validator in YuwpKit's `ASRStreamWireFixtureTests`.
-private struct ASRStreamSchema {
+struct ASRStreamSchema {
     let defs: [String: Any]
 
     init(data: Data) throws {

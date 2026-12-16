@@ -1,0 +1,458 @@
+{
+  "sequences" : [
+    {
+      "name" : "qwen-partial-split-commit-final",
+      "steps" : [
+        {
+          "expected" : {
+            "active_text" : "And so my fellow",
+            "committed_text" : "",
+            "is_final" : false,
+            "text" : "And so my fellow",
+            "update_kind" : "partial"
+          },
+          "kind" : "feed",
+          "state" : {
+            "active_text" : "And so my fellow",
+            "batch_corrected" : false,
+            "committed_text" : "",
+            "stop_pass_adopted" : false,
+            "text" : "And so my fellow"
+          }
+        },
+        {
+          "expected" : {
+            "active_text" : "ask not",
+            "committed_text" : "And so my fellow Americans",
+            "is_final" : false,
+            "text" : "And so my fellow Americans ask not",
+            "update_kind" : "partial",
+            "words" : [
+              {
+                "end" : 2.7200000000000002,
+                "start" : 2.3999999999999999,
+                "word" : "ask"
+              },
+              {
+                "end" : 3.04,
+                "start" : 2.7200000000000002,
+                "word" : "not"
+              }
+            ]
+          },
+          "kind" : "feed",
+          "state" : {
+            "active_text" : "ask not",
+            "batch_corrected" : false,
+            "committed_text" : "And so my fellow Americans",
+            "stop_pass_adopted" : false,
+            "text" : "And so my fellow Americans ask not",
+            "words" : [
+              {
+                "end" : 2.7200000000000002,
+                "start" : 2.3999999999999999,
+                "word" : "ask"
+              },
+              {
+                "end" : 3.04,
+                "start" : 2.7200000000000002,
+                "word" : "not"
+              }
+            ]
+          }
+        },
+        {
+          "expected" : {
+            "active_text" : "ask not",
+            "committed_text" : "And so my fellow Americans",
+            "is_final" : false,
+            "text" : "And so my fellow Americans ask not",
+            "update_kind" : "partial",
+            "words" : [
+              {
+                "end" : 3.3199999999999998,
+                "start" : 3.04,
+                "word" : "what"
+              }
+            ]
+          },
+          "kind" : "feed",
+          "state" : {
+            "active_text" : "ask not",
+            "batch_corrected" : false,
+            "committed_text" : "And so my fellow Americans",
+            "stop_pass_adopted" : false,
+            "text" : "And so my fellow Americans ask not",
+            "words" : [
+              {
+                "end" : 2.7200000000000002,
+                "start" : 2.3999999999999999,
+                "word" : "ask"
+              },
+              {
+                "end" : 3.04,
+                "start" : 2.7200000000000002,
+                "word" : "not"
+              },
+              {
+                "end" : 3.3199999999999998,
+                "start" : 3.04,
+                "word" : "what"
+              }
+            ]
+          }
+        },
+        {
+          "expected" : {
+            "active_text" : "",
+            "batch_corrected" : true,
+            "committed_text" : "And so my fellow Americans, ask not what your country can do for you.",
+            "is_final" : false,
+            "text" : "And so my fellow Americans, ask not what your country can do for you.",
+            "update_kind" : "segment_commit"
+          },
+          "kind" : "feed",
+          "state" : {
+            "active_text" : "",
+            "batch_corrected" : true,
+            "committed_text" : "And so my fellow Americans, ask not what your country can do for you.",
+            "stop_pass_adopted" : false,
+            "text" : "And so my fellow Americans, ask not what your country can do for you.",
+            "words" : [
+              {
+                "end" : 2.7200000000000002,
+                "start" : 2.3999999999999999,
+                "word" : "ask"
+              },
+              {
+                "end" : 3.04,
+                "start" : 2.7200000000000002,
+                "word" : "not"
+              },
+              {
+                "end" : 3.3199999999999998,
+                "start" : 3.04,
+                "word" : "what"
+              }
+            ]
+          }
+        },
+        {
+          "expected" : {
+            "active_text" : "Ask what you can do for your country.",
+            "committed_text" : "And so my fellow Americans, ask not what your country can do for you.",
+            "is_final" : false,
+            "text" : "And so my fellow Americans, ask not what your country can do for you. Ask what you can do for your country.",
+            "update_kind" : "partial",
+            "words" : [
+              {
+                "end" : 4.2400000000000002,
+                "start" : 4,
+                "word" : "Ask"
+              }
+            ]
+          },
+          "kind" : "feed",
+          "state" : {
+            "active_text" : "Ask what you can do for your country.",
+            "batch_corrected" : false,
+            "committed_text" : "And so my fellow Americans, ask not what your country can do for you.",
+            "stop_pass_adopted" : false,
+            "text" : "And so my fellow Americans, ask not what your country can do for you. Ask what you can do for your country.",
+            "words" : [
+              {
+                "end" : 2.7200000000000002,
+                "start" : 2.3999999999999999,
+                "word" : "ask"
+              },
+              {
+                "end" : 3.04,
+                "start" : 2.7200000000000002,
+                "word" : "not"
+              },
+              {
+                "end" : 3.3199999999999998,
+                "start" : 3.04,
+                "word" : "what"
+              },
+              {
+                "end" : 4.2400000000000002,
+                "start" : 4,
+                "word" : "Ask"
+              }
+            ]
+          }
+        },
+        {
+          "expected" : {
+            "active_text" : "",
+            "committed_text" : "And so my fellow Americans, ask not what your country can do for you. Ask what you can do for your country.",
+            "is_final" : true,
+            "text" : "And so my fellow Americans, ask not what your country can do for you. Ask what you can do for your country.",
+            "update_kind" : "final"
+          },
+          "kind" : "stop",
+          "state" : {
+            "active_text" : "",
+            "batch_corrected" : false,
+            "committed_text" : "And so my fellow Americans, ask not what your country can do for you. Ask what you can do for your country.",
+            "stop_pass_adopted" : false,
+            "text" : "And so my fellow Americans, ask not what your country can do for you. Ask what you can do for your country."
+          }
+        }
+      ]
+    },
+    {
+      "name" : "cohere-revision-emoji-final",
+      "steps" : [
+        {
+          "expected" : {
+            "active_text" : "",
+            "committed_text" : "👍 Great work on the blinker",
+            "is_final" : false,
+            "text" : "👍 Great work on the blinker",
+            "update_kind" : "partial"
+          },
+          "kind" : "feed",
+          "state" : {
+            "active_text" : "",
+            "batch_corrected" : false,
+            "committed_text" : "👍 Great work on the blinker",
+            "stop_pass_adopted" : false,
+            "text" : "👍 Great work on the blinker"
+          }
+        },
+        {
+          "expected" : {
+            "active_text" : "next",
+            "committed_text" : "👍 Great work on the linker",
+            "is_final" : false,
+            "text" : "👍 Great work on the linker next",
+            "update_kind" : "partial"
+          },
+          "kind" : "feed",
+          "state" : {
+            "active_text" : "next",
+            "batch_corrected" : false,
+            "committed_text" : "👍 Great work on the linker",
+            "stop_pass_adopted" : false,
+            "text" : "👍 Great work on the linker next"
+          }
+        },
+        {
+          "expected" : {
+            "active_text" : "",
+            "committed_text" : "👍 Great work on the linker next",
+            "is_final" : true,
+            "text" : "👍 Great work on the linker next",
+            "update_kind" : "final"
+          },
+          "kind" : "stop",
+          "state" : {
+            "active_text" : "",
+            "batch_corrected" : false,
+            "committed_text" : "👍 Great work on the linker next",
+            "stop_pass_adopted" : false,
+            "text" : "👍 Great work on the linker next"
+          }
+        }
+      ]
+    },
+    {
+      "name" : "cohere-revision-cjk-final",
+      "steps" : [
+        {
+          "expected" : {
+            "active_text" : "",
+            "committed_text" : "我们今天去测试接口",
+            "is_final" : false,
+            "text" : "我们今天去测试接口",
+            "update_kind" : "partial"
+          },
+          "kind" : "feed",
+          "state" : {
+            "active_text" : "",
+            "batch_corrected" : false,
+            "committed_text" : "我们今天去测试接口",
+            "stop_pass_adopted" : false,
+            "text" : "我们今天去测试接口"
+          }
+        },
+        {
+          "expected" : {
+            "active_text" : "然后继续",
+            "committed_text" : "我们今天去调试接口",
+            "is_final" : false,
+            "text" : "我们今天去调试接口然后继续",
+            "update_kind" : "partial"
+          },
+          "kind" : "feed",
+          "state" : {
+            "active_text" : "然后继续",
+            "batch_corrected" : false,
+            "committed_text" : "我们今天去调试接口",
+            "stop_pass_adopted" : false,
+            "text" : "我们今天去调试接口然后继续"
+          }
+        },
+        {
+          "expected" : {
+            "active_text" : "",
+            "committed_text" : "我们今天去调试接口然后继续",
+            "is_final" : true,
+            "text" : "我们今天去调试接口然后继续",
+            "update_kind" : "final"
+          },
+          "kind" : "stop",
+          "state" : {
+            "active_text" : "",
+            "batch_corrected" : false,
+            "committed_text" : "我们今天去调试接口然后继续",
+            "stop_pass_adopted" : false,
+            "text" : "我们今天去调试接口然后继续"
+          }
+        }
+      ]
+    },
+    {
+      "name" : "cohere-resumed-step-pause-pass",
+      "steps" : [
+        {
+          "expected" : {
+            "active_text" : "",
+            "committed_text" : "so I think that",
+            "is_final" : false,
+            "text" : "so I think that",
+            "update_kind" : "partial"
+          },
+          "kind" : "feed",
+          "state" : {
+            "active_text" : "",
+            "batch_corrected" : false,
+            "committed_text" : "so I think that",
+            "stop_pass_adopted" : false,
+            "text" : "so I think that"
+          }
+        },
+        {
+          "expected" : {
+            "active_text" : "that we should",
+            "committed_text" : "so I think",
+            "is_final" : false,
+            "pause_pass" : {
+              "live_text" : "so I think that",
+              "revised_text" : "so I think",
+              "settled_prefix_utf16" : 10,
+              "start_utf16" : 0
+            },
+            "text" : "so I think that we should",
+            "update_kind" : "partial"
+          },
+          "kind" : "feed",
+          "state" : {
+            "active_text" : "that we should",
+            "batch_corrected" : false,
+            "committed_text" : "so I think",
+            "pause_pass" : {
+              "character_settled_prefix" : 10,
+              "character_start" : 0,
+              "duration_ms" : 24,
+              "live_text" : "so I think that",
+              "revised_text" : "so I think"
+            },
+            "stop_pass_adopted" : false,
+            "text" : "so I think that we should"
+          }
+        },
+        {
+          "expected" : {
+            "active_text" : "",
+            "committed_text" : "so I think that we should",
+            "is_final" : true,
+            "text" : "so I think that we should",
+            "update_kind" : "final"
+          },
+          "kind" : "stop",
+          "state" : {
+            "active_text" : "",
+            "batch_corrected" : false,
+            "committed_text" : "so I think that we should",
+            "stop_pass_adopted" : false,
+            "text" : "so I think that we should"
+          }
+        }
+      ]
+    },
+    {
+      "name" : "empty-steps-and-batch-adopted-stop",
+      "steps" : [
+        {
+          "expected" : {
+            "active_text" : "",
+            "committed_text" : "",
+            "is_final" : false,
+            "text" : "",
+            "update_kind" : "partial"
+          },
+          "kind" : "feed",
+          "state" : {
+            "active_text" : "",
+            "batch_corrected" : false,
+            "committed_text" : "",
+            "stop_pass_adopted" : false,
+            "text" : ""
+          }
+        },
+        {
+          "expected" : {
+            "active_text" : "Hello world.",
+            "committed_text" : "",
+            "is_final" : false,
+            "text" : "Hello world.",
+            "update_kind" : "partial",
+            "words" : [
+              {
+                "end" : 0.40000000000000002,
+                "start" : 0.16,
+                "word" : "Hello"
+              }
+            ]
+          },
+          "kind" : "feed",
+          "state" : {
+            "active_text" : "Hello world.",
+            "batch_corrected" : false,
+            "committed_text" : "",
+            "stop_pass_adopted" : false,
+            "text" : "Hello world.",
+            "words" : [
+              {
+                "end" : 0.40000000000000002,
+                "start" : 0.16,
+                "word" : "Hello"
+              }
+            ]
+          }
+        },
+        {
+          "expected" : {
+            "active_text" : "",
+            "batch_model" : "capture-batch",
+            "committed_text" : "Hello world.",
+            "is_final" : true,
+            "text" : "Hello world.",
+            "update_kind" : "final"
+          },
+          "kind" : "stop",
+          "state" : {
+            "active_text" : "",
+            "batch_corrected" : false,
+            "committed_text" : "Hello world.",
+            "stop_pass_adopted" : true,
+            "text" : "Hello world."
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -204,6 +204,8 @@ public struct ChunkResult: Sendable {
     public var batchCorrected: Bool = false
     public var encodeMs: Double = 0, prefillMs: Double = 0, decodeMs: Double = 0
     public var totalMs: Double = 0, reusePct: Double = 0
+    /// A pause-pass revision produced by this step, when the engine runs one.
+    public var pausePass: LivePausePass?
 
     /// Live sessions other than `StreamingSession` build their own chunk result.
     public init(
@@ -214,7 +216,8 @@ public struct ChunkResult: Sendable {
         prefillMs: Double = 0,
         decodeMs: Double = 0,
         totalMs: Double = 0,
-        reusePct: Double = 0
+        reusePct: Double = 0,
+        pausePass: LivePausePass? = nil
     ) {
         self.text = text
         self.isPartial = isPartial
@@ -224,6 +227,7 @@ public struct ChunkResult: Sendable {
         self.decodeMs = decodeMs
         self.totalMs = totalMs
         self.reusePct = reusePct
+        self.pausePass = pausePass
     }
 }
 

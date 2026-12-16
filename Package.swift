@@ -178,7 +178,7 @@ let package = Package(
         ),
         .target(
             name: "ASRServerSupport",
-            dependencies: ["NativeASR", "NemotronTranscribe", "CohereASR", "ASRIPC", "YuwpVocabulary", "YuwpModelCatalog", "YuwpRealtimeSupport"],
+            dependencies: ["NativeASR", "NemotronTranscribe", "CohereASR", "ASRIPC", "YuwpVocabulary", "YuwpModelCatalog", "YuwpRealtimeSupport", .product(name: "DictationCore", package: "yuwp-kit")],
             path: "Sources/ASRServerSupport"
         ),
         .executableTarget(

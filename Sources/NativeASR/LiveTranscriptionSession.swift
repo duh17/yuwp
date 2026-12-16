@@ -42,6 +42,31 @@ public struct LiveWord: Sendable, Equatable {
     }
 }
 
+/// A finished segment revised by a live pause pass. Offsets are Character offsets
+/// into the session's displayed text after the step that produced it; the server
+/// converts them to UTF-16 once, through `DictationRevision`.
+public struct LivePausePass: Sendable, Equatable {
+    public let liveText: String
+    public let revisedText: String
+    public let characterStart: Int
+    public let characterSettledPrefix: Int
+    public let durationMs: Double
+
+    public init(
+        liveText: String,
+        revisedText: String,
+        characterStart: Int,
+        characterSettledPrefix: Int,
+        durationMs: Double
+    ) {
+        self.liveText = liveText
+        self.revisedText = revisedText
+        self.characterStart = characterStart
+        self.characterSettledPrefix = characterSettledPrefix
+        self.durationMs = durationMs
+    }
+}
+
 /// A server's batch role for one session. While `runsSeparateStopModel` is true,
 /// the stop pass runs on a model other than the live model (a separate
 /// `--batch-model`, or one the session chose): it runs on every take whatever its
