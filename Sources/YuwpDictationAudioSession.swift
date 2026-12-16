@@ -32,6 +32,32 @@ struct EngineInputDeviceTarget: AudioInputDeviceTarget {
     }
 }
 
+/// Removes its `NotificationCenter` observer on explicit invalidation or `deinit`.
+private final class NotificationObserverToken: @unchecked Sendable {
+    private let lock = NSLock()
+    private let center: NotificationCenter
+    private var token: NSObjectProtocol?
+
+    init(center: NotificationCenter, token: NSObjectProtocol) {
+        self.center = center
+        self.token = token
+    }
+
+    func invalidate() {
+        lock.lock()
+        let token = self.token
+        self.token = nil
+        lock.unlock()
+        if let token {
+            center.removeObserver(token)
+        }
+    }
+
+    deinit {
+        invalidate()
+    }
+}
+
 /// Yuwp's audio session for `DictationAudio`: picks the configured input device on each
 /// attempt and reports mid-take route changes as Yuwp capture warnings.
 @MainActor
@@ -40,9 +66,14 @@ final class YuwpDictationAudioSession: DictationAudioSession {
     private let inputSelection: AudioInputSelection
     private let onWarning: @MainActor @Sendable (CaptureWarning) -> Void
     private let makeDeviceTarget: @MainActor (AVAudioEngine) -> any AudioInputDeviceTarget
+    private let notificationCenter: NotificationCenter
+    private let now: @MainActor () -> CFAbsoluteTime
 
-    private var routeObserver: NSObjectProtocol?
+    private var routeObserver: NotificationObserverToken?
+    private var isObservingRouteChanges = false
+    private var routeObservationID: UInt64 = 0
     private var startTime: CFAbsoluteTime = 0
+    private var preparedAvailableInputs: [AudioInputDeviceDescriptor]?
 
     private(set) var selectedDevice: AudioInputDeviceDescriptor?
 
@@ -52,12 +83,16 @@ final class YuwpDictationAudioSession: DictationAudioSession {
         onWarning: @escaping @MainActor @Sendable (CaptureWarning) -> Void = { _ in },
         makeDeviceTarget: @escaping @MainActor (AVAudioEngine) -> any AudioInputDeviceTarget = {
             EngineInputDeviceTarget(engine: $0)
-        }
+        },
+        notificationCenter: NotificationCenter = .default,
+        now: @escaping @MainActor () -> CFAbsoluteTime = { CFAbsoluteTimeGetCurrent() }
     ) {
         self.inputCatalog = inputCatalog
         self.inputSelection = inputSelection
         self.onWarning = onWarning
         self.makeDeviceTarget = makeDeviceTarget
+        self.notificationCenter = notificationCenter
+        self.now = now
     }
 
     func configure(_ engine: AVAudioEngine) throws {
@@ -68,7 +103,13 @@ final class YuwpDictationAudioSession: DictationAudioSession {
     /// Device selection alone, without an engine's notification center, for tests.
     func configure(target: any AudioInputDeviceTarget) throws {
         selectedDevice = nil
-        let availableInputs = inputCatalog.availableInputDevices()
+        let availableInputs: [AudioInputDeviceDescriptor]
+        if let cached = preparedAvailableInputs {
+            availableInputs = cached
+            preparedAvailableInputs = nil
+        } else {
+            availableInputs = inputCatalog.availableInputDevices()
+        }
         guard !availableInputs.isEmpty else {
             yuwpLog("No audio input device found — cannot start capture")
             throw DictationCaptureError.audioCaptureUnavailable
@@ -78,14 +119,23 @@ final class YuwpDictationAudioSession: DictationAudioSession {
 
     func prepareForCapture(_ format: DictationCaptureFormat) async throws -> DictationRouteInfo {
         // Fail before DictationMicrophone spends its retry/backoff on a missing input device.
-        if inputCatalog.availableInputDevices().isEmpty {
+        let availableInputs = inputCatalog.availableInputDevices()
+        guard !availableInputs.isEmpty else {
+            preparedAvailableInputs = nil
             yuwpLog("No audio input device found — cannot start capture")
             throw DictationCaptureError.audioCaptureUnavailable
         }
+        preparedAvailableInputs = availableInputs
         return DictationRouteInfo()
     }
 
+    /// Stamps the route-change grace period origin once `AVAudioEngine.start()` succeeds.
+    func markEngineStarted() {
+        startTime = now()
+    }
+
     func captureEnded() {
+        preparedAvailableInputs = nil
         removeRouteObserver()
     }
 
@@ -97,7 +147,6 @@ final class YuwpDictationAudioSession: DictationAudioSession {
         target: any AudioInputDeviceTarget,
         availableInputs: [AudioInputDeviceDescriptor]
     ) {
-        let requestedDevice = inputCatalog.resolve(inputSelection)
         let defaultDevice = availableInputs.first(where: \.isDefault) ?? availableInputs.first
 
         let targetDevice: AudioInputDeviceDescriptor?
@@ -105,7 +154,7 @@ final class YuwpDictationAudioSession: DictationAudioSession {
         case .systemDefault:
             targetDevice = defaultDevice
         case .device(let uid):
-            if let requestedDevice {
+            if let requestedDevice = availableInputs.first(where: { $0.uid == uid }) {
                 targetDevice = requestedDevice
             } else {
                 yuwpLog("Selected input device unavailable (\(uid)) — falling back to system default")
@@ -133,15 +182,20 @@ final class YuwpDictationAudioSession: DictationAudioSession {
 
     private func observeRouteChanges(of engine: AVAudioEngine) {
         removeRouteObserver()
-        startTime = CFAbsoluteTimeGetCurrent()
-        routeObserver = NotificationCenter.default.addObserver(
+        routeObservationID &+= 1
+        let observationID = routeObservationID
+        isObservingRouteChanges = true
+        startTime = now()
+        let token = notificationCenter.addObserver(
             forName: .AVAudioEngineConfigurationChange,
             object: engine,
             queue: nil
-        ) { [weak self, weak engine] _ in
-            Task { @MainActor [weak self, weak engine] in
-                guard let self, let engine, engine.isRunning else { return }
-                let elapsed = CFAbsoluteTimeGetCurrent() - self.startTime
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self,
+                      self.isObservingRouteChanges,
+                      self.routeObservationID == observationID else { return }
+                let elapsed = self.now() - self.startTime
                 guard let warning = CaptureWarningTracker.warningForRouteChange(elapsedSinceStart: elapsed) else {
                     yuwpLog("Audio route change ignored (startup, \(String(format: "%.1f", elapsed))s)")
                     return
@@ -149,12 +203,13 @@ final class YuwpDictationAudioSession: DictationAudioSession {
                 self.onWarning(warning)
             }
         }
+        routeObserver = NotificationObserverToken(center: notificationCenter, token: token)
     }
 
     private func removeRouteObserver() {
-        if let routeObserver {
-            NotificationCenter.default.removeObserver(routeObserver)
-            self.routeObserver = nil
-        }
+        isObservingRouteChanges = false
+        routeObservationID &+= 1
+        routeObserver?.invalidate()
+        routeObserver = nil
     }
 }
