@@ -100,7 +100,7 @@
       },
       "metadata": {
         "batch_model": "~/.cache/huggingface/hub/models--CohereLabs--cohere-transcribe-2.0/snapshots/48365bd792a8542f8a833ee468c261106a9dc80d",
-        "binary": "~/.config/oppi/worktrees/ZiMTM_cT/wt_subagent-worker-dictation-replay-Cf3KhFNB/.build/out/Products/Release/yuwp-asr",
+        "binary": ".build/out/Products/Release/yuwp-asr",
         "chunk_ms": 100,
         "config": "cohere-nano",
         "engine": "yuwp-stream",
@@ -9276,7 +9276,7 @@
       },
       "metadata": {
         "batch_model": "~/.cache/huggingface/hub/models--CohereLabs--cohere-transcribe-2.0/snapshots/48365bd792a8542f8a833ee468c261106a9dc80d",
-        "binary": "~/.config/oppi/worktrees/ZiMTM_cT/wt_subagent-worker-dictation-replay-Cf3KhFNB/.build/out/Products/Release/yuwp-asr",
+        "binary": ".build/out/Products/Release/yuwp-asr",
         "chunk_ms": 100,
         "config": "r2t2",
         "engine": "yuwp-stream",

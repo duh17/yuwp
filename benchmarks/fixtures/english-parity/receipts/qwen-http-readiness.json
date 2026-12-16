@@ -1,11 +1,11 @@
 {
   "command": [
-    "/Users/chenda/.config/oppi/worktrees/ZiMTM_cT/wt_feat-english-asr-parity-1pKFzkB2/.build/arm64-apple-macosx/release/yuwp-asr",
+    ".build/arm64-apple-macosx/release/yuwp-asr",
     "serve",
     "--model",
-    "/Users/chenda/.cache/huggingface/hub/models--mlx-community--Qwen3-ASR-1.7B-bf16/snapshots/e1f6c266914abc5a46e8756e02580f834a6cf8a7",
+    "~/.cache/huggingface/hub/models--mlx-community--Qwen3-ASR-1.7B-bf16/snapshots/e1f6c266914abc5a46e8756e02580f834a6cf8a7",
     "--batch-model",
-    "/Users/chenda/.cache/huggingface/hub/models--mlx-community--Qwen3-ASR-1.7B-bf16/snapshots/e1f6c266914abc5a46e8756e02580f834a6cf8a7",
+    "~/.cache/huggingface/hub/models--mlx-community--Qwen3-ASR-1.7B-bf16/snapshots/e1f6c266914abc5a46e8756e02580f834a6cf8a7",
     "--transport",
     "http",
     "--host",

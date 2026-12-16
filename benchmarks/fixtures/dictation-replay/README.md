@@ -28,8 +28,17 @@ a run of that setting alone would have written, under the label `<label>-<varian
 
 - `yuwp-master`: this checkout's release `yuwp-asr serve`, replayed through its
   own HTTP stream dictation route. `yuwp-stream/r2t2` is R2T2 8-bit live with the
-  Cohere 2B stop pass; `yuwp-stream/cohere-nano` is the experimental Cohere live
-  role (`YUWP_EXPERIMENTAL_LIVE_COHERE=1`) with the same stop pass.
+  Cohere 2B stop pass; `yuwp-stream/cohere-nano` was the then-experimental Cohere live
+  role on Yuwp's former MLX engine (`YUWP_EXPERIMENTAL_LIVE_COHERE=1`, both since replaced by
+  CohereKit) with the same stop pass.
+- `coherekit2-b-installed`, `coherekit2-n1-r2t2`, `coherekit2-n2-nano`, `coherekit2-n3-2b-rerun`
+  (and their `personal-` twins; personal N1 is `personal-coherekit2-n1-r2t2-rerun`, personal N3
+  `personal-coherekit2-n3-2b`): the CohereKit switch after its review fixes. N3 ran on the tip
+  with CohereKit `4daf72e3d`, the others before that bump. B is the installed Yuwp.app 0.4.0
+  (`--binary /Applications/Yuwp.app/Contents/MacOS/yuwp-asr`: R2T2 8-bit live, Cohere 2B stop
+  pass on the old MLX engine); N1-N3 are the branch with Cohere on CohereKit: R2T2 live, Cohere
+  Nano live and Cohere 2B live, all with the CohereKit 2B stop pass. `fleurs-28`, `pause-36`,
+  `zh-conversation` and `noise-only`, `--repeat 2`.
 - `oppi-main-404be4c71`: Oppi's phone pipeline (CohereBench `live`, clean mode,
   default speech gate) at oppi `main`.
 - `oppi-live-smooth-ecf484e1b`: the unlanded `cohere-live-smooth` candidate
