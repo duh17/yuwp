@@ -1,0 +1,3211 @@
+{
+  "created_at": "2026-12-16T22:43:07+00:00",
+  "engines": {
+    "oppi-cohere": {
+      "clips_public": [
+        {
+          "clip": "dict-pos-00",
+          "exact_hits": 1,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 2,
+          "misses": [
+            {
+              "heard": "opi",
+              "term": "Oppi"
+            }
+          ],
+          "source": "tts",
+          "stop_ms": 17.711997032165527,
+          "terms": 3
+        },
+        {
+          "clip": "dict-pos-01",
+          "exact_hits": 0,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [
+            {
+              "heard": "",
+              "term": "Yuwp"
+            }
+          ],
+          "source": "tts",
+          "stop_ms": 16.42894744873047,
+          "terms": 1
+        },
+        {
+          "clip": "dict-pos-02",
+          "exact_hits": 0,
+          "group": "synthetic",
+          "inserted_exact": {
+            "MLX": 2
+          },
+          "inserted_loose": {
+            "MLX": 1
+          },
+          "insertions_exact": 2,
+          "insertions_loose": 1,
+          "loose_hits": 1,
+          "misses": [
+            {
+              "heard": "oh mlx",
+              "term": "oMLX"
+            }
+          ],
+          "source": "tts",
+          "stop_ms": 20.79594135284424,
+          "terms": 2
+        },
+        {
+          "clip": "dict-pos-03",
+          "exact_hits": 0,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [
+            {
+              "heard": "co hear kit",
+              "term": "CohereKit"
+            },
+            {
+              "heard": "klanker farm",
+              "term": "clanker farm"
+            }
+          ],
+          "source": "tts",
+          "stop_ms": 17.769932746887207,
+          "terms": 2
+        },
+        {
+          "clip": "dict-pos-04",
+          "exact_hits": 0,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 1,
+          "misses": [
+            {
+              "heard": "ghosty",
+              "term": "Ghostty"
+            },
+            {
+              "heard": "herder",
+              "term": "Herdr"
+            }
+          ],
+          "source": "tts",
+          "stop_ms": 17.348051071166992,
+          "terms": 3
+        },
+        {
+          "clip": "dict-pos-05",
+          "exact_hits": 1,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 2,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 17.933011054992676,
+          "terms": 2
+        },
+        {
+          "clip": "dict-pos-06",
+          "exact_hits": 1,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 1,
+          "misses": [
+            {
+              "heard": "quen",
+              "term": "Qwen"
+            }
+          ],
+          "source": "tts",
+          "stop_ms": 16.468048095703125,
+          "terms": 2
+        },
+        {
+          "clip": "dict-pos-07",
+          "exact_hits": 0,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [
+            {
+              "heard": "gog",
+              "term": "Grok"
+            },
+            {
+              "heard": "elpis",
+              "term": "Opus"
+            }
+          ],
+          "source": "tts",
+          "stop_ms": 15.858054161071777,
+          "terms": 2
+        },
+        {
+          "clip": "dict-pos-08",
+          "exact_hits": 1,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 1,
+          "misses": [
+            {
+              "heard": "opi",
+              "term": "Oppi"
+            }
+          ],
+          "source": "tts",
+          "stop_ms": 16.490936279296875,
+          "terms": 2
+        },
+        {
+          "clip": "dict-pos-09",
+          "exact_hits": 0,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 1,
+          "misses": [
+            {
+              "heard": "awk",
+              "term": "AuK"
+            },
+            {
+              "heard": "jeff",
+              "term": "Jev"
+            }
+          ],
+          "source": "tts",
+          "stop_ms": 15.877962112426758,
+          "terms": 3
+        },
+        {
+          "clip": "dict-pos-10",
+          "exact_hits": 0,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 1,
+          "misses": [
+            {
+              "heard": "estra",
+              "term": "Astra"
+            }
+          ],
+          "source": "tts",
+          "stop_ms": 15.407085418701172,
+          "terms": 2
+        },
+        {
+          "clip": "dict-pos-11",
+          "exact_hits": 0,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [
+            {
+              "heard": "dumb 3",
+              "term": "Drama 3"
+            },
+            {
+              "heard": "ua2",
+              "term": "YuE2"
+            }
+          ],
+          "source": "tts",
+          "stop_ms": 17.60101318359375,
+          "terms": 2
+        },
+        {
+          "clip": "dict-pos-12",
+          "exact_hits": 0,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 2,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 17.0670747756958,
+          "terms": 2
+        },
+        {
+          "clip": "dict-pos-13",
+          "exact_hits": 0,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 2,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 17.13109016418457,
+          "terms": 2
+        },
+        {
+          "clip": "dict-pos-14",
+          "exact_hits": 1,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 1,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 17.28808879852295,
+          "terms": 1
+        },
+        {
+          "clip": "dict-pos-15",
+          "exact_hits": 1,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 2,
+          "misses": [
+            {
+              "heard": "opicore",
+              "term": "OppiCore"
+            }
+          ],
+          "source": "tts",
+          "stop_ms": 17.17400550842285,
+          "terms": 3
+        },
+        {
+          "clip": "dict-pos-16",
+          "exact_hits": 0,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 2,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 17.80402660369873,
+          "terms": 2
+        },
+        {
+          "clip": "dict-pos-17",
+          "exact_hits": 1,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 1,
+          "misses": [
+            {
+              "heard": "deep and fur",
+              "term": "DeepInfer"
+            }
+          ],
+          "source": "tts",
+          "stop_ms": 16.295909881591797,
+          "terms": 2
+        },
+        {
+          "clip": "dict-pos-18",
+          "exact_hits": 1,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 1,
+          "misses": [
+            {
+              "heard": "thable",
+              "term": "Fable"
+            }
+          ],
+          "source": "tts",
+          "stop_ms": 15.781998634338379,
+          "terms": 2
+        },
+        {
+          "clip": "dict-pos-19",
+          "exact_hits": 0,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 1,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 15.27392864227295,
+          "terms": 1
+        },
+        {
+          "clip": "dict-pos-20",
+          "exact_hits": 1,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 1,
+          "misses": [
+            {
+              "heard": "kaipu",
+              "term": "kypu"
+            }
+          ],
+          "source": "tts",
+          "stop_ms": 17.96901226043701,
+          "terms": 2
+        },
+        {
+          "clip": "dict-pos-21",
+          "exact_hits": 0,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 1,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 16.721010208129883,
+          "terms": 1
+        },
+        {
+          "clip": "dict-pos-22",
+          "exact_hits": 2,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 2,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 14.866948127746582,
+          "terms": 2
+        },
+        {
+          "clip": "dict-pos-23",
+          "exact_hits": 0,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 1,
+          "misses": [
+            {
+              "heard": "",
+              "term": "Yuwp"
+            }
+          ],
+          "source": "tts",
+          "stop_ms": 19.12105083465576,
+          "terms": 2
+        },
+        {
+          "clip": "dict-pos-24",
+          "exact_hits": 0,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [
+            {
+              "heard": "obi",
+              "term": "Oppi"
+            }
+          ],
+          "source": "tts",
+          "stop_ms": 15.418052673339844,
+          "terms": 1
+        },
+        {
+          "clip": "dict-pos-25",
+          "exact_hits": 0,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 1,
+          "misses": [
+            {
+              "heard": "you",
+              "term": "Yuwp"
+            }
+          ],
+          "source": "tts",
+          "stop_ms": 17.460107803344727,
+          "terms": 2
+        },
+        {
+          "clip": "dict-pos-26",
+          "exact_hits": 0,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [
+            {
+              "heard": "opi",
+              "term": "Oppi"
+            }
+          ],
+          "source": "tts",
+          "stop_ms": 16.15309715270996,
+          "terms": 1
+        },
+        {
+          "clip": "dict-pos-27",
+          "exact_hits": 0,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 1,
+          "misses": [
+            {
+              "heard": "herder",
+              "term": "Herdr"
+            },
+            {
+              "heard": "kai poo",
+              "term": "kypu"
+            }
+          ],
+          "source": "tts",
+          "stop_ms": 16.458988189697266,
+          "terms": 3
+        },
+        {
+          "clip": "dict-pos-28",
+          "exact_hits": 0,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 2,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 17.413973808288574,
+          "terms": 2
+        },
+        {
+          "clip": "dict-pos-29",
+          "exact_hits": 0,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [
+            {
+              "heard": "memlex",
+              "term": "MLX"
+            },
+            {
+              "heard": "memlex serve",
+              "term": "mlx serve"
+            }
+          ],
+          "source": "tts",
+          "stop_ms": 17.577052116394043,
+          "terms": 2
+        },
+        {
+          "clip": "dict-pos-30",
+          "exact_hits": 1,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 1,
+          "misses": [
+            {
+              "heard": "oppie",
+              "term": "Oppi"
+            },
+            {
+              "heard": "yoop",
+              "term": "Yuwp"
+            }
+          ],
+          "source": "tts",
+          "stop_ms": 15.725016593933105,
+          "terms": 3
+        },
+        {
+          "clip": "dict-pos-31",
+          "exact_hits": 1,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 1,
+          "misses": [
+            {
+              "heard": "qian",
+              "term": "Qwen"
+            }
+          ],
+          "source": "tts",
+          "stop_ms": 15.574932098388672,
+          "terms": 2
+        },
+        {
+          "clip": "dict-pos-32",
+          "exact_hits": 1,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 2,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 17.755985260009766,
+          "terms": 2
+        },
+        {
+          "clip": "dict-pos-33",
+          "exact_hits": 1,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 2,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 15.762925148010254,
+          "terms": 2
+        },
+        {
+          "clip": "dict-pos-34",
+          "exact_hits": 0,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 2,
+          "misses": [
+            {
+              "heard": "jeff",
+              "term": "Jev"
+            }
+          ],
+          "source": "tts",
+          "stop_ms": 16.307950019836426,
+          "terms": 3
+        },
+        {
+          "clip": "dict-pos-35",
+          "exact_hits": 2,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 2,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 14.98103141784668,
+          "terms": 2
+        },
+        {
+          "clip": "dict-pos-36",
+          "exact_hits": 0,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 2,
+          "misses": [
+            {
+              "heard": "opi",
+              "term": "Oppi"
+            }
+          ],
+          "source": "tts",
+          "stop_ms": 16.79706573486328,
+          "terms": 3
+        },
+        {
+          "clip": "dict-pos-37",
+          "exact_hits": 0,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [
+            {
+              "heard": "opticore",
+              "term": "OppiCore"
+            },
+            {
+              "heard": "uicad",
+              "term": "UIKit"
+            }
+          ],
+          "source": "tts",
+          "stop_ms": 16.55101776123047,
+          "terms": 2
+        },
+        {
+          "clip": "dict-pos-38",
+          "exact_hits": 2,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 3,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 17.312049865722656,
+          "terms": 3
+        },
+        {
+          "clip": "dict-pos-39",
+          "exact_hits": 1,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 2,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 14.947891235351562,
+          "terms": 2
+        },
+        {
+          "clip": "dict-pos-40",
+          "exact_hits": 0,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [
+            {
+              "heard": "ghosty",
+              "term": "Ghostty"
+            },
+            {
+              "heard": "upe",
+              "term": "Yuwp"
+            }
+          ],
+          "source": "tts",
+          "stop_ms": 15.20693302154541,
+          "terms": 2
+        },
+        {
+          "clip": "dict-pos-41",
+          "exact_hits": 1,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 2,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 16.53599739074707,
+          "terms": 2
+        },
+        {
+          "clip": "dict-pos-42",
+          "exact_hits": 0,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 3,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 16.510963439941406,
+          "terms": 3
+        },
+        {
+          "clip": "dict-pos-43",
+          "exact_hits": 0,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 2,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 17.010927200317383,
+          "terms": 2
+        },
+        {
+          "clip": "dict-pos-44",
+          "exact_hits": 1,
+          "group": "synthetic",
+          "inserted_exact": {
+            "MLX": 1
+          },
+          "inserted_loose": {
+            "MLX": 1
+          },
+          "insertions_exact": 1,
+          "insertions_loose": 1,
+          "loose_hits": 1,
+          "misses": [
+            {
+              "heard": "oh mlx",
+              "term": "oMLX"
+            }
+          ],
+          "source": "tts",
+          "stop_ms": 20.939946174621582,
+          "terms": 2
+        },
+        {
+          "clip": "dict-pos-45",
+          "exact_hits": 0,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [
+            {
+              "heard": "you yeah 2",
+              "term": "YuE2"
+            }
+          ],
+          "source": "tts",
+          "stop_ms": 17.729997634887695,
+          "terms": 1
+        },
+        {
+          "clip": "dict-pos-46",
+          "exact_hits": 2,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 3,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 15.411019325256348,
+          "terms": 3
+        },
+        {
+          "clip": "dict-pos-47",
+          "exact_hits": 0,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [
+            {
+              "heard": "oppy",
+              "term": "Oppi"
+            },
+            {
+              "heard": "co hear metal",
+              "term": "cohere-metal"
+            }
+          ],
+          "source": "tts",
+          "stop_ms": 17.248988151550293,
+          "terms": 2
+        },
+        {
+          "clip": "dict-pos-48",
+          "exact_hits": 0,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [
+            {
+              "heard": "ock",
+              "term": "AuK"
+            },
+            {
+              "heard": "coin",
+              "term": "Qwen"
+            }
+          ],
+          "source": "tts",
+          "stop_ms": 16.011953353881836,
+          "terms": 2
+        },
+        {
+          "clip": "dict-pos-49",
+          "exact_hits": 0,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [
+            {
+              "heard": "yuki",
+              "term": "Yuwp"
+            }
+          ],
+          "source": "tts",
+          "stop_ms": 16.180992126464844,
+          "terms": 1
+        },
+        {
+          "clip": "dict-neg-tts-00",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 16.311049461364746,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-tts-01",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 14.850020408630371,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-tts-02",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {
+            "Rex": 1
+          },
+          "inserted_loose": {},
+          "insertions_exact": 1,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 14.570951461791992,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-tts-03",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 15.469908714294434,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-tts-04",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 15.60509204864502,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-tts-05",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 14.077067375183105,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-tts-06",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 16.25692844390869,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-tts-07",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 14.629960060119629,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-tts-08",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 14.50204849243164,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-tts-09",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 14.690995216369629,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-tts-10",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 14.740943908691406,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-tts-11",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 15.808939933776855,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-tts-12",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 13.692975044250488,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-tts-13",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 16.080021858215332,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-tts-14",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 14.853954315185547,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-tts-15",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 17.796039581298828,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-tts-16",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 13.653993606567383,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-tts-17",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 14.53101634979248,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-tts-18",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 14.742016792297363,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-tts-19",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 15.53499698638916,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-tts-20",
+          "exact_hits": 0,
+          "group": "synthetic",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 1,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 14.053940773010254,
+          "terms": 1
+        },
+        {
+          "clip": "dict-neg-tts-21",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 14.544010162353516,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-tts-22",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 14.218926429748535,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-tts-23",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {
+            "Rex": 1
+          },
+          "inserted_loose": {},
+          "insertions_exact": 1,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 14.696002006530762,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-tts-24",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 15.066981315612793,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-tts-25",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 14.598965644836426,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-tts-26",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 14.139890670776367,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-tts-27",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "tts",
+          "stop_ms": 14.46390151977539,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-libri-1284-1180-0032",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "librispeech",
+          "stop_ms": 19.42300796508789,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-libri-1284-1180-0010",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "librispeech",
+          "stop_ms": 27.148962020874023,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-libri-1580-141083-0021",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "librispeech",
+          "stop_ms": 14.935016632080078,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-libri-1995-1837-0024",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "librispeech",
+          "stop_ms": 18.278002738952637,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-libri-1188-133604-0003",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "librispeech",
+          "stop_ms": 28.94306182861328,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-libri-4446-2275-0007",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "librispeech",
+          "stop_ms": 28.35404872894287,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-libri-1221-135767-0004",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "librispeech",
+          "stop_ms": 43.83695125579834,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-libri-1188-133604-0020",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "librispeech",
+          "stop_ms": 24.751901626586914,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-libri-1221-135766-0008",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "librispeech",
+          "stop_ms": 28.850913047790527,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-libri-7176-88083-0004",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "librispeech",
+          "stop_ms": 21.535038948059082,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-libri-1580-141084-0001",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "librispeech",
+          "stop_ms": 14.405012130737305,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-libri-1320-122617-0032",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "librispeech",
+          "stop_ms": 31.105995178222656,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-libri-7176-88083-0023",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "librispeech",
+          "stop_ms": 27.068018913269043,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-libri-260-123440-0010",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "librispeech",
+          "stop_ms": 23.79894256591797,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-libri-1089-134686-0002",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "librispeech",
+          "stop_ms": 20.57206630706787,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-libri-1221-135767-0009",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "librispeech",
+          "stop_ms": 35.08305549621582,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-libri-2300-131720-0012",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "librispeech",
+          "stop_ms": 29.832959175109863,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-libri-4446-2275-0026",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "librispeech",
+          "stop_ms": 19.21403408050537,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-libri-1188-133604-0016",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "librispeech",
+          "stop_ms": 35.55500507354736,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-libri-5142-33396-0061",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "librispeech",
+          "stop_ms": 15.277981758117676,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-libri-1089-134691-0025",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "librispeech",
+          "stop_ms": 23.018956184387207,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-libri-5142-36377-0004",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "librispeech",
+          "stop_ms": 19.79804039001465,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-libri-1089-134686-0006",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "librispeech",
+          "stop_ms": 26.59595012664795,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-libri-121-127105-0026",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "librispeech",
+          "stop_ms": 22.673964500427246,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-libri-1995-1837-0023",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "librispeech",
+          "stop_ms": 40.750980377197266,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-libri-3570-5695-0002",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "librispeech",
+          "stop_ms": 24.618029594421387,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-libri-1284-1181-0004",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "librispeech",
+          "stop_ms": 22.10104465484619,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-libri-8463-294828-0017",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "librispeech",
+          "stop_ms": 29.051899909973145,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-libri-1221-135767-0016",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "librispeech",
+          "stop_ms": 33.85210037231445,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-libri-7176-92135-0044",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "librispeech",
+          "stop_ms": 19.024014472961426,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-libri-4446-2271-0016",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "librispeech",
+          "stop_ms": 26.406049728393555,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-libri-1089-134686-0008",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "librispeech",
+          "stop_ms": 20.283102989196777,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-libri-1320-122612-0011",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "librispeech",
+          "stop_ms": 34.3400239944458,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-libri-5105-28240-0008",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "librispeech",
+          "stop_ms": 26.96406841278076,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-libri-1284-1181-0016",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "librispeech",
+          "stop_ms": 25.987982749938965,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-libri-121-127105-0005",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "librispeech",
+          "stop_ms": 21.636009216308594,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-libri-5142-33396-0048",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "librispeech",
+          "stop_ms": 18.103957176208496,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-libri-121-123859-0003",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "librispeech",
+          "stop_ms": 23.4830379486084,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-libri-1580-141083-0016",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "librispeech",
+          "stop_ms": 16.1740779876709,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-libri-2094-142345-0001",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "librispeech",
+          "stop_ms": 23.42808246612549,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-noise-only-cafeteria-demand-35dbfs",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "noise",
+          "stop_ms": 15.823006629943848,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-noise-only-cafeteria-demand-43dbfs",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "noise",
+          "stop_ms": 16.97099208831787,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-noise-only-cafeteria-demand-50dbfs",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "noise",
+          "stop_ms": 15.774011611938477,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-noise-only-office-demand-35dbfs",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "noise",
+          "stop_ms": 16.148090362548828,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-noise-only-office-demand-43dbfs",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "noise",
+          "stop_ms": 15.718936920166016,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-noise-only-office-demand-50dbfs",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "noise",
+          "stop_ms": 15.86604118347168,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-noise-only-room-brown-43dbfs",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "noise",
+          "stop_ms": 15.836000442504883,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-noise-only-room-pink-35dbfs",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "noise",
+          "stop_ms": 15.752911567687988,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-noise-only-room-pink-50dbfs",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "noise",
+          "stop_ms": 15.662074089050293,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-noise-only-street-demand-35dbfs",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "noise",
+          "stop_ms": 15.797972679138184,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-noise-only-street-demand-43dbfs",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "noise",
+          "stop_ms": 15.999913215637207,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-noise-only-street-demand-50dbfs",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "noise",
+          "stop_ms": 15.910983085632324,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-silence-5s",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "noise",
+          "stop_ms": 12.56108283996582,
+          "terms": 0
+        },
+        {
+          "clip": "dict-neg-silence-10s",
+          "exact_hits": 0,
+          "group": "negative",
+          "inserted_exact": {},
+          "inserted_loose": {},
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "loose_hits": 0,
+          "misses": [],
+          "source": "noise",
+          "stop_ms": 16.266942024230957,
+          "terms": 0
+        }
+      ],
+      "determinism": {
+        "clips": [],
+        "identical": null,
+        "repeat": 1
+      },
+      "engine": "oppi-cohere",
+      "groups": {
+        "negative": {
+          "audio_s": 590.4,
+          "cer": 0.0064,
+          "cer_errors": 35,
+          "cer_units": 5482,
+          "clips": 81,
+          "clips_with_insertion": 0,
+          "exact_hits": 0,
+          "final_empty": 14,
+          "final_ms_p50": 16.3,
+          "final_ms_p90": 29.1,
+          "insertions_exact": 2,
+          "insertions_loose": 0,
+          "insertions_per_clip": 0.0,
+          "insertions_per_hour_exact": 12.2,
+          "insertions_per_hour_loose": 0.0,
+          "loose_hits": 0,
+          "recall_exact": null,
+          "recall_loose": null,
+          "terms": 0,
+          "wer": 0.0154,
+          "wer_errors": 20,
+          "wer_units": 1302
+        },
+        "negative/librispeech": {
+          "audio_s": 358.3,
+          "cer": 0.0009,
+          "cer_errors": 4,
+          "cer_units": 4446,
+          "clips": 40,
+          "clips_with_insertion": 0,
+          "exact_hits": 0,
+          "final_empty": 0,
+          "final_ms_p50": 24.2,
+          "final_ms_p90": 35.1,
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "insertions_per_clip": 0.0,
+          "insertions_per_hour_exact": 0.0,
+          "insertions_per_hour_loose": 0.0,
+          "loose_hits": 0,
+          "recall_exact": null,
+          "recall_loose": null,
+          "terms": 0,
+          "wer": 0.0068,
+          "wer_errors": 7,
+          "wer_units": 1032
+        },
+        "negative/noise": {
+          "audio_s": 123.0,
+          "cer": null,
+          "cer_errors": 0,
+          "cer_units": 0,
+          "clips": 14,
+          "clips_with_insertion": 0,
+          "exact_hits": 0,
+          "final_empty": 14,
+          "final_ms_p50": 15.8,
+          "final_ms_p90": 16.3,
+          "insertions_exact": 0,
+          "insertions_loose": 0,
+          "insertions_per_clip": 0.0,
+          "insertions_per_hour_exact": 0.0,
+          "insertions_per_hour_loose": 0.0,
+          "loose_hits": 0,
+          "recall_exact": null,
+          "recall_loose": null,
+          "terms": 0,
+          "wer": null,
+          "wer_errors": 0,
+          "wer_units": 0
+        },
+        "negative/tts": {
+          "audio_s": 109.1,
+          "cer": 0.0299,
+          "cer_errors": 31,
+          "cer_units": 1036,
+          "clips": 27,
+          "clips_with_insertion": 0,
+          "exact_hits": 0,
+          "final_empty": 0,
+          "final_ms_p50": 14.7,
+          "final_ms_p90": 16.3,
+          "insertions_exact": 2,
+          "insertions_loose": 0,
+          "insertions_per_clip": 0.0,
+          "insertions_per_hour_exact": 66.0,
+          "insertions_per_hour_loose": 0.0,
+          "loose_hits": 0,
+          "recall_exact": null,
+          "recall_loose": null,
+          "terms": 0,
+          "wer": 0.0481,
+          "wer_errors": 13,
+          "wer_units": 270
+        },
+        "synthetic": {
+          "audio_s": 245.8,
+          "cer": 0.0396,
+          "cer_errors": 93,
+          "cer_units": 2349,
+          "clips": 51,
+          "clips_with_insertion": 2,
+          "exact_hits": 24,
+          "final_empty": 0,
+          "final_ms_p50": 16.5,
+          "final_ms_p90": 17.8,
+          "insertions_exact": 3,
+          "insertions_loose": 2,
+          "insertions_per_clip": 0.039,
+          "insertions_per_hour_exact": 43.9,
+          "insertions_per_hour_loose": 29.3,
+          "loose_hits": 60,
+          "recall_exact": 0.2308,
+          "recall_loose": 0.5769,
+          "terms": 104,
+          "wer": 0.1895,
+          "wer_errors": 101,
+          "wer_units": 533
+        }
+      },
+      "load": {
+        "after": {
+          "captured_at": "2026-12-16T22:42:55Z",
+          "gpu_processes": [
+            {
+              "command": "python",
+              "cpu": 0.1,
+              "pid": 1431
+            },
+            {
+              "command": "yuwp-asr",
+              "cpu": 0.0,
+              "pid": 22709
+            },
+            {
+              "command": "python",
+              "cpu": 0.0,
+              "pid": 40465
+            },
+            {
+              "command": "python",
+              "cpu": 0.0,
+              "pid": 40479
+            },
+            {
+              "command": "oMLX",
+              "cpu": 0.1,
+              "pid": 47893
+            },
+            {
+              "command": "omlx-server",
+              "cpu": 0.8,
+              "pid": 47912
+            },
+            {
+              "command": "python",
+              "cpu": 0.0,
+              "pid": 58675
+            },
+            {
+              "command": "python",
+              "cpu": 0.0,
+              "pid": 58687
+            }
+          ],
+          "load_avg": [
+            45.63,
+            48.7,
+            46.03
+          ]
+        },
+        "before": {
+          "captured_at": "2026-12-16T21:53:23Z",
+          "gpu_processes": [
+            {
+              "command": "python",
+              "cpu": 0.1,
+              "pid": 1431
+            },
+            {
+              "command": "yuwp-asr",
+              "cpu": 0.0,
+              "pid": 22709
+            },
+            {
+              "command": "python",
+              "cpu": 0.0,
+              "pid": 40465
+            },
+            {
+              "command": "python",
+              "cpu": 0.0,
+              "pid": 40479
+            },
+            {
+              "command": "oMLX",
+              "cpu": 4.4,
+              "pid": 47893
+            },
+            {
+              "command": "omlx-server",
+              "cpu": 1.4,
+              "pid": 47912
+            },
+            {
+              "command": "python",
+              "cpu": 0.0,
+              "pid": 58675
+            },
+            {
+              "command": "python",
+              "cpu": 0.0,
+              "pid": 58687
+            }
+          ],
+          "load_avg": [
+            2.23,
+            5.33,
+            10.15
+          ]
+        }
+      },
+      "metadata": {
+        "bench_args": [
+          "--final-auto-language"
+        ],
+        "build_cache": "miss",
+        "build_s": 22.5,
+        "chunk_ms": 100,
+        "chunk_ms_note": null,
+        "conversion_s": 1.6,
+        "engine": "oppi-cohere",
+        "export_s": 0.0,
+        "language": null,
+        "mode": "clean",
+        "model": "cohere-transcribe-2.0-nano (official snapshot, converted to nano8 in scratch)",
+        "preferred": [
+          "en",
+          "zh",
+          "ja"
+        ],
+        "preferred_note": null,
+        "ref": "fd25f97",
+        "sha": "fd25f977ceece6e1a926d19375ef1aebc58f1cc0",
+        "shards": [
+          {
+            "clips": 203,
+            "host": "local",
+            "lane": 0,
+            "seconds": 2905.5
+          },
+          {
+            "clips": 202,
+            "host": "local",
+            "lane": 1,
+            "seconds": 2905.5
+          }
+        ],
+        "snapshot": "~/.cache/huggingface/hub/models--CohereLabs--cohere-transcribe-2.0-nano/snapshots/5c711e69110b7a9759876fe2e1ad4d831ab7bdc8",
+        "speech_gate": "default (RMS 0.003, two-slice opening)",
+        "step_evidence": true,
+        "summary_final_source": "final_text",
+        "sweep": {
+          "run_s": 2928.4,
+          "variants": [
+            "base",
+            "w1",
+            "w2",
+            "w4",
+            "w8",
+            "w4b4",
+            "w8b4"
+          ]
+        },
+        "toolchain": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1) Target: arm64-apple-macosx27.3.0; Xcode 27.0 Build version 27A266a",
+        "variant": "base"
+      },
+      "params": {
+        "clips": 405,
+        "jobs": 2,
+        "repeat": 1,
+        "run_seconds": 418.3
+      },
+      "personal": {
+        "group": {
+          "audio_s": 8471.1,
+          "cer": 0.069,
+          "cer_errors": 2732,
+          "cer_units": 39613,
+          "clips": 273,
+          "clips_with_insertion": 17,
+          "exact_hits": 278,
+          "final_empty": 0,
+          "final_ms_p50": 47.7,
+          "final_ms_p90": 79.7,
+          "insertions_exact": 20,
+          "insertions_loose": 19,
+          "insertions_per_clip": 0.07,
+          "insertions_per_hour_exact": 8.5,
+          "insertions_per_hour_loose": 8.1,
+          "loose_hits": 318,
+          "recall_exact": 0.7809,
+          "recall_loose": 0.8933,
+          "terms": 356,
+          "wer": 0.0909,
+          "wer_errors": 835,
+          "wer_units": 9183
+        },
+        "terms_table": [
+          {
+            "count": 11,
+            "exact": 0,
+            "inserted_exact": 0,
+            "inserted_loose": 0,
+            "loose": 1,
+            "term": "Oppi"
+          },
+          {
+            "count": 98,
+            "exact": 87,
+            "inserted_exact": 10,
+            "inserted_loose": 9,
+            "loose": 90,
+            "term": "Pi"
+          },
+          {
+            "count": 6,
+            "exact": 0,
+            "inserted_exact": 0,
+            "inserted_loose": 0,
+            "loose": 0,
+            "term": "Herdr"
+          },
+          {
+            "count": 5,
+            "exact": 0,
+            "inserted_exact": 0,
+            "inserted_loose": 0,
+            "loose": 0,
+            "term": "Qwen"
+          },
+          {
+            "count": 28,
+            "exact": 26,
+            "inserted_exact": 2,
+            "inserted_loose": 0,
+            "loose": 26,
+            "term": "MLX"
+          },
+          {
+            "count": 3,
+            "exact": 0,
+            "inserted_exact": 0,
+            "inserted_loose": 0,
+            "loose": 1,
+            "term": "Yuwp"
+          },
+          {
+            "count": 31,
+            "exact": 30,
+            "inserted_exact": 2,
+            "inserted_loose": 2,
+            "loose": 30,
+            "term": "Opus"
+          },
+          {
+            "count": 2,
+            "exact": 0,
+            "inserted_exact": 0,
+            "inserted_loose": 0,
+            "loose": 1,
+            "term": "clanker farm"
+          },
+          {
+            "count": 1,
+            "exact": 0,
+            "inserted_exact": 0,
+            "inserted_loose": 0,
+            "loose": 0,
+            "term": "clanker"
+          },
+          {
+            "count": 1,
+            "exact": 0,
+            "inserted_exact": 0,
+            "inserted_loose": 0,
+            "loose": 0,
+            "term": "kypu"
+          },
+          {
+            "count": 1,
+            "exact": 0,
+            "inserted_exact": 0,
+            "inserted_loose": 0,
+            "loose": 0,
+            "term": "tailnet"
+          },
+          {
+            "count": 35,
+            "exact": 35,
+            "inserted_exact": 1,
+            "inserted_loose": 1,
+            "loose": 35,
+            "term": "Grok"
+          },
+          {
+            "count": 30,
+            "exact": 30,
+            "inserted_exact": 1,
+            "inserted_loose": 1,
+            "loose": 30,
+            "term": "Astra"
+          },
+          {
+            "count": 28,
+            "exact": 9,
+            "inserted_exact": 0,
+            "inserted_loose": 0,
+            "loose": 28,
+            "term": "UIKit"
+          },
+          {
+            "count": 25,
+            "exact": 23,
+            "inserted_exact": 0,
+            "inserted_loose": 0,
+            "loose": 25,
+            "term": "Fable"
+          },
+          {
+            "count": 19,
+            "exact": 19,
+            "inserted_exact": 1,
+            "inserted_loose": 1,
+            "loose": 19,
+            "term": "Rex"
+          },
+          {
+            "count": 9,
+            "exact": 8,
+            "inserted_exact": 1,
+            "inserted_loose": 1,
+            "loose": 9,
+            "term": "Claude"
+          },
+          {
+            "count": 6,
+            "exact": 6,
+            "inserted_exact": 0,
+            "inserted_loose": 0,
+            "loose": 6,
+            "term": "DeepSeek"
+          },
+          {
+            "count": 5,
+            "exact": 0,
+            "inserted_exact": 1,
+            "inserted_loose": 0,
+            "loose": 5,
+            "term": "SwiftUI"
+          },
+          {
+            "count": 4,
+            "exact": 2,
+            "inserted_exact": 1,
+            "inserted_loose": 0,
+            "loose": 4,
+            "term": "Tailscale"
+          },
+          {
+            "count": 2,
+            "exact": 2,
+            "inserted_exact": 0,
+            "inserted_loose": 0,
+            "loose": 2,
+            "term": "SQLite"
+          },
+          {
+            "count": 2,
+            "exact": 0,
+            "inserted_exact": 0,
+            "inserted_loose": 1,
+            "loose": 2,
+            "term": "mlx serve"
+          },
+          {
+            "count": 1,
+            "exact": 0,
+            "inserted_exact": 0,
+            "inserted_loose": 0,
+            "loose": 1,
+            "term": "Catalyst"
+          },
+          {
+            "count": 1,
+            "exact": 1,
+            "inserted_exact": 0,
+            "inserted_loose": 0,
+            "loose": 1,
+            "term": "Drama 3"
+          },
+          {
+            "count": 1,
+            "exact": 0,
+            "inserted_exact": 0,
+            "inserted_loose": 0,
+            "loose": 1,
+            "term": "OpenRouter"
+          },
+          {
+            "count": 1,
+            "exact": 0,
+            "inserted_exact": 0,
+            "inserted_loose": 0,
+            "loose": 1,
+            "term": "ds4"
+          },
+          {
+            "count": 0,
+            "exact": 0,
+            "inserted_exact": 0,
+            "inserted_loose": 2,
+            "loose": 0,
+            "term": "AuK"
+          },
+          {
+            "count": 0,
+            "exact": 0,
+            "inserted_exact": 0,
+            "inserted_loose": 1,
+            "loose": 0,
+            "term": "oMLX"
+          }
+        ]
+      },
+      "terms_public": [
+        {
+          "count": 7,
+          "exact": 0,
+          "heard": [
+            [
+              "opi",
+              4
+            ],
+            [
+              "obi",
+              1
+            ],
+            [
+              "oppie",
+              1
+            ],
+            [
+              "oppy",
+              1
+            ]
+          ],
+          "inserted_exact": 0,
+          "inserted_loose": 0,
+          "loose": 0,
+          "term": "Oppi"
+        },
+        {
+          "count": 6,
+          "exact": 0,
+          "heard": [
+            [
+              "(dropped)",
+              2
+            ],
+            [
+              "you",
+              1
+            ],
+            [
+              "yoop",
+              1
+            ],
+            [
+              "upe",
+              1
+            ],
+            [
+              "yuki",
+              1
+            ]
+          ],
+          "inserted_exact": 0,
+          "inserted_loose": 0,
+          "loose": 0,
+          "term": "Yuwp"
+        },
+        {
+          "count": 3,
+          "exact": 0,
+          "heard": [
+            [
+              "quen",
+              1
+            ],
+            [
+              "qian",
+              1
+            ],
+            [
+              "coin",
+              1
+            ]
+          ],
+          "inserted_exact": 0,
+          "inserted_loose": 0,
+          "loose": 0,
+          "term": "Qwen"
+        },
+        {
+          "count": 3,
+          "exact": 0,
+          "heard": [
+            [
+              "oh mlx",
+              2
+            ]
+          ],
+          "inserted_exact": 0,
+          "inserted_loose": 0,
+          "loose": 1,
+          "term": "oMLX"
+        },
+        {
+          "count": 2,
+          "exact": 0,
+          "heard": [
+            [
+              "awk",
+              1
+            ],
+            [
+              "ock",
+              1
+            ]
+          ],
+          "inserted_exact": 0,
+          "inserted_loose": 0,
+          "loose": 0,
+          "term": "AuK"
+        },
+        {
+          "count": 2,
+          "exact": 0,
+          "heard": [
+            [
+              "ghosty",
+              2
+            ]
+          ],
+          "inserted_exact": 0,
+          "inserted_loose": 0,
+          "loose": 0,
+          "term": "Ghostty"
+        },
+        {
+          "count": 2,
+          "exact": 0,
+          "heard": [
+            [
+              "herder",
+              2
+            ]
+          ],
+          "inserted_exact": 0,
+          "inserted_loose": 0,
+          "loose": 0,
+          "term": "Herdr"
+        },
+        {
+          "count": 2,
+          "exact": 0,
+          "heard": [
+            [
+              "jeff",
+              2
+            ]
+          ],
+          "inserted_exact": 0,
+          "inserted_loose": 0,
+          "loose": 0,
+          "term": "Jev"
+        },
+        {
+          "count": 2,
+          "exact": 0,
+          "heard": [
+            [
+              "opicore",
+              1
+            ],
+            [
+              "opticore",
+              1
+            ]
+          ],
+          "inserted_exact": 0,
+          "inserted_loose": 0,
+          "loose": 0,
+          "term": "OppiCore"
+        },
+        {
+          "count": 2,
+          "exact": 0,
+          "heard": [
+            [
+              "ua2",
+              1
+            ],
+            [
+              "you yeah 2",
+              1
+            ]
+          ],
+          "inserted_exact": 0,
+          "inserted_loose": 0,
+          "loose": 0,
+          "term": "YuE2"
+        },
+        {
+          "count": 2,
+          "exact": 0,
+          "heard": [
+            [
+              "kaipu",
+              1
+            ],
+            [
+              "kai poo",
+              1
+            ]
+          ],
+          "inserted_exact": 0,
+          "inserted_loose": 0,
+          "loose": 0,
+          "term": "kypu"
+        },
+        {
+          "count": 4,
+          "exact": 0,
+          "heard": [
+            [
+              "co hear metal",
+              1
+            ]
+          ],
+          "inserted_exact": 0,
+          "inserted_loose": 0,
+          "loose": 3,
+          "term": "cohere-metal"
+        },
+        {
+          "count": 3,
+          "exact": 0,
+          "heard": [
+            [
+              "co hear kit",
+              1
+            ]
+          ],
+          "inserted_exact": 0,
+          "inserted_loose": 0,
+          "loose": 2,
+          "term": "CohereKit"
+        },
+        {
+          "count": 2,
+          "exact": 1,
+          "heard": [
+            [
+              "estra",
+              1
+            ]
+          ],
+          "inserted_exact": 0,
+          "inserted_loose": 0,
+          "loose": 1,
+          "term": "Astra"
+        },
+        {
+          "count": 2,
+          "exact": 0,
+          "heard": [
+            [
+              "deep and fur",
+              1
+            ]
+          ],
+          "inserted_exact": 0,
+          "inserted_loose": 0,
+          "loose": 1,
+          "term": "DeepInfer"
+        },
+        {
+          "count": 2,
+          "exact": 1,
+          "heard": [
+            [
+              "dumb 3",
+              1
+            ]
+          ],
+          "inserted_exact": 0,
+          "inserted_loose": 0,
+          "loose": 1,
+          "term": "Drama 3"
+        },
+        {
+          "count": 2,
+          "exact": 1,
+          "heard": [
+            [
+              "thable",
+              1
+            ]
+          ],
+          "inserted_exact": 0,
+          "inserted_loose": 0,
+          "loose": 1,
+          "term": "Fable"
+        },
+        {
+          "count": 2,
+          "exact": 1,
+          "heard": [
+            [
+              "gog",
+              1
+            ]
+          ],
+          "inserted_exact": 0,
+          "inserted_loose": 0,
+          "loose": 1,
+          "term": "Grok"
+        },
+        {
+          "count": 2,
+          "exact": 1,
+          "heard": [
+            [
+              "memlex",
+              1
+            ]
+          ],
+          "inserted_exact": 3,
+          "inserted_loose": 2,
+          "loose": 1,
+          "term": "MLX"
+        },
+        {
+          "count": 2,
+          "exact": 1,
+          "heard": [
+            [
+              "elpis",
+              1
+            ]
+          ],
+          "inserted_exact": 0,
+          "inserted_loose": 0,
+          "loose": 1,
+          "term": "Opus"
+        },
+        {
+          "count": 2,
+          "exact": 0,
+          "heard": [
+            [
+              "uicad",
+              1
+            ]
+          ],
+          "inserted_exact": 0,
+          "inserted_loose": 0,
+          "loose": 1,
+          "term": "UIKit"
+        },
+        {
+          "count": 2,
+          "exact": 0,
+          "heard": [
+            [
+              "klanker farm",
+              1
+            ]
+          ],
+          "inserted_exact": 0,
+          "inserted_loose": 0,
+          "loose": 1,
+          "term": "clanker farm"
+        },
+        {
+          "count": 2,
+          "exact": 0,
+          "heard": [
+            [
+              "memlex serve",
+              1
+            ]
+          ],
+          "inserted_exact": 0,
+          "inserted_loose": 0,
+          "loose": 1,
+          "term": "mlx serve"
+        },
+        {
+          "count": 4,
+          "exact": 2,
+          "heard": [],
+          "inserted_exact": 0,
+          "inserted_loose": 0,
+          "loose": 4,
+          "term": "Tailscale"
+        },
+        {
+          "count": 3,
+          "exact": 3,
+          "heard": [],
+          "inserted_exact": 0,
+          "inserted_loose": 0,
+          "loose": 3,
+          "term": "Pi"
+        },
+        {
+          "count": 3,
+          "exact": 3,
+          "heard": [],
+          "inserted_exact": 2,
+          "inserted_loose": 0,
+          "loose": 3,
+          "term": "Rex"
+        },
+        {
+          "count": 2,
+          "exact": 1,
+          "heard": [],
+          "inserted_exact": 0,
+          "inserted_loose": 0,
+          "loose": 2,
+          "term": "Catalyst"
+        },
+        {
+          "count": 2,
+          "exact": 2,
+          "heard": [],
+          "inserted_exact": 0,
+          "inserted_loose": 0,
+          "loose": 2,
+          "term": "Claude"
+        },
+        {
+          "count": 2,
+          "exact": 2,
+          "heard": [],
+          "inserted_exact": 0,
+          "inserted_loose": 0,
+          "loose": 2,
+          "term": "DeepSeek"
+        },
+        {
+          "count": 2,
+          "exact": 1,
+          "heard": [],
+          "inserted_exact": 0,
+          "inserted_loose": 0,
+          "loose": 2,
+          "term": "Draw Things"
+        },
+        {
+          "count": 2,
+          "exact": 1,
+          "heard": [],
+          "inserted_exact": 0,
+          "inserted_loose": 0,
+          "loose": 2,
+          "term": "Fish Audio"
+        },
+        {
+          "count": 2,
+          "exact": 0,
+          "heard": [],
+          "inserted_exact": 0,
+          "inserted_loose": 0,
+          "loose": 2,
+          "term": "OpenCode Go"
+        },
+        {
+          "count": 2,
+          "exact": 0,
+          "heard": [],
+          "inserted_exact": 0,
+          "inserted_loose": 0,
+          "loose": 2,
+          "term": "OpenRouter"
+        },
+        {
+          "count": 2,
+          "exact": 1,
+          "heard": [],
+          "inserted_exact": 0,
+          "inserted_loose": 0,
+          "loose": 2,
+          "term": "SQLite"
+        },
+        {
+          "count": 2,
+          "exact": 0,
+          "heard": [],
+          "inserted_exact": 0,
+          "inserted_loose": 0,
+          "loose": 2,
+          "term": "SwiftUI"
+        },
+        {
+          "count": 2,
+          "exact": 0,
+          "heard": [],
+          "inserted_exact": 0,
+          "inserted_loose": 0,
+          "loose": 2,
+          "term": "TestFlight"
+        },
+        {
+          "count": 2,
+          "exact": 0,
+          "heard": [],
+          "inserted_exact": 0,
+          "inserted_loose": 0,
+          "loose": 2,
+          "term": "chaosdonkey"
+        },
+        {
+          "count": 2,
+          "exact": 0,
+          "heard": [],
+          "inserted_exact": 0,
+          "inserted_loose": 0,
+          "loose": 2,
+          "term": "codemode"
+        },
+        {
+          "count": 2,
+          "exact": 0,
+          "heard": [],
+          "inserted_exact": 0,
+          "inserted_loose": 0,
+          "loose": 2,
+          "term": "devdoc"
+        },
+        {
+          "count": 2,
+          "exact": 0,
+          "heard": [],
+          "inserted_exact": 0,
+          "inserted_loose": 0,
+          "loose": 2,
+          "term": "ds4"
+        },
+        {
+          "count": 2,
+          "exact": 0,
+          "heard": [],
+          "inserted_exact": 0,
+          "inserted_loose": 0,
+          "loose": 2,
+          "term": "tailnet"
+        },
+        {
+          "count": 2,
+          "exact": 0,
+          "heard": [],
+          "inserted_exact": 0,
+          "inserted_loose": 0,
+          "loose": 2,
+          "term": "wex"
+        },
+        {
+          "count": 1,
+          "exact": 1,
+          "heard": [],
+          "inserted_exact": 0,
+          "inserted_loose": 0,
+          "loose": 1,
+          "term": "Fish"
+        },
+        {
+          "count": 1,
+          "exact": 1,
+          "heard": [],
+          "inserted_exact": 0,
+          "inserted_loose": 0,
+          "loose": 1,
+          "term": "clanker"
+        }
+      ]
+    }
+  },
+  "host": {
+    "machine": "arm64",
+    "platform": "macOS-27.3-arm64-arm-64bit-Mach-O",
+    "python": "3.13.17"
+  },
+  "inputs": {
+    "clips": {
+      "path": "benchmarks/fixtures/dictation-replay/dict-terms/clips.jsonl",
+      "sha256": "9a83bcee83b9920eed9e9cf2f72d74ca3902d2e0d871cdc8ff37535196004843"
+    },
+    "dictionary": {
+      "path": "benchmarks/fixtures/dictation-replay/dict-terms/dictionary.txt",
+      "phrases": 44,
+      "sha256": "5c37b349436df4d5ce34e90215f74e971a131cd8f3ad08350155aa57ce4525df"
+    },
+    "group_clips": {
+      "negative": 81,
+      "personal": 273,
+      "synthetic": 51
+    },
+    "limit": null,
+    "personal_manifest_sha256": "8b4f6a21e0d06c371a4564c55646be8d3175abf16249cb47d82d5f28cea7f602"
+  },
+  "kind": "dict-terms",
+  "label": "dict-bias-fd25f97-base",
+  "schema_version": 1
+}
