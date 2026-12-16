@@ -35,7 +35,9 @@ never printed, logged, or written to outputs.
 
 Outputs under ``--out``: ``clips-<mode>.jsonl`` (git-ignored path: per-clip
 texts and scores), ``aggregate.json`` and ``report.md`` merged over the modes
-present in that directory.
+present in that directory. ``--include DIR`` adds another output directory's
+clip files to the aggregate (personal rows stay in their own directory);
+``--report-only`` rebuilds the aggregate and report without model calls.
 """
 
 from __future__ import annotations
@@ -579,11 +581,15 @@ def aggregate_group(records: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def example_rows(records: list[dict[str, Any]], *, limit: int = 12) -> list[dict[str, Any]]:
+def example_rows(records: list[dict[str, Any]], *, per_group: int = 2) -> list[dict[str, Any]]:
     examples: list[dict[str, Any]] = []
+    taken: dict[str, int] = {}
     for record in records:
         if record["group"] == "personal" or not record["meaning_errors"]:
             continue
+        if taken.get(record["group"], 0) >= per_group:
+            continue
+        taken[record["group"]] = taken.get(record["group"], 0) + 1
         examples.append({
             "group": record["group"],
             "clip": record["clip"],
@@ -593,8 +599,6 @@ def example_rows(records: list[dict[str, Any]], *, limit: int = 12) -> list[dict
             "reference": record["reference"][:240],
             "edits": record["meaning_errors"][:4],
         })
-        if len(examples) >= limit:
-            break
     return examples
 
 
@@ -761,6 +765,13 @@ def render_report(aggregate: dict[str, Any]) -> str:
                 f"{lat['p95_ms'] if lat['p95_ms'] is not None else '–'} | "
                 f"{lat['median_tokens_per_s'] if lat['median_tokens_per_s'] is not None else '–'} |"
             )
+    if any("personal" in mode["groups"] for mode in aggregate["modes"].values()):
+        lines += [
+            "",
+            ("`personal` references are Yuwp-server transcripts of the owner's takes, not human "
+             "verbatim transcripts: its WER measures agreement with that transcript, so a cleanup "
+             "that fixes a reference error counts as an error. Personal rows stay aggregate-only."),
+        ]
     lines += ["", "## Public meaning-error examples", ""]
     examples = []
     for mode in sorted(aggregate["modes"]):
@@ -768,7 +779,7 @@ def render_report(aggregate: dict[str, Any]) -> str:
     if not examples:
         lines.append("No public meaning-error clips in these modes.")
     else:
-        for example in examples[:8]:
+        for example in examples:
             edits = "; ".join(
                 f"{edit['kind']} {' '.join(edit['before']) or '(∅)'} → "
                 f"{' '.join(edit['after']) or '(∅)'}"
@@ -820,13 +831,20 @@ def merge_records(path: Path, records: list[dict[str, Any]]) -> list[dict[str, A
     return merged
 
 
-def build_aggregate(out_dir: Path, source_map: dict[str, Any],
+def build_aggregate(dirs: list[Path], source_map: dict[str, Any],
                     model: str, url: str, terms: list[str]) -> dict[str, Any]:
-    records_by_mode: dict[str, list[dict[str, Any]]] = {}
-    for path in sorted(out_dir.glob("clips-*.jsonl")):
-        mode = path.stem.removeprefix("clips-")
-        records = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
-        records_by_mode[mode] = records
+    """Aggregate every clips-<mode>.jsonl in ``dirs``; later dirs win on (group, clip)."""
+    by_mode: dict[str, dict[tuple[str, str], dict[str, Any]]] = {}
+    for directory in dirs:
+        for path in sorted(directory.glob("clips-*.jsonl")):
+            rows = by_mode.setdefault(path.stem.removeprefix("clips-"), {})
+            for line in path.read_text().splitlines():
+                if line.strip():
+                    row = json.loads(line)
+                    rows[(row["group"], row["clip"])] = row
+    records_by_mode = {
+        mode: [rows[key] for key in sorted(rows)] for mode, rows in by_mode.items()
+    }
     modes = aggregate_all(records_by_mode)
     present_groups = {group for mode in modes.values() for group in mode["groups"]}
     not_covered = {
@@ -872,6 +890,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, required=True, help="output directory")
     parser.add_argument("--dict-label", default=None,
                         help="dict-terms run label (default: dict-phase2b-base-auto, else dict-phase2-base)")
+    parser.add_argument(
+        "--include", type=Path, action="append", default=[],
+        help="another output directory whose clips-<mode>.jsonl join this aggregate and report "
+             "(read only; its per-clip rows are not copied)",
+    )
+    parser.add_argument("--report-only", action="store_true",
+                        help="skip model calls; rebuild aggregate.json and report.md from clip files")
     parser.add_argument("--url", default=DEFAULT_URL, help="oMLX OpenAI-compatible base URL")
     parser.add_argument("--model", default=DEFAULT_MODEL, help="oMLX model name")
     args = parser.parse_args(argv)
@@ -901,6 +926,12 @@ def main(argv: list[str] | None = None) -> int:
 
     data_root = resolve_root(None)
     terms = load_dictionary(DICT_PATH)
+    out_dir = args.out.expanduser().resolve()
+    dirs = [out_dir, *(path.expanduser().resolve() for path in args.include)]
+    if args.report_only:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        write_aggregate(out_dir, dirs, {}, args.model, args.url, terms)
+        return 0
     clips = load_clips(data_root, groups, sets_set, args.dict_label)
     if not clips:
         raise SystemExit("no clips selected")
@@ -914,7 +945,6 @@ def main(argv: list[str] | None = None) -> int:
             "run_label": clip.get("run_label"),
         }
 
-    out_dir = args.out.expanduser().resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     if "personal" in groups:
         # Personal per-clip texts must stay on a git-ignored path.
@@ -959,23 +989,25 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"[llm-cleanup] {mode}: {index}/{len(clips)}", file=sys.stderr)
         clip_path = out_dir / f"clips-{mode}.jsonl"
         merge_records(clip_path, records)
-    aggregate = build_aggregate(out_dir, source_map, args.model, args.url, terms)
-    # Merge source map with any earlier groups in this output directory.
-    existing_sources_path = out_dir / "aggregate.json"
-    if existing_sources_path.exists():
-        try:
-            old = json.loads(existing_sources_path.read_text())
-            merged_sources = {**old.get("sources", {}), **source_map}
-            aggregate["sources"] = merged_sources
-        except (json.JSONDecodeError, OSError):
-            pass
+    write_aggregate(out_dir, dirs, source_map, args.model, args.url, terms)
+    return 0
+
+
+def write_aggregate(out_dir: Path, dirs: list[Path], source_map: dict[str, Any],
+                    model: str, url: str, terms: list[str]) -> None:
+    aggregate = build_aggregate(dirs, source_map, model, url, terms)
+    # Sources of earlier runs live in each directory's aggregate.json; this run's win.
+    sources: dict[str, Any] = {}
+    for directory in dirs:
+        path = directory / "aggregate.json"
+        if path.exists():
+            sources.update(json.loads(path.read_text()).get("sources", {}))
+    aggregate["sources"] = {**sources, **source_map}
     (out_dir / "aggregate.json").write_text(
         json.dumps(aggregate, indent=2, ensure_ascii=False, sort_keys=True) + "\n"
     )
     (out_dir / "report.md").write_text(render_report(aggregate))
-    print(f"[llm-cleanup] wrote {out_dir}/clips-{{mode}}.jsonl, aggregate.json, report.md",
-          file=sys.stderr)
-    return 0
+    print(f"[llm-cleanup] wrote {out_dir}/aggregate.json, report.md", file=sys.stderr)
 
 
 if __name__ == "__main__":
