@@ -366,6 +366,25 @@ per group and run, loose and exact term recall, false insertions, final WER/CER
 and the stop-to-final time, then the terms most often missed with what the final
 text had instead. Per-clip text stays in `<data root>/personal/dict-terms/`.
 
+Apple's on-device recognizers run the same lane as `apple-speech`
+(SpeechAnalyzer + SpeechTranscriber) and `apple-dictation` (DictationTranscriber),
+set up the way Oppi's Apple dictation path sets them up (`apple-speech/main.swift`,
+built with `swiftc` on first use; en-US, so non-English takes are left out). The
+CLI feeds 100 ms chunks at real time and times the end of the audio to the last
+finalized result; a `--dictionary` variant sets the phrases as the analyzer's
+contextual strings and records whether `setContext` succeeded. `report
+--language en` rescores every run's personal group on the English takes, so the
+columns compare the same clips:
+
+```bash
+uv run benchmarks/cli.py dictation run --dict-terms --label dict-apple-dictation \
+  --engine apple-dictation --jobs 8 --variant base= \
+  --variant dict="--dictionary $PWD/benchmarks/fixtures/dictation-replay/dict-terms/dictionary.txt"
+uv run benchmarks/cli.py dictation report --dict-terms --language en \
+  --before dict-apple-dictation-base --after dict-apple-dictation-dict --after dict-proto-base \
+  --out benchmarks/fixtures/dictation-replay/dict-terms/report-apple.md
+```
+
 Clips: `lib/dictation_sets.py`; fast subset: `lib/dictation_fast.py`; engine
 adapters: `lib/dictation_engines.py`; lanes and their merge:
 `lib/dictation_lanes.py`; evidence and threshold search:

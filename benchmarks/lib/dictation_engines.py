@@ -40,8 +40,15 @@ returns the shared step timeline from `dictation_metrics`:
   kernel's lifetime peak; it leaves out CohereKit's memory-mapped weights, so
   CohereKit's own resident figure from the server log is recorded beside it), its
   RSS, and each clip's stop-to-final wall time.
+- `apple-speech` / `apple-dictation`: Apple's on-device SpeechAnalyzer with
+  SpeechTranscriber / DictationTranscriber, set up as Oppi's Apple path sets it up
+  (`benchmarks/apple-speech/main.swift`, built with `swiftc` into the scratch dir).
+  Audio is fed in 100 ms chunks paced to the wall clock, like a microphone, and
+  `stop_ms` is the wall time from the end of the audio to the last finalized result
+  after `finalizeAndFinishThroughEndOfInput`. A variant's flags (`--dictionary
+  <file>`) go to the CLI, which sets them as the analyzer's contextual strings.
 
-Both adapters report `audio_end_sample` as the audio position at the end of the
+The adapters report `audio_end_sample` as the audio position at the end of the
 chunk whose response produced the step, so every derived latency is in audio
 time. Only `step_ms` describes the machine.
 """
@@ -59,6 +66,7 @@ import socket
 import subprocess
 import sys
 import time
+from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -333,10 +341,22 @@ class EngineSpec:
         return f"{self.kind}/{self.config}" if self.config else self.kind
 
 
+# Engine kind -> the transcriber `apple-speech-bench --transcriber` runs.
+APPLE_KINDS = {"apple-speech": "speech", "apple-dictation": "dictation"}
+# The locale the Apple engines run; takes in another language are left out of their runs.
+APPLE_LOCALE = "en-US"
+APPLE_LANGUAGE = "en"
+APPLE_BENCH_SOURCE = Path(__file__).resolve().parents[1] / "apple-speech" / "main.swift"
+# The oppi commit whose Apple dictation settings `main.swift` copies.
+APPLE_OPPI_MIRROR = "14bd6df9c9a0d7447259443cc30e3a1036636c0a"
+
+
 def parse_engine(spec: str) -> EngineSpec:
     name, _, config = spec.partition(":")
     if name == "oppi-cohere":
         return EngineSpec(key="oppi-cohere", kind="oppi-cohere")
+    if name in APPLE_KINDS and not config:
+        return EngineSpec(key=name, kind=name)
     if name == "yuwp-stream":
         config = config or "r2t2"
         if config not in YUWP_STREAM_CONFIGS:
@@ -1173,6 +1193,153 @@ def cohere_clip_meta(summary: dict[str, Any]) -> dict[str, Any]:
                 "first_committed_audio_sec", "step_p50_ms", "step_p99_ms",
             )
         },
+    }
+
+
+# MARK: - apple
+
+
+@dataclass
+class AppleSpeechEngine:
+    """Apple's on-device SpeechAnalyzer through `apple-speech-bench`, as Oppi's Apple path runs it."""
+
+    spec: EngineSpec
+    scratch: Path
+    chunk_ms: int = CHUNK_MS
+
+    binary: Path | None = None
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    def prepare(self) -> dict[str, Any]:
+        digest = sha256_file(APPLE_BENCH_SOURCE)[:16]
+        self.binary = self.scratch / f"apple-speech-bench-{digest}"
+        build_s = 0.0
+        if not self.binary.exists():
+            self.scratch.mkdir(parents=True, exist_ok=True)
+            started = time.monotonic()
+            subprocess.run(
+                ["xcrun", "swiftc", "-O", "-swift-version", "6", "-o", str(self.binary), str(APPLE_BENCH_SOURCE)],
+                check=True,
+            )
+            build_s = round(time.monotonic() - started, 1)
+        self.metadata = {
+            "engine": self.spec.kind,
+            "transcriber": {"speech": "SpeechTranscriber", "dictation": "DictationTranscriber"}[
+                APPLE_KINDS[self.spec.kind]
+            ],
+            "preset": {
+                "speech": "transcriptionOptions [], reportingOptions [.volatileResults], attributeOptions []",
+                "dictation": ".progressiveLongDictation",
+            }[APPLE_KINDS[self.spec.kind]],
+            "analyzer_options": "priority .userInitiated, modelRetention .processLifetime",
+            "locale": APPLE_LOCALE,
+            "oppi_mirror": APPLE_OPPI_MIRROR,
+            "source_sha256": sha256_file(APPLE_BENCH_SOURCE),
+            "build_s": build_s,
+            "macos": subprocess.run(
+                ["sw_vers", "-productVersion"], check=True, capture_output=True, text=True
+            ).stdout.strip(),
+            "chunk_ms": self.chunk_ms,
+            "realtime": True,
+            "stop_ms": "end of real-time audio -> results drained after finalizeAndFinishThroughEndOfInput",
+        }
+        return self.metadata
+
+    def cleanup(self) -> None:
+        pass
+
+    def run(
+        self, clips: Iterable[dict[str, Any]], *, manifest_path: Path, jobs: int = 1
+    ) -> dict[str, tuple[list[Step], dict[str, Any]]]:
+        return self.run_variants(clips, manifest_path=manifest_path, jobs=jobs, variants=[Variant("base")])["base"]
+
+    def run_variants(
+        self,
+        clips: Iterable[dict[str, Any]],
+        *,
+        manifest_path: Path,
+        jobs: int = 1,
+        variants: Sequence[Variant],
+    ) -> dict[str, dict[str, tuple[list[Step], dict[str, Any]]]]:
+        """Every clip under every variant, split over `jobs` CLI processes that run at once."""
+        if self.binary is None:
+            raise RuntimeError("prepare() must run before run()")
+        clip_list = list(clips)
+        shards = [clip_list[index::jobs] for index in range(max(1, jobs))]
+        plans = []
+        for index, shard in enumerate(shard for shard in shards if shard):
+            manifest = manifest_path.with_name(f"{manifest_path.stem}-shard{index}{manifest_path.suffix}")
+            manifest.parent.mkdir(parents=True, exist_ok=True)
+            manifest.write_text("".join(
+                json.dumps({"id": clip["clip"], "audio": str(clip["audio_path"])}) + "\n" for clip in shard
+            ))
+            out_dir = self.scratch / f"out-{manifest_path.stem}-shard{index}"
+            shutil.rmtree(out_dir, ignore_errors=True)
+            command = [str(self.binary), "--transcriber", APPLE_KINDS[self.spec.kind], "--locale", APPLE_LOCALE,
+                       "--manifest", str(manifest), "--out", str(out_dir), "--chunk-ms", str(self.chunk_ms)]
+            for variant in variants:
+                command += ["--variant", variant.name, *variant.args]
+            eprint(f"[dictation] {' '.join(command)}")
+            log = (self.scratch / f"{manifest_path.stem}-shard{index}.stderr.log").open("wb")
+            plans.append((out_dir, shard, subprocess.Popen(command, stderr=log), log))
+        failed = []
+        try:
+            for _out_dir, _shard, process, log in plans:
+                if process.wait() != 0:
+                    failed.append(process.args)
+                log.close()
+        finally:
+            for _out_dir, _shard, process, log in plans:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+                log.close()
+        if failed:
+            raise subprocess.CalledProcessError(1, failed[0])
+        results: dict[str, dict[str, tuple[list[Step], dict[str, Any]]]] = {}
+        for variant in variants:
+            per_clip: dict[str, tuple[list[Step], dict[str, Any]]] = {}
+            for out_dir, _shard, _process, _log in plans:
+                for line in (out_dir / f"{variant.name}.jsonl").read_text().splitlines():
+                    row = json.loads(line)
+                    per_clip[row["id"]] = apple_clip_result(row)
+            missing = [clip["clip"] for clip in clip_list if clip["clip"] not in per_clip]
+            if missing:
+                raise RuntimeError(f"apple-speech-bench wrote no {variant.name} row for {missing[0]}")
+            results[variant.name] = per_clip
+        self.metadata["set_context"] = {
+            variant: dict(sorted(Counter(meta["set_context"] for _steps, meta in per_clip.values()).items()))
+            for variant, per_clip in results.items()
+        }
+        return results
+
+
+def apple_clip_result(row: dict[str, Any]) -> tuple[list[Step], dict[str, Any]]:
+    """One `apple-speech-bench` summary row -> the shared step timeline and clip meta."""
+    if row.get("error"):
+        raise RuntimeError(f"apple-speech-bench failed on {row['id']}: {row['error']}")
+    steps = [
+        Step(
+            step=int(step["step"]),
+            audio_end_sample=int(step["audio_end_sample"]),
+            audio_end_s=step["audio_end_sample"] / SAMPLE_RATE,
+            committed_text=step["committed_text"],
+            active_text=step["active_text"],
+            decoded=True,
+            at_cap=None,
+            forced=None,
+            step_ms=0.0,
+            extra={"is_final": step["is_final"]},
+        )
+        for step in row["steps"]
+    ]
+    return steps, {
+        "live_text": row["live_text"],
+        "final_text": row["final_text"],
+        "stop_ms": float(row["stop_ms"]),
+        "late_ms": row.get("late_ms"),
+        "set_context": row["set_context"],
+        "context_phrases": row.get("context_phrases"),
     }
 
 

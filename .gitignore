@@ -19,6 +19,8 @@ benchmarks/*
 !benchmarks/README.md
 !benchmarks/streaming-refactor-acceptance-criteria.md
 !benchmarks/cli.py
+!benchmarks/apple-speech/
+!benchmarks/apple-speech/**
 !benchmarks/lib/
 !benchmarks/lib/**
 !benchmarks/fixtures/

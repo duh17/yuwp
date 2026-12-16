@@ -28,6 +28,8 @@ from typing import Any
 
 from . import dictation_silero
 from .dictation_engines import (
+    APPLE_KINDS,
+    AppleSpeechEngine,
     EngineSpec,
     OppiCohereEngine,
     Variant,
@@ -186,6 +188,8 @@ def build_engine(
             engine.silero_path = silero_probs
         engine.bench_args = list(bench_args)
         return engine
+    if spec.kind in APPLE_KINDS:
+        return AppleSpeechEngine(spec=spec, scratch=work / (scratch_name or spec.key))
     return YuwpStreamEngine(spec=spec, binary=binary, scratch=work / spec.key, realtime=realtime)
 
 
@@ -270,7 +274,7 @@ def replay_sweep(
             manifest_path = first_dir / manifest
             if variants:
                 return engine.run_variants(selected, manifest_path=manifest_path, jobs=jobs, variants=variants)
-            kwargs = {"jobs": jobs} if isinstance(engine, OppiCohereEngine) else {}
+            kwargs = {"jobs": jobs} if isinstance(engine, OppiCohereEngine | AppleSpeechEngine) else {}
             return {None: engine.run(selected, manifest_path=manifest_path, **kwargs)}
 
         run_started = time.monotonic()

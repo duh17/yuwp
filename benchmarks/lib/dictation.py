@@ -94,7 +94,11 @@ def print_usage() -> None:
         "  uv run benchmarks/cli.py dictation prepare --dict-terms\n"
         "  uv run benchmarks/cli.py dictation run --dict-terms --label dict-proto --engine oppi-cohere"
         " --kit-ref <ref> --variant base= --variant dict='--dictionary <abs path>/dictionary.txt'\n"
-        "  uv run benchmarks/cli.py dictation report --dict-terms --before dict-proto-base --after dict-proto-dict"
+        "  uv run benchmarks/cli.py dictation report --dict-terms --before dict-proto-base --after dict-proto-dict\n"
+        "  uv run benchmarks/cli.py dictation run --dict-terms --label dict-apple-speech --engine apple-speech"
+        " --variant base= --variant dict='--dictionary <abs path>/dictionary.txt'\n"
+        "  uv run benchmarks/cli.py dictation report --dict-terms --language en --before dict-proto-base"
+        " --after dict-apple-speech-base"
     )
 
 
@@ -129,7 +133,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--label", help="run label")
     parser.add_argument(
         "--engine", action="append",
-        help="engine spec: oppi-cohere, yuwp-stream:r2t2, yuwp-stream:cohere-nano, yuwp-stream:cohere-2b",
+        help="engine spec: oppi-cohere, yuwp-stream:r2t2, yuwp-stream:cohere-nano, yuwp-stream:cohere-2b; "
+             "--dict-terms also apple-speech, apple-dictation (Apple's on-device SpeechAnalyzer, "
+             "en-US takes only)",
     )
     parser.add_argument(
         "--kit-ref", "--oppi-ref", dest="oppi_ref", metavar="REF",
@@ -162,6 +168,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                         help="run: extra argument passed through to the engine's CLI (repeatable; "
                              "e.g. --bench-arg=--veto-step-ctc --bench-arg=0.9)")
     parser.add_argument("--out", type=Path, help="report/evidence: output path")
+    parser.add_argument("--language", metavar="CODE",
+                        help="--dict-terms report: rescore every run's personal group on the takes in "
+                             "this language (e.g. en, the Apple engines' subset) from the local per-clip files")
     return parser.parse_args(argv)
 
 
@@ -260,7 +269,8 @@ def dict_terms(args: argparse.Namespace) -> int:
         if not args.before:
             print("report needs --before (and optional --after columns)", file=sys.stderr)
             return 2
-        return dictation_dict.report([args.before, *(args.after or [])], args.out)
+        return dictation_dict.report([args.before, *(args.after or [])], args.out, language=args.language,
+                                     root_arg=args.root)
     print(f"--dict-terms does not apply to {args.scenario}", file=sys.stderr)
     return 2
 

@@ -46,7 +46,16 @@ import numpy as np
 import requests
 
 from . import turn_personal
-from .dictation_engines import EngineSpec, Variant, eprint, host_load, parse_engine, sha256_file
+from .dictation_engines import (
+    APPLE_KINDS,
+    APPLE_LANGUAGE,
+    EngineSpec,
+    Variant,
+    eprint,
+    host_load,
+    parse_engine,
+    sha256_file,
+)
 from .dictation_metrics import SAMPLE_RATE, error_metric
 from .dictation_paths import REPO_ROOT, resolve_root
 from .dictation_personal import personal_dir
@@ -73,6 +82,8 @@ RUNS = DICT_DIR / "runs"
 REPORT = DICT_DIR / "report.md"
 GROUPS = ("synthetic", "negative", "personal")
 TOP_TERMS = 15
+# Hard product names the report follows across every run.
+FOCUS_TERMS = ("Oppi", "Yuwp", "cohere-metal", "Herdr", "Qwen", "Jev")
 
 
 def local_dirs(root: Path) -> tuple[Path, Path]:
@@ -415,11 +426,16 @@ def run(
     by_label: dict[str, dict[str, Any]] = {}
     for spec_string in engines:
         spec = parse_engine(spec_string)
-        if variants and spec.kind != "oppi-cohere":
-            raise SystemExit(f"--variant sweeps the oppi-cohere engine only, not {spec.key}")
-        eprint(f"[dict-terms] {label}: running {spec.key} on {len(rows)} clips"
-               + (f" under {len(variants)} settings" if variants else ""))
-        clips = [{"clip": row["clip"], "audio_path": row["audio_path"], "row": row} for row in rows]
+        if variants and spec.kind != "oppi-cohere" and spec.kind not in APPLE_KINDS:
+            raise SystemExit(f"--variant sweeps the oppi-cohere and apple engines only, not {spec.key}")
+        # The Apple engines run one locale: takes in another language stay out of their runs.
+        engine_rows = [row for row in rows if spec.kind not in APPLE_KINDS or row["language"] == APPLE_LANGUAGE]
+        skipped = dict(Counter(row["language"] for row in rows
+                               if spec.kind in APPLE_KINDS and row["language"] != APPLE_LANGUAGE))
+        eprint(f"[dict-terms] {label}: running {spec.key} on {len(engine_rows)} clips"
+               + (f" under {len(variants)} settings" if variants else "")
+               + (f", skipping {skipped} (not {APPLE_LANGUAGE})" if skipped else ""))
+        clips = [{"clip": row["clip"], "audio_path": row["audio_path"], "row": row} for row in engine_rows]
         names = [variant.name for variant in variants] or [None]
         engine_dirs = {name: personal / "runs" / label_of(label, name) / "engines" / spec.key for name in names}
         done = replay_sweep(
@@ -429,10 +445,13 @@ def run(
             bench_args=bench_args or (), jobs=max(1, jobs), work_root=personal / "work",
         )
         for name in names:
-            by_label.setdefault(label_of(label, name), {})[spec.key] = score_engine(
-                spec, rows, done[name], engine_dirs[name], phrases, repeat=repeat, jobs=max(1, jobs),
+            summary = score_engine(
+                spec, engine_rows, done[name], engine_dirs[name], phrases, repeat=repeat, jobs=max(1, jobs),
                 load_before=load_before,
             )
+            if skipped:
+                summary["params"]["skipped_languages"] = skipped
+            by_label.setdefault(label_of(label, name), {})[spec.key] = summary
     for run_label, engines_run in by_label.items():
         write_artifact(run_label, engines_run, rows, phrases, personal_sha=personal_sha, limit=limit)
     return 0
@@ -532,13 +551,49 @@ def _ms(value: float | None) -> str:
     return "–" if value is None else f"{value:.0f}"
 
 
-def render(runs: Sequence[tuple[str, dict[str, Any]]]) -> str:
+def personal_subset(root: Path, label: str, key: str, language: str, phrases: Sequence[str]) -> dict[str, Any]:
+    """A run's personal section rescored on the takes in one language, from its local per-clip file."""
+    personal = local_dirs(root)[1]
+    languages = {row["clip"]: row["language"]
+                 for row in map(json.loads, (personal / "manifest.jsonl").read_text().splitlines())}
+    path = personal / "runs" / label / "engines" / key / "clips.jsonl"
+    if not path.exists():
+        raise SystemExit(f"no local per-clip file for {label} {key} ({path}); it ran on another Mac")
+    records = [record for record in map(json.loads, path.read_text().splitlines())
+               if record["group"] == "personal" and languages.get(record["clip"]) == language]
+    section = {"group": aggregate(records) if records else None, "terms_table": term_rows(records, heard=False)}
+    assert_personal_aggregate(section, phrases)
+    return section
+
+
+def focus_lines(columns: Sequence[tuple[str, str, dict[str, Any]]]) -> list[str]:
+    lines = ["## Selected terms", "",
+             ("Hits (loose / exact) of the occurrences on public clips and personal takes; heard-as from "
+              "public clips only."), "",
+             "| term | run | engine | public loose / exact of n | personal loose / exact of n | heard as (public) |",
+             "|---|---|---|---:|---:|---|"]
+    for term in FOCUS_TERMS:
+        for label, key, engine in columns:
+            public = next((row for row in engine["terms_public"] if row["term"] == term), None)
+            personal = next((row for row in engine["personal"]["terms_table"] if row["term"] == term), None)
+
+            def cell(row: dict[str, Any] | None) -> str:
+                return "–" if row is None else f"{row['loose']} / {row['exact']} of {row['count']}"
+
+            heard = ", ".join(f"“{text}” ×{count}" for text, count in (public or {}).get("heard", [])) or "–"
+            lines.append(f"| {term} | `{label}` | {key} | {cell(public)} | {cell(personal)} | {heard} |")
+    return [*lines, ""]
+
+
+def render(runs: Sequence[tuple[str, dict[str, Any]]], language: str | None = None) -> str:
     columns = [(label, key, engine) for label, data in runs for key, engine in data["engines"].items()]
     lines = ["# Dictionary-term eval", ""]
     first = runs[0][1]["inputs"]
     lines += [
         (f"Dictionary `{first['dictionary']['path']}` ({first['dictionary']['phrases']} phrases); "
-         f"clips per group: {', '.join(f'{k} {v}' for k, v in first['group_clips'].items())}."),
+         f"clips per group: {', '.join(f'{k} {v}' for k, v in first['group_clips'].items())}"
+         + (f"; personal rows count the `{language}` takes only, every run rescored on that subset."
+            if language else ".")),
         "",
         ("Recall counts each term occurrence in a reference (as written, case-sensitive) that the final "
         "text contains: *loose* ignores case, punctuation, hyphens and spacing (`Cohere Metal` counts "
@@ -547,7 +602,10 @@ def render(runs: Sequence[tuple[str, dict[str, Any]]]) -> str:
         "case; exact: the written form, so `fish` → `Fish` counts), shown as loose / exact counts, "
         "loose per clip and loose / exact per hour of audio; every dictionary phrase is active on "
         "every clip, including the no-speech `negative/noise` takes. WER on English clips, CER on all. "
-        "Final ms is CohereBench's stop-to-final processing time (`final_proc_s`). Personal takes' "
+        "Final ms is the stop-to-final time: CohereBench's final-pass processing time (`final_proc_s`) "
+        "for oppi-cohere; for apple-speech / apple-dictation (audio fed in 100 ms chunks at real time) "
+        "the wall time from the end of the audio to the last finalized result after "
+        "`finalizeAndFinishThroughEndOfInput`. Personal takes' "
         "references are the Yuwp server's transcript at recording time; only aggregates are shown."),
         "",
         ("| group | run | engine | clips | audio min | terms | recall loose | recall exact "
@@ -570,6 +628,18 @@ def render(runs: Sequence[tuple[str, dict[str, Any]]]) -> str:
                 f"{_ms(value['final_ms_p50'])} / {_ms(value['final_ms_p90'])} |"
             )
     lines.append("")
+    # A sweep's engine metadata holds every variant's outcomes; each run shows its own.
+    contexts = [(label, key, {variant: outcomes for variant, outcomes in engine["metadata"]["set_context"].items()
+                              if variant == engine["metadata"].get("variant", variant)})
+                for label, key, engine in columns if engine["metadata"].get("set_context")]
+    if contexts:
+        lines += ["`setContext` outcome per take (Apple engines; `none` is a run without a dictionary):", ""]
+        lines += [f"- `{label}` {key}: " + "; ".join(
+            f"{variant}: " + ", ".join(f"{outcome} ×{count}" for outcome, count in outcomes.items())
+            for variant, outcomes in by_variant.items()
+        ) for label, key, by_variant in contexts]
+        lines.append("")
+    lines += focus_lines(columns)
     for label, key, engine in columns:
         lines += [f"## `{label}` {key}: terms most often missed", "",
                   "Public clips (synthetic + negative), with what the final text had in their place:", "",
@@ -598,14 +668,20 @@ def render(runs: Sequence[tuple[str, dict[str, Any]]]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def report(labels: Sequence[str], out: Path | None) -> int:
+def report(labels: Sequence[str], out: Path | None, *, language: str | None = None,
+           root_arg: Path | None = None) -> int:
     runs = []
+    phrases = load_dictionary(DICTIONARY)
     for label in labels:
         path = RUNS / f"{label}.json"
         if not path.exists():
             raise SystemExit(f"missing dict-terms run {path}")
-        runs.append((label, json.loads(path.read_text())))
-    text = render(runs)
+        data = json.loads(path.read_text())
+        if language:
+            for key, engine in data["engines"].items():
+                engine["personal"] = personal_subset(resolve_root(root_arg), label, key, language, phrases)
+        runs.append((label, data))
+    text = render(runs, language)
     destination = out or REPORT
     destination.write_text(text)
     print(text)

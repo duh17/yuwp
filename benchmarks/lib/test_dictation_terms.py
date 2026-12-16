@@ -75,3 +75,25 @@ def test_spoken_form_keeps_possessives_and_longest_terms() -> None:
     assert spoken_form("Yuwp's OppiCore talks to oMLX and MLX via Oppi.", spoken) == (
         "Yoop's Oppy Core talks to oh M L X and M L X via Oppy."
     )
+
+
+def test_a_language_subset_rescores_only_that_languages_takes(tmp_path) -> None:
+    pytest.importorskip("numpy")
+    import json
+
+    from benchmarks.lib.dictation_dict import personal_subset, score_clip
+
+    personal = tmp_path / "personal" / "dict-terms"
+    takes = [("en-1", "en", "Ask Oppi now", "Ask Opi now"), ("zh-1", "zh", "问 Oppi 一下", "")]
+    rows = [{"clip": clip, "group": "personal", "source": "dictation", "language": language,
+             "reference": reference, "duration_s": 2.0} for clip, language, reference, _ in takes]
+    (personal / "runs" / "run" / "engines" / "oppi-cohere").mkdir(parents=True)
+    (personal / "manifest.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+    records = [score_clip(row, {"final_text": hypothesis, "stop_ms": 10}, TERMS)
+               for row, (*_, hypothesis) in zip(rows, takes, strict=True)]
+    (personal / "runs" / "run" / "engines" / "oppi-cohere" / "clips.jsonl").write_text(
+        "".join(json.dumps(record) + "\n" for record in records))
+
+    section = personal_subset(tmp_path, "run", "oppi-cohere", "en", TERMS)
+    assert (section["group"]["clips"], section["group"]["terms"], section["group"]["loose_hits"]) == (1, 1, 0)
+    assert [row["term"] for row in section["terms_table"]] == ["Oppi"]
