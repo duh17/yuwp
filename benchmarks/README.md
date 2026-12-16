@@ -353,10 +353,10 @@ counts in the committed artifact). It runs on this Mac only.
 ```bash
 uv run benchmarks/cli.py dictation prepare --dict-terms
 uv run benchmarks/cli.py dictation run --dict-terms --label dict-main-<sha> \
-  --engine oppi-cohere --oppi-ref main --jobs 3
-# A dictionary-biasing prototype: its CohereBench takes the file as a flag
+  --engine oppi-cohere --kit-ref v0.1.1 --jobs 3
+# A dictionary-biasing prototype: its dictation-replay takes the file as a flag
 uv run benchmarks/cli.py dictation run --dict-terms --label dict-proto --engine oppi-cohere \
-  --oppi-ref <ref> --variant base= \
+  --kit-ref <ref> --variant base= \
   --variant dict="--dictionary $PWD/benchmarks/fixtures/dictation-replay/dict-terms/dictionary.txt"
 uv run benchmarks/cli.py dictation report --dict-terms --before dict-proto-base --after dict-proto-dict
 ```
@@ -364,7 +364,9 @@ uv run benchmarks/cli.py dictation report --dict-terms --before dict-proto-base 
 Runs go to `dict-terms/runs/<label>.json` and the report to `dict-terms/report.md`:
 per group and run, loose and exact term recall, false insertions, final WER/CER
 and the stop-to-final time, then the terms most often missed with what the final
-text had instead. Per-clip text stays in `<data root>/personal/dict-terms/`.
+text had instead. Public per-clip rows (synthetic and negative) stay in
+`<data root>/dict-terms/runs/<label>/engines/<key>/clips.jsonl`; only personal
+rows stay in `<data root>/personal/dict-terms/`.
 
 Apple's on-device recognizers run the same lane as `apple-speech`
 (SpeechAnalyzer + SpeechTranscriber) and `apple-dictation` (DictationTranscriber),

@@ -23,10 +23,12 @@ Inputs
   the main checkout's git-ignored ``benchmarks/data/dictation-replay/runs/``.
   The run labels below are the most recent no-correction Cohere runs that saved
   the set's final texts.
-- ``--group synthetic|negative|personal``: the dict-terms lane's per-clip file
-  written by ``lib/dictation_dict.py`` at
+- ``--group synthetic|negative|personal``: the dict-terms lane's per-clip files
+  written by ``lib/dictation_dict.py``: public groups (synthetic, negative) at
+  ``<data root>/dict-terms/runs/<label>/engines/oppi-cohere/clips.jsonl`` and the
+  personal group at
   ``<data root>/personal/dict-terms/runs/<label>/engines/oppi-cohere/clips.jsonl``
-  (label: ``dict-phase2b-base-auto`` else ``dict-phase2-base``). It carries
+  (label: ``dict-phase2b-base-auto`` else ``dict-phase2-base``). They carry
   ``reference``, ``final_text`` and ``group`` per row. Only an Anthropic session
   runs the dict-terms groups; public sets live outside ``personal/``.
 
@@ -129,23 +131,37 @@ def infer_language(reference: str) -> str:
     return "zh" if any(ord(char) >= 0x3400 for char in reference) else "en"
 
 
-def resolve_dict_terms_file(data_root: Path, label: str | None) -> tuple[str, Path]:
+def resolve_dict_terms_file(
+    data_root: Path, label: str | None, *, personal: bool = False
+) -> tuple[str, Path]:
     labels = (label,) if label else DICT_TERMS_LABELS
-    base = data_root / "personal" / "dict-terms" / "runs"
+    base = (
+        data_root / "personal" / "dict-terms" / "runs"
+        if personal else data_root / "dict-terms" / "runs"
+    )
     for candidate in labels:
         path = base / candidate / "engines" / "oppi-cohere" / "clips.jsonl"
         if path.exists():
             return candidate, path
     tried = ", ".join(labels)
+    where = "personal" if personal else "public"
     raise SystemExit(
-        "no dict-terms per-clip file with final_text found "
+        f"no dict-terms per-clip file with final_text found for {where} groups "
         f"(tried labels: {tried}); run `benchmarks/cli.py dictation run --dict-terms` first"
     )
 
 
 def load_dict_terms_clips(data_root: Path, wanted: set[str], label: str | None) -> list[dict[str, Any]]:
     """Read the schema written by dictation_dict.score_engine: one JSON per clip."""
-    chosen_label, path = resolve_dict_terms_file(data_root, label)
+    if not wanted:
+        return []
+    sources: list[tuple[str, Path, bool]] = []
+    if wanted - {"personal"}:
+        public_label, public_path = resolve_dict_terms_file(data_root, label, personal=False)
+        sources.append((public_label, public_path, False))
+    if "personal" in wanted:
+        personal_label, personal_path = resolve_dict_terms_file(data_root, label, personal=True)
+        sources.append((personal_label, personal_path, True))
     public_manifest = BENCHMARK_ROOT / "fixtures" / "dictation-replay" / "dict-terms" / "clips.jsonl"
     languages: dict[str, str] = {}
     durations: dict[str, float | None] = {}
@@ -164,31 +180,36 @@ def load_dict_terms_clips(data_root: Path, wanted: set[str], label: str | None) 
                     languages[row["clip"]] = row.get("language") or "en"
                     durations[row["clip"]] = row.get("duration_s")
     selected: list[dict[str, Any]] = []
-    for line in path.read_text().splitlines():
-        if not line.strip():
-            continue
-        row = json.loads(line)
-        group = row.get("group")
-        if group not in wanted:
-            continue
-        reference = row.get("reference") or ""
-        clip_name = row["clip"]
-        selected.append({
-            "group": group,
-            "source": row.get("source") or "",
-            "clip": clip_name,
-            "language": languages.get(clip_name) or infer_language(reference),
-            "reference": reference,
-            "before": row.get("final_text") or "",
-            "duration_s": row.get("duration_s", durations.get(clip_name)),
-            "run_label": chosen_label,
-        })
+    for chosen_label, path, personal_file in sources:
+        for line in path.read_text().splitlines():
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            group = row.get("group")
+            if group not in wanted:
+                continue
+            # Public and personal files are split; keep an old combined personal
+            # file from supplying public rows and vice versa.
+            if personal_file != (group == "personal"):
+                continue
+            reference = row.get("reference") or ""
+            clip_name = row["clip"]
+            selected.append({
+                "group": group,
+                "source": row.get("source") or "",
+                "clip": clip_name,
+                "language": languages.get(clip_name) or infer_language(reference),
+                "reference": reference,
+                "before": row.get("final_text") or "",
+                "duration_s": row.get("duration_s", durations.get(clip_name)),
+                "run_label": chosen_label,
+            })
     if not selected:
         # A selected group may simply be absent from a limited run; keep the
         # other selected groups and let the caller see the empty selection.
-        print(f"warning: no rows for groups {sorted(wanted)} in {chosen_label}", file=sys.stderr)
+        labels_text = ", ".join(sorted({chosen for chosen, _path, _personal in sources}))
+        print(f"warning: no rows for groups {sorted(wanted)} in {labels_text}", file=sys.stderr)
     return selected
-
 
 def load_clips(
     data_root: Path, groups: set[str], sets: set[str], dict_label: str | None
@@ -797,8 +818,9 @@ def render_report(aggregate: dict[str, Any]) -> str:
             "## Not covered in this run",
             "",
             ("dict-terms groups " + ", ".join(f"`{group}`" for group in missing_dict_groups)
-             + " are run by the Anthropic step (their per-clip rows live under "
-             "`benchmarks/data/dictation-replay/personal/dict-terms/`)."),
+             + " are run by the Anthropic step (public per-clip rows live under "
+             "`benchmarks/data/dictation-replay/dict-terms/runs/`, personal under "
+             "`benchmarks/data/dictation-replay/personal/dict-terms/runs/`)."),
         ]
     return "\n".join(lines) + "\n"
 
@@ -848,7 +870,8 @@ def build_aggregate(dirs: list[Path], source_map: dict[str, Any],
     modes = aggregate_all(records_by_mode)
     present_groups = {group for mode in modes.values() for group in mode["groups"]}
     not_covered = {
-        group: "run by the Anthropic step (dict-terms per-clip rows live under personal/)"
+        group: "run by the Anthropic step (dict-terms per-clip rows live under dict-terms/runs/, "
+               "personal rows under personal/dict-terms/runs/)"
         for group in DICT_TERMS_GROUPS if group not in present_groups
     }
     return {

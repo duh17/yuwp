@@ -24,10 +24,13 @@ it contains (`dictation_terms`; the dictionary is
 
 The synthetic and LibriSpeech clips are public: their manifest is committed
 (`dict-terms/clips.jsonl`), the audio is git-ignored under `<data root>/dict-terms/`.
-A run is local-only (the personal takes never leave this Mac) and writes
-`dict-terms/runs/<label>.json`; `report` puts runs side by side in
-`dict-terms/report.md`. A dictionary-biasing variant is one more `--variant` whose
-CohereBench flags name the dictionary file.
+A run is local-only (the personal takes never leave this Mac) and writes its
+committed summary to `dict-terms/runs/<label>.json`; `report` puts runs side by
+side in `dict-terms/report.md`. Public per-clip rows (synthetic and negative) live
+under `<data root>/dict-terms/runs/<label>/engines/<key>/clips.jsonl`, and only
+personal rows live under `<data root>/personal/dict-terms/runs/...`. A
+dictionary-biasing variant is one more `--variant` whose dictation-replay flags
+name the dictionary file.
 """
 
 from __future__ import annotations
@@ -423,7 +426,7 @@ def run(
     if remote is not None:
         raise SystemExit("the dict-terms lane holds personal takes and runs on this Mac only: drop --remote")
     root = resolve_root(root_arg)
-    _, personal = local_dirs(root)
+    public, personal = local_dirs(root)
     phrases = load_dictionary(DICTIONARY)
     rows, personal_sha = read_rows(root, limit)
     if limit:
@@ -446,6 +449,9 @@ def run(
         clips = [{"clip": row["clip"], "audio_path": row["audio_path"], "row": row} for row in engine_rows]
         names = [variant.name for variant in variants] or [None]
         engine_dirs = {name: personal / "runs" / label_of(label, name) / "engines" / spec.key for name in names}
+        public_engine_dirs = {
+            name: public / "runs" / label_of(label, name) / "engines" / spec.key for name in names
+        }
         done = replay_sweep(
             spec, label=label, root=root, engine_dirs=engine_dirs, variants=variants, clips=clips,
             determinism_clips=[clip for clip in clips if clip["row"]["group"] == "synthetic"][:3],
@@ -454,7 +460,8 @@ def run(
         )
         for name in names:
             summary = score_engine(
-                spec, engine_rows, done[name], engine_dirs[name], phrases, repeat=repeat, jobs=max(1, jobs),
+                spec, engine_rows, done[name], engine_dirs[name], phrases,
+                public_dir=public_engine_dirs[name], repeat=repeat, jobs=max(1, jobs),
                 load_before=load_before,
             )
             if skipped:
@@ -472,22 +479,32 @@ def score_engine(
     engine_dir: Path,
     phrases: Sequence[str],
     *,
+    public_dir: Path | None = None,
     repeat: int,
     jobs: int,
     load_before: dict[str, Any],
 ) -> dict[str, Any]:
-    """Score every clip, write the local-only per-clip file, return the committed engine summary."""
+    """Score every clip, write public and personal per-clip files, return the committed engine summary."""
     records = []
-    lines = []
+    lines: list[tuple[str, str]] = []
     for row in rows:
         _steps, meta = done.results[row["clip"]]
         record = score_clip(row, meta, phrases)
         records.append(record)
-        lines.append(json.dumps({**record, "reference": row["reference"],
-                                 "final_text": meta.get("final_text") or "",
-                                 "live_text": meta.get("live_text") or ""},
-                                ensure_ascii=False, sort_keys=True))
-    (engine_dir / "clips.jsonl").write_text("\n".join(lines) + "\n")
+        lines.append((record["group"], json.dumps(
+            {**record, "reference": row["reference"],
+             "final_text": meta.get("final_text") or "",
+             "live_text": meta.get("live_text") or ""},
+            ensure_ascii=False, sort_keys=True)))
+    if public_dir is None:
+        (engine_dir / "clips.jsonl").write_text("\n".join(line for _group, line in lines) + "\n")
+    else:
+        public_dir.mkdir(parents=True, exist_ok=True)
+        engine_dir.mkdir(parents=True, exist_ok=True)
+        public_lines = [line for group, line in lines if group != "personal"]
+        personal_lines = [line for group, line in lines if group == "personal"]
+        (public_dir / "clips.jsonl").write_text("\n".join(public_lines) + ("\n" if public_lines else ""))
+        (engine_dir / "clips.jsonl").write_text("\n".join(personal_lines) + ("\n" if personal_lines else ""))
     public = [record for record in records if record["group"] != "personal"]
     personal = [record for record in records if record["group"] == "personal"]
     groups = summarize(records)
