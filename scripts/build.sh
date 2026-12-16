@@ -47,6 +47,10 @@ fi
 
 # Swift 6.4 SwiftPM defaults to Swift Build, which compiles mlx-swift Metal
 # into mlx-swift_Cmlx.bundle. Requires: xcodebuild -downloadComponent MetalToolchain
+# shellcheck source=metal_toolchain_cache.sh
+source "$(dirname "$0")/metal_toolchain_cache.sh"
+yuwp_prune_stale_xcbuilddata ".build/out/Intermediates.noindex/XCBuildData" \
+    "$(xcrun --find metal 2>/dev/null || true)"
 # ${SWIFT_FLAGS[@]+...} keeps an empty array safe under set -u on macOS bash 3.2.
 for product in Yuwp yuwp-asr yuwp-tts; do
     swift build -c "$CONFIGURATION" ${SWIFT_FLAGS[@]+"${SWIFT_FLAGS[@]}"} --product "$product"
