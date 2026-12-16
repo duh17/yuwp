@@ -190,7 +190,12 @@ final class DictationSession {
 
         take.reset()
 
-        attachSttCallbacks()
+        sttSession.onUpdate = { [weak self] update in
+            Task { @MainActor in self?.handleUpdate(update) }
+        }
+        sttSession.onError = { [weak self] msg in
+            Task { @MainActor in await self?.handleFailure(msg) }
+        }
         sttSession.begin(language: languageHint)
 
         audioCapture.onAudioLevel = { [weak self] level in
@@ -231,7 +236,6 @@ final class DictationSession {
         if !started {
             yuwpLog("Audio capture failed to start — aborting session")
             detachAudioCallbacks()
-            detachSttCallbacks()
             sttSession.end()
             finalize()
             return
@@ -256,7 +260,6 @@ final class DictationSession {
         case .idle:
             yuwpLog("Stop before start — finishing without capture")
             detachAudioCallbacks()
-            detachSttCallbacks()
             finalize()
             return nil
         case .active:
@@ -267,14 +270,12 @@ final class DictationSession {
 
         phase = .stopping
         detachAudioCallbacks()
-        detachSttCallbacks()
         cancelTimers()
 
         let pcmData = await audioCapture.stop(flush: true)
         guard phase == .stopping else { return nil }
 
         phase = .waitingFinal
-        attachSttCallbacks()
         sttSession.end()
 
         yuwpLog("Waiting for final result...")
@@ -300,14 +301,12 @@ final class DictationSession {
         case .idle:
             phase = .cancelling
             detachAudioCallbacks()
-            detachSttCallbacks()
             yuwpLog("Dictation cancelled")
             finalize()
             return
         case .active, .stopping, .waitingFinal, .failing:
             phase = .cancelling
             detachAudioCallbacks()
-            detachSttCallbacks()
             cancelTimers()
             _ = await audioCapture.stop(flush: false)
             guard phase == .cancelling else { return }
@@ -322,7 +321,6 @@ final class DictationSession {
     func finalResultTimedOut() {
         guard phase == .waitingFinal else { return }
         yuwpLog("Final result timeout — committing last live text before release")
-        detachSttCallbacks()
         commitLastLiveText()
         finalize()
     }
@@ -390,7 +388,6 @@ final class DictationSession {
         case .active:
             phase = .failing
             detachAudioCallbacks()
-            detachSttCallbacks()
             cancelTimers()
             yuwpLog("STT error: \(message) — stopping session")
             _ = await audioCapture.stop(flush: false)
@@ -401,7 +398,6 @@ final class DictationSession {
         case .waitingFinal:
             phase = .failing
             detachAudioCallbacks()
-            detachSttCallbacks()
             cancelTimers()
             yuwpLog("STT error: \(message) — stopping session")
             commitLastLiveText()
@@ -409,20 +405,6 @@ final class DictationSession {
         case .idle, .stopping, .failing, .cancelling, .finalized:
             return
         }
-    }
-
-    private func attachSttCallbacks() {
-        sttSession.onUpdate = { [weak self] update in
-            Task { @MainActor in self?.handleUpdate(update) }
-        }
-        sttSession.onError = { [weak self] msg in
-            Task { @MainActor in await self?.handleFailure(msg) }
-        }
-    }
-
-    private func detachSttCallbacks() {
-        sttSession.onUpdate = nil
-        sttSession.onError = nil
     }
 
     private func detachAudioCallbacks() {
@@ -460,7 +442,6 @@ final class DictationSession {
         guard phase != .finalized else { return }
         phase = .finalized
         detachAudioCallbacks()
-        detachSttCallbacks()
         cancelTimers()
         take.reset()
         typewriter.reset()

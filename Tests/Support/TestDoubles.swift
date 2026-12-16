@@ -8,10 +8,16 @@ import NativeASR
 // MARK: - Mock STT Session
 
 final class MockSttSession: SttSession, @unchecked Sendable {
-    var onUpdate: ((TranscriptUpdate) -> Void)?
-    var onError: ((String) -> Void)?
+    var onUpdate: ((TranscriptUpdate) -> Void)? {
+        didSet { onUpdateWriteCount += 1 }
+    }
+    var onError: ((String) -> Void)? {
+        didSet { onErrorWriteCount += 1 }
+    }
     var debugSessionID: String?
 
+    var onUpdateWriteCount = 0
+    var onErrorWriteCount = 0
     var beginCallCount = 0
     var beginLanguage: String?
     var feedCallCount = 0

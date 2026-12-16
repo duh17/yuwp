@@ -956,8 +956,12 @@ struct DictationSessionTests {
         let stopTask = Task { await session.stop() }
         await stopEntered.wait()
 
-        // While audioCapture.stop() is suspended, STT callbacks are detached and must not
-        // re-show MicPanel, inject text, commit, or finalize early.
+        // While audioCapture.stop() is suspended, STT callbacks remain attached (never mutated
+        // after start) and DictationSession's phase gate ignores all updates and errors.
+        #expect(stt.onUpdate != nil)
+        #expect(stt.onError != nil)
+        #expect(stt.onUpdateWriteCount == 1)
+        #expect(stt.onErrorWriteCount == 1)
         stt.simulatePartial("late partial")
         stt.simulateSegmentCommit("late segment")
         stt.simulateFinal("early final")
@@ -971,18 +975,65 @@ struct DictationSessionTests {
         #expect(!events.events.contains(.finished))
         #expect(stt.endCallCount == 0)
 
-        // Once audioCapture.stop() resumes, stop() calls stt.end() and accepts the real .final.
+        // Once audioCapture.stop() resumes, stop() calls stt.end() and enters .waitingFinal:
+        // partials and segment commits are still ignored, while the real .final commits.
         stopRelease.open()
         let pcm = await stopTask.value
         #expect(pcm == Data([1, 2, 3, 4]))
         #expect(stt.endCallCount == 1)
         #expect(!events.events.contains(.finished))
+        #expect(stt.onUpdateWriteCount == 1)
+        #expect(stt.onErrorWriteCount == 1)
+
+        stt.simulatePartial("waiting-final partial")
+        stt.simulateSegmentCommit("waiting-final segment")
+        await Task.yield()
+        #expect(events.presentations.count == presentationsBeforeStop)
+        #expect(injector.injectCallCount == injectsBeforeStop)
+        #expect(injector.commitCallCount == 0)
 
         stt.simulateFinal("Hello, world.")
         await Task.yield()
         #expect(injector.commitCallCount == 1)
         #expect(injector.lastCommitted == "Hello, world.")
         #expect(events.events.filter { $0 == .finished }.count == 1)
+        #expect(stt.onUpdateWriteCount == 1)
+        #expect(stt.onErrorWriteCount == 1)
+
+        // Late updates after finalization are also dropped without mutating callbacks.
+        stt.simulatePartial("post-final partial")
+        stt.simulateFinal("post-final duplicate")
+        stt.simulateError("post-final error")
+        await Task.yield()
+        #expect(injector.commitCallCount == 1)
+        #expect(injector.injectCallCount == injectsBeforeStop)
+        #expect(events.events.filter { $0 == .finished }.count == 1)
+        #expect(stt.onUpdateWriteCount == 1)
+        #expect(stt.onErrorWriteCount == 1)
+    }
+
+    @Test func sttCallbacksAreNeverMutatedAfterStartAcrossCancelAndTimeout() async {
+        let (cancelled, cancelStt, _, _, _) = makeSession()
+        await cancelled.start()
+        #expect(cancelStt.onUpdateWriteCount == 1)
+        #expect(cancelStt.onErrorWriteCount == 1)
+        await cancelled.cancel()
+        #expect(cancelStt.onUpdateWriteCount == 1)
+        #expect(cancelStt.onErrorWriteCount == 1)
+
+        let (timedOut, timeoutStt, _, _, _) = makeSession()
+        await timedOut.start()
+        _ = await timedOut.stop()
+        timedOut.finalResultTimedOut()
+        #expect(timeoutStt.onUpdateWriteCount == 1)
+        #expect(timeoutStt.onErrorWriteCount == 1)
+
+        let (failed, failStt, _, _, failEvents) = makeSession()
+        await failed.start()
+        failStt.simulateError("boom")
+        await waitForCondition { failEvents.events.contains(.finished) }
+        #expect(failStt.onUpdateWriteCount == 1)
+        #expect(failStt.onErrorWriteCount == 1)
     }
 
     @Test func sttUpdatesDuringSuspendedCancelDoNotCommitOrReshowPanel() async {
