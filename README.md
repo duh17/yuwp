@@ -585,9 +585,10 @@ M3U, release build, dictation replay harness (`benchmarks/cli.py dictation run`,
 | R2T2 8-bit, YuwpKit 0.1.1 (`kit011-n1`) | 23.6% / 11.5% | 9.8% / 20.2% | 0.70 s | 0 / 0 | 168 ms |
 | Cohere Transcribe 2 Nano | 31.3% / 11.5% | 22.2% / 20.2% | 0.22 s | 26 / 0 | 143 ms |
 | Cohere Transcribe 2 (2B) | 40.3% / 11.5% | 16.0% / 20.2% | 0.22 s | 32 / 0 | 157 ms |
-| Personal lane (`personal-kit011-*`) | — | — | — | — | — |
+| R2T2 8-bit, installed Yuwp.app 0.4.0, personal takes (`personal-kit011-b`) | en 4.7% / 8.8% | 10.6% / 13.5% | 0.95 s | — | 170 ms (all 299) |
+| R2T2 8-bit, YuwpKit 0.1.1, personal takes (`personal-kit011-n1`) | en 4.7% / 6.1% | 10.6% / 11.9% | 0.95 s | — | 172 ms (all 299) |
 
-Cohere live shows words sooner and its stop is faster, but its live text is less accurate than R2T2's and it can show words in noise while you talk. The personal-lane row is left for the aggregate-only `personal-kit011-*` replay.
+Cohere live shows words sooner and its stop is faster, but its live text is less accurate than R2T2's and it can show words in noise while you talk. The two personal rows replay the owner's 299 saved takes (214 en, 85 zh) on this Mac only, and commit aggregates only; their columns are the English and Chinese takes rather than FLEURS-28 and zh-conversation, and the set has no noise-only takes. On them the CohereKit stop pass cuts final error from 11.5% to 9.4% with the same live text and first word, and no runaway finals (2 on the installed app).
 
 ### Long-form subtitles: en, zh, ja
 
