@@ -277,9 +277,12 @@ class BuildEnvironment:
     def __init__(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         self.sha = "a" * 40
         self.toolchain = "Apple Swift version 6.4; Xcode 27.0 Build version 27A266a"
+        self.oppi_toolchain = "Xcode 27.0 Build version 27A266a; Apple metal version 32023.921"
         self.source = SWIFT_WITH_VARIANTS
         self.commands: list[list[str]] = []
         self.builds = 0
+        self.oppi_builds = 0
+        self.kit_has_ref = True
         snapshot = tmp_path / "snapshot"
         snapshot.mkdir()
         environment = self
@@ -297,6 +300,9 @@ class BuildEnvironment:
         monkeypatch.setattr(subprocess, "run", self.run)
         monkeypatch.setattr(subprocess, "Popen", FakeArchive)
         monkeypatch.setattr(dictation_engines.dictation_buildcache, "toolchain", lambda: self.toolchain)
+        monkeypatch.setattr(
+            dictation_engines.dictation_buildcache, "oppi_toolchain", lambda: self.oppi_toolchain
+        )
         monkeypatch.setattr(dictation_engines, "hf_snapshot", lambda repo: snapshot)
 
     def count(self, program: str, word: str = "") -> int:
@@ -308,13 +314,22 @@ class BuildEnvironment:
         self.commands.append(command)
         program = Path(command[0]).name
         if program == "git" and "rev-parse" in command:
+            repo = Path(command[command.index("-C") + 1])
+            if repo.name == "yuwp-kit" and not self.kit_has_ref:
+                return subprocess.CompletedProcess(command, 128, stdout="", stderr="not found")
             return subprocess.CompletedProcess(command, 0, stdout=self.sha + "\n", stderr="")
         if program == "tar":
             export_dir = Path(command[command.index("-C") + 1])
-            replay = export_dir / "Sources" / "dictation-replay"
-            replay.mkdir(parents=True)
-            (export_dir / "Package.swift").write_text("// swift-tools-version: 6.0\n")
-            (replay / "main.swift").write_text(self.source)
+            if self.kit_has_ref:
+                replay = export_dir / "Sources" / "dictation-replay"
+                replay.mkdir(parents=True)
+                (export_dir / "Package.swift").write_text("// swift-tools-version: 6.0\n")
+                (replay / "main.swift").write_text(self.source)
+            else:
+                apple = export_dir / "clients" / "apple"
+                (apple / "CohereBench").mkdir(parents=True)
+                (apple / "project.yml").write_text("name: Oppi\n")
+                (apple / "CohereBench" / "main.swift").write_text(self.source)
         elif program == "swift":
             export_dir = Path(kwargs["cwd"])
             bin_path = export_dir / ".build" / "release"
@@ -329,7 +344,23 @@ class BuildEnvironment:
             bundle = bin_path / "YuwpKit_CohereKit.bundle" / "Contents" / "Resources" / "Metal"
             bundle.mkdir(parents=True)
             (bundle / "Cohere-macosx.metallib").write_bytes(b"metallib")
-        elif program == "dictation-replay" and command[1] == "convert":
+        elif program == "bash" and command[1] == "scripts/generate-project.sh":
+            pass
+        elif program == "xcodebuild":
+            self.oppi_builds += 1
+            products = (
+                Path(command[command.index("-derivedDataPath") + 1])
+                / "Build" / "Products" / "Release"
+            )
+            products.mkdir(parents=True)
+            (products / "CohereBench").write_bytes(
+                b"binary " + self.sha.encode() + self.oppi_toolchain.encode()
+            )
+            (products / "Cohere.metallib").write_bytes(b"metallib")
+            bundle = products / "CohereKit_CohereKit.bundle" / "Contents"
+            bundle.mkdir(parents=True)
+            (bundle / "silero.mlmodelc").write_bytes(b"silero")
+        elif program in {"dictation-replay", "CohereBench"} and command[1] == "convert":
             Path(command[3]).mkdir(parents=True)
             (Path(command[3]) / "config.json").write_text("{}")
         else:
@@ -393,3 +424,25 @@ def test_a_damaged_cached_build_is_rebuilt_and_an_older_ref_is_remembered_as_old
     rebuilt = prepared(tmp_path, "repaired")
     assert rebuilt.metadata["build_cache"] == "miss"
     assert env.builds == 2
+
+
+def test_an_old_oppi_ref_still_builds_its_coherebench_and_metallib(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    env = BuildEnvironment(monkeypatch, tmp_path)
+    env.kit_has_ref = False
+    env.sha = "c" * 40
+    old = prepared(tmp_path, "old-oppi")
+    assert old.metadata["build_cache"] == "miss"
+    assert old.binary is not None and old.binary.name == "CohereBench"
+    assert old.metallib is not None and old.metallib.name == "Cohere.metallib"
+    assert (env.builds, env.oppi_builds, env.count("git", "archive")) == (0, 1, 1)
+    assert [bundle.name for bundle in old.resource_bundles] == ["CohereKit_CohereKit.bundle"]
+    command = old._live_command(
+        binary=old.binary, model="model", manifest="manifest", out_dir="out", metallib=old.metallib
+    )
+    assert command[-2:] == ["--metallib", str(old.metallib)]
+    again = prepared(tmp_path, "old-oppi-again")
+    assert again.metadata["build_cache"] == "hit"
+    assert again.metadata["build_key"] == old.metadata["build_key"]
+    assert (env.builds, env.oppi_builds) == (0, 1)

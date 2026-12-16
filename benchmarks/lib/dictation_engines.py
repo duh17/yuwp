@@ -25,6 +25,9 @@ returns the shared step timeline from `dictation_metrics`:
   A sweep (`run_variants`) runs several settings over the same clips in one
   dictation-replay process per lane, loading the model once, when the yuwp-kit
   ref's dictation-replay has `--variant`, and one process per setting otherwise.
+  A ref that yuwp-kit does not have is resolved in the old oppi clone instead;
+  an oppi commit before baf61343e still builds its `CohereBench` with the old
+  `xcodebuild` path and runs it with its `Cohere.metallib`.
 - `yuwp-stream`: Yuwp's own server dictation route (`POST
   /v1/audio/transcriptions/stream` -> feed -> `DELETE`) on a scratch
   `yuwp-asr serve --transport http` on a free port (never 7936). One config per
@@ -83,8 +86,9 @@ from .dictation_lanes import (
 from .dictation_metrics import SAMPLE_RATE, STEP_ROW_FIELDS, Step
 from .dictation_paths import REPO_ROOT
 
-# Local clone of https://github.com/duh17/yuwp-kit; refs are only read with `git archive`.
+# Local clones: yuwp-kit carries dictation-replay; old refs before oppi baf61343e still have CohereBench.
 YUWP_KIT_REPO = Path.home() / "workspace" / "yuwp-kit"
+OPPI_REPO = Path.home() / "workspace" / "oppi"
 YUWP_MODELS = Path.home() / "Library" / "Application Support" / "Yuwp" / "models"
 R2T2_LIVE = YUWP_MODELS / "mlx-community--Confucius4-R2T2-8bit"
 QWEN3_ALIGNER = YUWP_MODELS / "mlx-community--Qwen3-ForcedAligner-0.6B-8bit"
@@ -101,6 +105,18 @@ REMOTE_SCRATCH_PARENT = "yuwp-bench/dictation-lane"
 # Converted models on the remote Mac, one directory per content digest, kept across
 # runs (the newest few; see `ensure_remote_dir`).
 REMOTE_MODEL_CACHE = "yuwp-bench/dictation-cache"
+
+
+def resolve_source(ref: str) -> tuple[Path, str, str]:
+    """Resolve `ref` in yuwp-kit first, then the old oppi clone: (repo, sha, source)."""
+    for repo, source in ((YUWP_KIT_REPO, "yuwp-kit"), (OPPI_REPO, "oppi")):
+        result = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", f"{ref}^{{commit}}"],
+            capture_output=True, text=True, check=False,
+        )
+        if result.returncode == 0 and result.stdout.strip():
+            return repo, result.stdout.strip(), source
+    raise SystemExit(f"cannot resolve {ref!r} in {YUWP_KIT_REPO} or {OPPI_REPO}")
 
 
 def macos_version(value: str) -> tuple[int, ...]:
@@ -391,6 +407,7 @@ class OppiCohereEngine:
 
     metadata: dict[str, Any] = field(default_factory=dict)
     binary: Path | None = None
+    metallib: Path | None = None
     resource_bundles: list[Path] = field(default_factory=list)
     model_dir: Path | None = None
     supports_preferred: bool = False
@@ -409,14 +426,16 @@ class OppiCohereEngine:
     _converted: bool = False
 
     def prepare(self) -> dict[str, Any]:
-        sha = subprocess.run(
-            ["git", "-C", str(YUWP_KIT_REPO), "rev-parse", f"{self.oppi_ref}^{{commit}}"],
-            check=True, capture_output=True, text=True,
-        ).stdout.strip()
+        repo, sha, source = resolve_source(self.oppi_ref)
         self.scratch.mkdir(parents=True, exist_ok=True)
         self._drop_unreachable_remote()
-        toolchain = dictation_buildcache.toolchain()
-        key = dictation_buildcache.build_key(sha, toolchain)
+        if source == "yuwp-kit":
+            toolchain = dictation_buildcache.toolchain()
+            args = None
+        else:
+            toolchain = dictation_buildcache.oppi_toolchain()
+            args = dictation_buildcache.OPPI_BUILD_ARGS
+        key = dictation_buildcache.build_key(sha, toolchain, args)
         cache = BuildCache(self.live_root / "cache" / "oppi-cohere")
         build = cache.lookup(key)
         hit = build is not None
@@ -429,9 +448,12 @@ class OppiCohereEngine:
                 build = cache.lookup(key)
                 hit = build is not None
                 if build is None:
-                    build, export_seconds, build_seconds = self._build(sha, key, toolchain, cache)
+                    build, export_seconds, build_seconds = self._build(
+                        repo, sha, key, source, toolchain, cache
+                    )
         eprint(f"[dictation] oppi-cohere: build {key} {'cached' if hit else 'built'}")
         self.binary = build.binary
+        self.metallib = build.metallib
         self.resource_bundles = build.bundles
         # The CLI changes between refs: `--preferred en,zh,ja` (the language-split
         # final pass) lands after some candidate branches, so drive only what the
@@ -526,33 +548,46 @@ class OppiCohereEngine:
             self._cleanup_remote()
             self.remote = None
 
-    def _build(
-        self, sha: str, key: str, toolchain: str, cache: BuildCache
-    ) -> tuple[CachedBuild, float, float]:
-        """Export the kit commit, build dictation-replay and cache the products."""
-        start = time.monotonic()
-        export_dir = self.scratch / f"src-{sha[:9]}"
-        main_swift = export_dir / "Sources" / "dictation-replay" / "main.swift"
-        if not main_swift.exists():
-            export_dir.mkdir(parents=True, exist_ok=True)
-            archive = subprocess.Popen(
-                ["git", "-C", str(YUWP_KIT_REPO), "archive", sha], stdout=subprocess.PIPE
-            )
-            assert archive.stdout is not None
-            subprocess.run(["tar", "-x", "-C", str(export_dir)], stdin=archive.stdout, check=True)
-            archive.wait()
-            if archive.returncode:
-                raise RuntimeError(f"git archive {sha} failed")
-        export_seconds = time.monotonic() - start
-
-        bench_source = main_swift.read_text()
-        capabilities = {
+    @staticmethod
+    def _capabilities(bench_source: str) -> dict[str, bool]:
+        return {
             "preferred": '"--preferred"' in bench_source,
             "final_text": "let final_text: String" in bench_source,
             "evidence": '"--evidence"' in bench_source,
             "chunk_ms": '"--chunk-ms"' in bench_source,
             "variants": '"--variant"' in bench_source,
         }
+
+    def _export(self, repo: Path, sha: str, marker: str) -> tuple[Path, float]:
+        start = time.monotonic()
+        export_dir = self.scratch / f"src-{sha[:9]}"
+        if not (export_dir / marker).exists():
+            export_dir.mkdir(parents=True, exist_ok=True)
+            archive = subprocess.Popen(
+                ["git", "-C", str(repo), "archive", sha], stdout=subprocess.PIPE
+            )
+            assert archive.stdout is not None
+            subprocess.run(["tar", "-x", "-C", str(export_dir)], stdin=archive.stdout, check=True)
+            archive.wait()
+            if archive.returncode:
+                raise RuntimeError(f"git archive {sha} failed")
+        return export_dir, time.monotonic() - start
+
+    def _build(
+        self, repo: Path, sha: str, key: str, source: str, toolchain: str, cache: BuildCache
+    ) -> tuple[CachedBuild, float, float]:
+        """Export the ref, build its CLI and cache the products."""
+        if source == "oppi":
+            return self._build_oppi(repo, sha, key, toolchain, cache)
+        return self._build_kit(repo, sha, key, toolchain, cache)
+
+    def _build_kit(
+        self, repo: Path, sha: str, key: str, toolchain: str, cache: BuildCache
+    ) -> tuple[CachedBuild, float, float]:
+        """Export the yuwp-kit commit, build dictation-replay and cache the products."""
+        export_dir, export_seconds = self._export(repo, sha, "Sources/dictation-replay/main.swift")
+        main_swift = export_dir / "Sources" / "dictation-replay" / "main.swift"
+        capabilities = self._capabilities(main_swift.read_text())
         build_start = time.monotonic()
         with (self.scratch / "build.log").open("wb") as log:
             subprocess.run(
@@ -572,11 +607,53 @@ class OppiCohereEngine:
             {
                 "sha": sha,
                 "ref": self.oppi_ref,
+                "binary": "dictation-replay",
                 "toolchain": toolchain,
                 "capabilities": capabilities,
                 "export_s": round(export_seconds, 1),
                 "build_s": round(build_seconds, 1),
             },
+            product_names=dictation_buildcache.PRODUCTS,
+        )
+        return build, export_seconds, time.monotonic() - build_start
+
+    def _build_oppi(
+        self, repo: Path, sha: str, key: str, toolchain: str, cache: BuildCache
+    ) -> tuple[CachedBuild, float, float]:
+        """Export an old oppi commit, build its CohereBench with xcodebuild and cache the products."""
+        export_dir, export_seconds = self._export(repo, sha, "clients/apple/CohereBench/main.swift")
+        apple_dir = export_dir / "clients" / "apple"
+        main_swift = apple_dir / "CohereBench" / "main.swift"
+        if not main_swift.exists():
+            raise SystemExit(
+                f"oppi ref {sha[:9]} has no CohereBench (deleted at baf61343e); use a yuwp-kit ref"
+            )
+        capabilities = self._capabilities(main_swift.read_text())
+        build_start = time.monotonic()
+        derived = self.scratch / f"derived-{sha[:9]}"
+        with (self.scratch / "build.log").open("wb") as log:
+            subprocess.run(
+                ["bash", "scripts/generate-project.sh"],
+                cwd=apple_dir, check=True, stdout=log, stderr=subprocess.STDOUT,
+            )
+            subprocess.run(
+                dictation_buildcache.xcodebuild_command(apple_dir / "Oppi.xcodeproj", derived),
+                check=True, stdout=log, stderr=subprocess.STDOUT,
+            )
+        build_seconds = time.monotonic() - build_start
+        build = cache.publish(
+            key,
+            derived / "Build" / "Products" / "Release",
+            {
+                "sha": sha,
+                "ref": self.oppi_ref,
+                "binary": "CohereBench",
+                "toolchain": toolchain,
+                "capabilities": capabilities,
+                "export_s": round(export_seconds, 1),
+                "build_s": round(build_seconds, 1),
+            },
+            product_names=dictation_buildcache.OPPI_PRODUCTS,
         )
         return build, export_seconds, time.monotonic() - build_start
 
@@ -591,7 +668,7 @@ class OppiCohereEngine:
         self._cleanup_remote()
         if self._converted and self.model_dir is not None and self.model_dir.exists():
             shutil.rmtree(self.model_dir)
-        for pattern in ("src-*", "live-shard*", "live-remote*"):
+        for pattern in ("src-*", "derived-*", "live-shard*", "live-remote*"):
             for path in self.scratch.glob(pattern):
                 shutil.rmtree(path, ignore_errors=True)
 
@@ -784,8 +861,11 @@ class OppiCohereEngine:
             ),
         )
         copy_start = time.monotonic()
-        rsync_push(self.remote.host, [self.binary, *self.resource_bundles], f"{root}/bin")
-        copied_bytes = self.binary.stat().st_size + sum(
+        copied = [self.binary, *([self.metallib] if self.metallib is not None else []), *self.resource_bundles]
+        rsync_push(self.remote.host, copied, f"{root}/bin")
+        copied_bytes = self.binary.stat().st_size + (
+            self.metallib.stat().st_size if self.metallib is not None else 0
+        ) + sum(
             path.stat().st_size for bundle in self.resource_bundles
             for path in bundle.rglob("*") if path.is_file()
         )
@@ -862,10 +942,11 @@ class OppiCohereEngine:
         rsync_push(self.remote.host, [local_manifest], f"{root}/manifests")
         remote_out = f"{root}/out/shard{lane.index}"
         command = self._live_command(
-            binary=f"{root}/bin/dictation-replay",
+            binary=f"{root}/bin/{self.binary.name}",
             model=self._remote_model,
             manifest=f"{root}/manifests/{local_manifest.name}",
             out_dir=remote_out,
+            metallib=f"{root}/bin/Cohere.metallib" if self.metallib is not None else None,
             variants=variants,
             extra_args=extra_args,
         )
@@ -911,6 +992,7 @@ class OppiCohereEngine:
         model: str | Path,
         manifest: str | Path,
         out_dir: str | Path,
+        metallib: str | Path | None = None,
         variants: Sequence[Variant] = (),
         extra_args: Sequence[str] = (),
     ) -> list[str]:
@@ -926,6 +1008,8 @@ class OppiCohereEngine:
         for variant in variants:
             command += ["--variant", variant.name, *variant.args]
         command += ["--out-dir", str(out_dir)]
+        if metallib is not None:
+            command += ["--metallib", str(metallib)]
         return command
 
     def _plan_shard(
@@ -956,6 +1040,7 @@ class OppiCohereEngine:
             model=self.model_dir,
             manifest=manifest_path,
             out_dir=out_dir,
+            metallib=self.metallib,
             variants=variants,
             extra_args=extra_args,
         )

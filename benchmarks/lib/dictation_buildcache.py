@@ -1,19 +1,22 @@
-"""Cache of built `dictation-replay` products, so a second run at the same yuwp-kit ref skips the build.
+"""Cache of built `dictation-replay`/`CohereBench` products, so a second run at the same ref skips the build.
 
 A build is a pure function of three things, and the cache key holds all three:
 
-- the yuwp-kit commit: `git archive <sha>` exports exactly that tree, and its
-  `Package.swift` pins the package (YuwpKit has no external dependencies);
-- the `swift build` flags (`BUILD_ARGS`; the same tuple builds the command, so a
+- the commit: `git archive <sha>` exports exactly that tree; for yuwp-kit its
+  `Package.swift` pins the package (YuwpKit has no external dependencies), and
+  an old oppi ref builds its `clients/apple/CohereBench`;
+- the build flags (`BUILD_ARGS` for `swift build`, `OPPI_BUILD_ARGS` for the old
+  `xcodebuild -scheme CohereBench`; the same tuple builds the command, so a
   change to the flags is a change to every key);
-- the toolchain: the Swift compiler and Xcode.
+- the toolchain: the Swift compiler and Xcode (or Xcode and the Metal compiler
+  for an old oppi ref).
 
 A branch name is never part of the key: it resolves to a sha first, so a branch
 that moved builds again and one that did not is a hit. An entry is the products
 (`dictation-replay` and the SwiftPM resource bundle that holds CohereKit's
-metallibs and Silero model, loading from next to the executable) and `build.json`,
-which records the key's inputs, what the exported
-`Sources/dictation-replay/main.swift` supports and every file's size. It is
+metallibs and Silero model, loading from next to the executable; or the old
+`CohereBench` and `Cohere.metallib`) and `build.json`, which records the key's
+inputs, what the exported CLI source supports and every file's size. It is
 published by one rename from a staging directory, so a killed build leaves nothing
 a later run could take for a finished one (its staging directory goes with the
 next prune); an entry whose files do not match its record is a miss and is
@@ -33,19 +36,22 @@ import os
 import shutil
 import subprocess
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-# What `swift build` builds. The build directory is inside the exported tree and not part of the key.
+# What `swift build` builds for yuwp-kit. The build directory is inside the exported tree and not part of the key.
 BUILD_ARGS = ("-c", "release")
+# The old oppi CohereBench product, still built for oppi refs before its deletion.
+OPPI_BUILD_ARGS = ("-scheme", "CohereBench", "-configuration", "Release")
 SCHEMA = 2
 KEEP_ENTRIES = 6
 IN_USE_SECONDS = 3600
 MANIFEST = "build.json"
 PRODUCTS = ("dictation-replay",)
+OPPI_PRODUCTS = ("CohereBench", "Cohere.metallib")
 
 
 def swift_build_command() -> list[str]:
@@ -56,6 +62,16 @@ def bin_path_command() -> list[str]:
     return ["swift", "build", *BUILD_ARGS, "--show-bin-path"]
 
 
+def xcodebuild_command(project: Path, derived_data: Path) -> list[str]:
+    return [
+        "xcodebuild", "-project", str(project), *OPPI_BUILD_ARGS,
+        # One derived-data directory per ref: `git archive` restores the commit's (older)
+        # mtimes, so a shared directory lets Xcode keep a stale binary and Metal library
+        # from another ref.
+        "-derivedDataPath", str(derived_data), "build",
+    ]
+
+
 def toolchain() -> str:
     """Swift compiler and Xcode versions: another toolchain builds another binary."""
     swift = subprocess.run(["swift", "--version"], check=True, capture_output=True, text=True).stdout
@@ -63,9 +79,17 @@ def toolchain() -> str:
     return f"{' '.join(swift.split())}; {' '.join(xcode.split())}"
 
 
-def build_key(sha: str, toolchain_id: str) -> str:
+def oppi_toolchain() -> str:
+    """Xcode and Metal compiler versions: an old oppi CohereBench build needs both."""
+    xcode = subprocess.run(["xcodebuild", "-version"], check=True, capture_output=True, text=True).stdout
+    metal = subprocess.run(["xcrun", "metal", "--version"], check=True, capture_output=True, text=True).stdout
+    return f"{' '.join(xcode.split())}; {metal.splitlines()[0].strip()}"
+
+
+def build_key(sha: str, toolchain_id: str, args: Sequence[str] | None = None) -> str:
     """`<sha9>-<digest>`: readable, and different for any change of sha, flags or toolchain."""
-    identity = {"schema": SCHEMA, "sha": sha, "args": list(BUILD_ARGS), "toolchain": toolchain_id}
+    flags = list(BUILD_ARGS if args is None else args)
+    identity = {"schema": SCHEMA, "sha": sha, "args": flags, "toolchain": toolchain_id}
     digest = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     return f"{sha[:9]}-{digest[:12]}"
 
@@ -96,7 +120,12 @@ class CachedBuild:
 
     @property
     def binary(self) -> Path:
-        return self.path / "dictation-replay"
+        return self.path / self.manifest.get("binary", "dictation-replay")
+
+    @property
+    def metallib(self) -> Path | None:
+        path = self.path / "Cohere.metallib"
+        return path if path.exists() else None
 
     @property
     def bundles(self) -> list[Path]:
@@ -143,14 +172,16 @@ class BuildCache:
             finally:
                 fcntl.flock(handle, fcntl.LOCK_UN)
 
-    def publish(self, key: str, products: Path, record: dict[str, Any]) -> CachedBuild:
+    def publish(
+        self, key: str, products: Path, record: dict[str, Any], product_names: Sequence[str] = PRODUCTS
+    ) -> CachedBuild:
         """Copy the built products from `products` into the cache and return the entry."""
         self.root.mkdir(parents=True, exist_ok=True)
         staging = self.root / f".{key}.{os.getpid()}.staging"
         shutil.rmtree(staging, ignore_errors=True)
         staging.mkdir()
         try:
-            for name in PRODUCTS:
+            for name in product_names:
                 shutil.copy2(products / name, staging / name)
             # SwiftPM resource bundles (CohereKit's metallibs and Silero model) load from next to the executable.
             for bundle in sorted(products.glob("*.bundle")):
