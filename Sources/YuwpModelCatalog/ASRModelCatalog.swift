@@ -49,6 +49,17 @@ public struct ASRModelDownloadFiles: Sendable, Equatable {
     }
 }
 
+/// Cohere Transcribe 2 runs on CohereKit, a Metal 4 engine: macOS 26 or later. Below it Yuwp
+/// has no Cohere engine at all. The catalog hides the Cohere entries (`ASRModelCatalog.available`)
+/// and `yuwp-asr` refuses to load one, so a Cohere batch role falls back to the live model.
+public enum CohereRuntime {
+    public static var isSupported: Bool {
+        ProcessInfo.processInfo.isOperatingSystemAtLeast(
+            OperatingSystemVersion(majorVersion: 26, minorVersion: 0, patchVersion: 0)
+        )
+    }
+}
+
 /// One model Yuwp knows by a stable public id.
 public struct ASRModelCatalogEntry: Sendable, Equatable {
     /// What clients send as `model` and `/v1/models` lists.
@@ -59,13 +70,23 @@ public struct ASRModelCatalogEntry: Sendable, Equatable {
     public let canLive: Bool
     /// What Settings downloads; nil when Settings does not offer it.
     public let download: ASRModelDownloadFiles?
+    /// Downloads from Settings' Models list as a final pass model, and only then dictates
+    /// (Cohere Transcribe 2 and Nano): the dictation picker offers it once it is installed.
+    public let finalPassDownload: Bool
+    /// Runs on CohereKit, so only where `CohereRuntime.isSupported`.
+    public let needsCohereRuntime: Bool
 
-    public init(id: String, repoId: String, label: String, canLive: Bool, download: ASRModelDownloadFiles?) {
+    public init(
+        id: String, repoId: String, label: String, canLive: Bool, download: ASRModelDownloadFiles?,
+        finalPassDownload: Bool = false, needsCohereRuntime: Bool = false
+    ) {
         self.id = id
         self.repoId = repoId
         self.label = label
         self.canLive = canLive
         self.download = download
+        self.finalPassDownload = finalPassDownload
+        self.needsCohereRuntime = needsCohereRuntime
     }
 }
 
@@ -99,17 +120,28 @@ public enum ASRModelCatalog {
         ),
         .init(
             id: "cohere-transcribe-2", repoId: "CohereLabs/cohere-transcribe-2.0",
-            label: "Cohere Transcribe 2", canLive: false, download: .cohereLayout
+            label: "Cohere Transcribe 2", canLive: true, download: .cohereLayout,
+            finalPassDownload: true, needsCohereRuntime: true
         ),
         .init(
             id: "cohere-transcribe-2-nano", repoId: "CohereLabs/cohere-transcribe-2.0-nano",
-            label: "Cohere Transcribe 2 Nano", canLive: false, download: .cohereLayout
+            label: "Cohere Transcribe 2 Nano", canLive: true, download: .cohereLayout,
+            finalPassDownload: true, needsCohereRuntime: true
         ),
         .init(
             id: "nemotron-3.5-transcribe", repoId: "nativ-community/Nemotron-3.5-Transcribe-30B-A4B-EA-4bit",
             label: "Nemotron 3.5 Transcribe", canLive: false, download: nil
         ),
     ]
+
+    /// The entries this Mac can run: every one but the Cohere models below macOS 26.
+    public static var available: [ASRModelCatalogEntry] {
+        available(cohereSupported: CohereRuntime.isSupported)
+    }
+
+    public static func available(cohereSupported: Bool) -> [ASRModelCatalogEntry] {
+        entries.filter { cohereSupported || !$0.needsCohereRuntime }
+    }
 
     /// The entry a public id or a repo id names, ignoring case.
     public static func entry(named name: String) -> ASRModelCatalogEntry? {

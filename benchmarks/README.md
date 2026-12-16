@@ -181,11 +181,20 @@ pipeline, scored on audio time instead of GPU speed.
 uv run benchmarks/cli.py dictation prepare
 uv run benchmarks/cli.py dictation prepare --check-only   # assets and clip audio hashes
 
-# 2. Replay Yuwp's own server route (R2T2 8-bit live + Cohere 2B stop pass) on a
-#    scratch `yuwp-asr serve` (a free port, never 7936), plus the experimental
-#    Cohere live role
+# 2. Replay Yuwp's own server route on a scratch `yuwp-asr serve` (a free port,
+#    never 7936). Configs, all with the Cohere 2B stop pass: `r2t2` (R2T2 8-bit
+#    live, the default), `cohere-nano` and `cohere-2b` (Cohere live on CohereKit).
+#    `--binary` picks the yuwp-asr build (default: this checkout's release build);
+#    the installed app's is the usual baseline. The run records the server's peak
+#    physical footprint (`vmmap --summary` at shutdown), CohereKit's own resident
+#    figure from the server log (its memory-mapped weights are not in the
+#    footprint), and per-set stop -> final wall time p50/p90.
 uv run benchmarks/cli.py dictation run --label yuwp-master \
   --engine yuwp-stream:r2t2 --engine yuwp-stream:cohere-nano --repeat 2
+uv run benchmarks/cli.py dictation run --label yuwp-installed --engine yuwp-stream:r2t2 \
+  --binary /Applications/Yuwp.app/Contents/MacOS/yuwp-asr --repeat 2
+# `report` compares the engine configs both labels ran, or, when each ran a
+# single different one (an R2T2 baseline against a Cohere live run), those two.
 
 # 3. Replay Oppi's phone pipeline at an oppi ref. The ref's commit is exported to a
 #    scratch dir, its Xcode project generated and CohereBench built with its own
@@ -286,7 +295,8 @@ mid-take pauses, and a runaway check.
 ### Personal lane (your own saved dictation, local only)
 
 The `--personal` lane replays your saved Yuwp recordings through Oppi's
-CohereBench live pipeline. Recordings, transcripts, the clip manifest, timelines
+CohereBench live pipeline (`oppi-cohere`) or Yuwp's own server route
+(`yuwp-stream:<config>`, with `--binary` as above). Recordings, transcripts, the clip manifest, timelines
 and per-clip text stay in the git-ignored `<data root>/personal/`; the committed
 `fixtures/dictation-replay/runs/personal-<label>.json` holds aggregate metrics
 only (the run refuses to write one with any per-clip value or text field).
@@ -299,7 +309,7 @@ variant).
 # Build Yuwp's Silero VAD dump next to yuwp-asr, then pick and label the set:
 # ~300 takes of 3-60 s stratified by month x language (zh = has CJK), resampled
 # to 16 kHz, topped up when fewer than 30 are quiet or noisy
-swift build -c release -Xcc -DNDEBUG -Xcxx -DNDEBUG --product cohere-bench
+swift build -c release -Xcc -DNDEBUG -Xcxx -DNDEBUG --product vad-bench
 uv run benchmarks/cli.py dictation prepare --personal
 
 # Replay at an oppi ref (add --bench-arg=--pause-pass --bench-arg=on on refs that have it);
@@ -307,6 +317,8 @@ uv run benchmarks/cli.py dictation prepare --personal
 # subset, from the manifest's tags and durations alone
 uv run benchmarks/cli.py dictation run --personal --label personal-main-<sha> \
   --engine oppi-cohere --oppi-ref main --repeat 2 --jobs 3
+uv run benchmarks/cli.py dictation run --personal --label personal-installed \
+  --engine yuwp-stream:r2t2 --binary /Applications/Yuwp.app/Contents/MacOS/yuwp-asr --repeat 2
 uv run benchmarks/cli.py dictation report --personal \
   --before personal-base-<sha> --after personal-main-<sha>
 ```

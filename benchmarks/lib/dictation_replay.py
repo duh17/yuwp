@@ -258,7 +258,7 @@ def replay_sweep(
         if missing:
             raise SystemExit(
                 f"{silero_probs} has no Silero probabilities for {len(missing)} clips, "
-                f"starting with {missing[0]}; re-run `cohere-bench vad-probs` on the full manifest"
+                f"starting with {missing[0]}; re-run `vad-bench vad-probs` on the full manifest"
             )
 
     started = time.monotonic()

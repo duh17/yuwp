@@ -79,12 +79,15 @@ The packaged macOS app also ships these notices plus the vendored license files 
   The generation-loop guardrail follows the Nemotron model card, which adapts Qwen3-ASR's
   repetition fix (Apache License 2.0).
 
-### Cohere Transcribe 2 (native port)
+### Cohere Transcribe 2 (CohereKit)
 
 - Upstream model card: <https://huggingface.co/CohereLabs/cohere-transcribe-2.0>
-- What Yuwp ships: a Swift/MLX port in `Sources/CohereTranscribe` of the model's reference
-  implementation (`modeling_cohere_asr_v2.py`, `feature_extraction_cohere_asr.py`): log-mel front end,
-  FastConformer encoder, Transformer decoder and the transcription prompt
+- What Yuwp ships: CohereKit, the Metal 4 engine for the model from the YuwpKit package
+  (<https://github.com/duh17/yuwp-kit>, MIT; its own notices, which cover everything below that
+  comes from CohereKit, are YuwpKit's `THIRD_PARTY_NOTICES.md`). It ports
+  the model's reference implementation (`modeling_cohere_asr_v2.py`, `feature_extraction_cohere_asr.py`):
+  log-mel front end, FastConformer encoder, Transformer decoder, the transcription prompt and the word
+  timing heads
 - License: Apache License 2.0
 - Vendored license text: `third_party/licenses/Apache-2.0.txt`
 
@@ -92,18 +95,25 @@ The packaged macOS app also ships these notices plus the vendored license files 
 
 - Upstream: <https://github.com/BradleyFarquharson/cohere-metal>
 - Reference revisions: `4b6b50d237301bcd5d165d38efe1979c4361ec5a` and `03ee5b8c0597c8bd414875944ddacbac96985d58`
-- What Yuwp ships:
-  - Metal kernels adapted from cohere-metal and compiled into the app and server binaries:
-    the decoder's attention routine, fused-norm products, split-half 4-bit quantization and
-    `half4`/threadgroup-cached matvec, per-row symmetric int8 quantization and matvec,
-    multi-token prefill products, single-pass streaming RMSNorm, and fused cross-attention
-    KV norm/transpose in `Sources/CohereTranscribe/CohereDecoderKernels.swift`, and the
-    encoder's sequence GEMM in `Sources/CohereTranscribe/CohereEncoderKernels.swift`
-  - `cohere-bench` (`Sources/cohere-bench`), a development tool that follows cohere-metal's `eval`
-    manifest and output format so its `bench/score.py` scores both engines the same way
+- What Yuwp ships: CohereKit's Metal kernels and weight store adapted from cohere-metal (the
+  decoder's matvec, single-token step and prompt prefill, per-row symmetric int8 quantization and the
+  encoder's int8 GEMM, the memory-mapped weight loading), in YuwpKit's prebuilt Cohere metallib
+  (`YuwpKit_CohereKit.bundle`) and the app and server binaries
 - License: MIT
 - Copyright: Bradley Farquharson
 - Vendored license text: `third_party/licenses/cohere-metal-LICENSE.txt`
+
+### MLX Metal math routines (CohereKit)
+
+- Upstream: <https://github.com/ml-explore/mlx>
+- What Yuwp ships: two small routines CohereKit adapts from MLX's Metal kernels, compiled into
+  YuwpKit's prebuilt Cohere metallib: `cohere_head_erf` (`CohereAlignmentHeads.metal`, from MLX's `erf` in
+  `mlx/backend/metal/kernels/erf.h`, itself based on njuffa's `erff`) and the bfloat sigmoids
+  `cohere_sigmoid_bf` / `dec_sigmoid_bf` (`CohereEncoder.metal`, `CohereDecoder.metal`, from MLX's
+  `Sigmoid` in `mlx/backend/metal/kernels/unary_ops.h`)
+- License: MIT
+- Copyright: © 2023 Apple Inc.
+- Vendored license text: `third_party/licenses/mlx-LICENSE.txt`
 
 ### Swift Transformers / Hugging Face Swift
 
@@ -175,6 +185,9 @@ Yuwp bundles a compiled CoreML VAD model at:
 Yuwp loads that model through:
 
 - `Sources/NativeASR/SileroVAD.swift`
+
+The app also ships YuwpKit's copy of the same artifact in `YuwpKit_CohereKit.bundle`, which
+Cohere's live session loads through CohereKit's `CohereSileroVAD`.
 
 Provenance:
 

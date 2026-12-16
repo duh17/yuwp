@@ -13,27 +13,16 @@ public enum ASRModelFamily: String, Sendable, CaseIterable {
     case cohereTranscribe2 = "cohere-transcribe-2"
 }
 
-/// Opt-in live roles that are not production defaults yet. Set
-/// `YUWP_EXPERIMENTAL_LIVE_COHERE=1` to let Cohere Transcribe 2 fill the live
-/// role with its window re-decode loop; without it the server refuses it as
-/// `--model`. A loader policy only (`loadLiveTranscriber`): the family's
-/// capabilities never change with it.
-public enum ASRExperimentalLiveModels {
-    public static let cohereEnvironmentKey = "YUWP_EXPERIMENTAL_LIVE_COHERE"
-
-    public static var cohereTranscribe2: Bool {
-        ProcessInfo.processInfo.environment[cohereEnvironmentKey] == "1"
-    }
-}
-
 /// How a model can serve live dictation.
 public enum ASRStreamingMode: String, Sendable {
     /// Re-decode with token rollback and batch correction (Qwen3-ASR).
     case rollback
     /// Append-only longest stable prefix (R2T2).
     case stablePrefix = "stable_prefix"
-    /// Offline: the family declares no live role (an experimental loader opt-in
-    /// can still give Cohere Transcribe 2 one, see `ASRExperimentalLiveModels`).
+    /// Re-encode and re-decode a bounded window each step (Cohere Transcribe 2 on
+    /// CohereKit's live session).
+    case windowRedecode = "window_redecode"
+    /// Offline: the family declares no live role.
     case none
 }
 
@@ -82,13 +71,13 @@ public extension ASRModelFamily {
                 approximateMemoryBytes: weightBytes
             )
         case .cohereTranscribe2:
-            // An encoder-decoder over the whole utterance: batch only, its own 14
-            // languages, no prompt context or speakers, and word timing from its
-            // own two heads. Its experimental live role is a loader opt-in, not a
-            // capability. It splits audio longer than 35 s at quiet points itself,
-            // as the official feature extractor does.
+            // An encoder-decoder over the whole utterance: its own 14 languages, no
+            // prompt context or speakers, and word timing from its own two heads.
+            // Live, CohereKit re-decodes a bounded window each step. It splits audio
+            // longer than 35 s at quiet points itself, as the official feature
+            // extractor does.
             return ASRModelCapabilities(
-                streaming: .none, batch: true, contextHints: false, speakerLabels: false,
+                streaming: .windowRedecode, batch: true, contextHints: false, speakerLabels: false,
                 translation: false, nativeTimestamps: timestampHead, segmentsLongAudio: true,
                 approximateMemoryBytes: weightBytes
             )

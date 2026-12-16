@@ -86,6 +86,16 @@ def with_fake_cohere_bench(engine_: OppiCohereEngine, tmp_path: Path) -> OppiCoh
     return engine_
 
 
+def test_a_recorded_binary_path_never_names_a_private_folder(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    build = repo / ".build" / "yuwp-asr"
+    elsewhere = tmp_path / "private" / "worktree" / "yuwp-asr"
+    assert dictation_engines.recorded_binary_path(build, repo) == ".build/yuwp-asr"
+    assert dictation_engines.recorded_binary_path(elsewhere, repo) == "yuwp-asr"
+    app = Path("/Applications/Yuwp.app/Contents/MacOS/yuwp-asr")
+    assert dictation_engines.recorded_binary_path(app, repo) == str(app)
+
+
 def clips(count: int) -> list[dict[str, Any]]:
     return [{"clip": f"clip-{index}", "audio_path": Path(f"/audio/clip-{index}.wav")} for index in range(count)]
 

@@ -1091,7 +1091,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func refreshInstalledModels() {
         let installedRepoIds = Set(
-            ASRModelCatalog.entries.map(\.repoId).filter { ModelLocator.resolve($0) != nil }
+            // Below macOS 26 the Cohere models are not offered anywhere, installed or not.
+            ASRModelCatalog.available.map(\.repoId).filter { ModelLocator.resolve($0) != nil }
         )
         let transcriptionModel = Config.shared.transcriptionModel
         settingsInstalledModels = SettingsInstalledModels(
@@ -1353,10 +1354,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         yuwpLog("Models kept in memory: \(models.isEmpty ? "none" : models.joined(separator: ", "))")
     }
 
-    /// A downloaded model becomes the dictation model unless it is the aligner or a
-    /// batch-only model (Cohere Transcribe 2), which the Models list downloads.
+    /// A downloaded model becomes the dictation model unless it is the aligner or a final
+    /// pass model (Cohere Transcribe 2), which the Models list downloads.
     nonisolated static func downloadBecomesDictationModel(_ repoId: String) -> Bool {
-        repoId != NativeASRProvider.defaultAlignerModel && DownloadableASRModel.entry(forRepoId: repoId)?.canLive != false
+        repoId != NativeASRProvider.defaultAlignerModel
+            && ASRModelCatalog.entry(named: repoId)?.finalPassDownload != true
     }
 
     private func showAlert(title: String, message: String) {
@@ -1371,7 +1373,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if repoId == NativeASRProvider.defaultAlignerModel {
             return "Word-level alignment model"
         }
-        if let entry = DownloadableASRModel.entry(forRepoId: repoId), !entry.canLive {
+        if let entry = DownloadableASRModel.entry(forRepoId: repoId), entry.finalPassDownload {
             return entry.label
         }
         return ModelLocator.shortRepoName(repoId)

@@ -15,7 +15,7 @@ returns the shared step timeline from `dictation_metrics`:
   Oppi needs a converted packed model, so `CohereBench convert` builds one from the
   official full-precision snapshot inside the run's scratch dir; it is deleted when
   the run ends and its conversion time is recorded. When `--silero-probs` names
-  `cohere-bench vad-probs` output (`dictation_silero`), each decoded step also
+  `vad-bench vad-probs` output (`dictation_silero`), each decoded step also
   carries the Silero speech probability of its newest 0.5 s and of its window.
   `--remote host[:N]` copies that binary, metallib and the lane's audio to the other
   Mac and runs lanes there over ssh; the converted model goes to a content-named
@@ -27,9 +27,15 @@ returns the shared step timeline from `dictation_metrics`:
 - `yuwp-stream`: Yuwp's own server dictation route (`POST
   /v1/audio/transcriptions/stream` -> feed -> `DELETE`) on a scratch
   `yuwp-asr serve --transport http` on a free port (never 7936). One config per
-  model role pair: `r2t2` is today's default (R2T2 8-bit live, Cohere 2B stop
-  pass) and `cohere-nano` runs the experimental Cohere live role
-  (`YUWP_EXPERIMENTAL_LIVE_COHERE=1`).
+  model role pair, every one with the Cohere 2B stop pass: `r2t2` is today's
+  default (R2T2 8-bit live), `cohere-nano` runs Cohere Nano live and
+  `cohere-2b` runs Cohere 2B live (live and stop pass on one loaded model).
+  `--binary` picks the yuwp-asr build, e.g. the installed app's
+  `/Applications/Yuwp.app/Contents/MacOS/yuwp-asr` as a baseline. The run records
+  the server's peak physical footprint (`vmmap --summary` at shutdown, the
+  kernel's lifetime peak; it leaves out CohereKit's memory-mapped weights, so
+  CohereKit's own resident figure from the server log is recorded beside it), its
+  RSS, and each clip's stop-to-final wall time.
 
 Both adapters report `audio_end_sample` as the audio position at the end of the
 chunk whose response produced the step, so every derived latency is in audio
@@ -74,6 +80,7 @@ from .dictation_lanes import (
     ssh_script,
 )
 from .dictation_metrics import SAMPLE_RATE, STEP_ROW_FIELDS, Step
+from .dictation_paths import REPO_ROOT
 
 OPPI_REPO = Path.home() / "workspace" / "oppi"
 YUWP_MODELS = Path.home() / "Library" / "Application Support" / "Yuwp" / "models"
@@ -83,6 +90,8 @@ HF_HUB = Path.home() / ".cache" / "huggingface" / "hub"
 COHERE_2B = "models--CohereLabs--cohere-transcribe-2.0"
 COHERE_NANO = "models--CohereLabs--cohere-transcribe-2.0-nano"
 FORBIDDEN_PORT = 7936
+# yuwp-stream configs: live model, and the Cohere 2B stop pass for all of them.
+YUWP_STREAM_CONFIGS = ("r2t2", "cohere-nano", "cohere-2b")
 CHUNK_MS = 100
 # One scratch directory per run label on the remote Mac: binary, metallib and the
 # audio that run needs. Removed when the run ends, success or failure.
@@ -170,6 +179,7 @@ class ScratchServer:
     env_extra: dict[str, str] = field(default_factory=dict)
     port: int = 0
     process: subprocess.Popen[bytes] | None = None
+    memory: dict[str, Any] | None = None
 
     @property
     def base_url(self) -> str:
@@ -219,9 +229,39 @@ class ScratchServer:
             time.sleep(0.25)
         raise TimeoutError(f"server on {self.port} not ready: {last_error}")
 
+    def peak_memory(self) -> dict[str, Any] | None:
+        """The server's memory at shutdown. `vmmap --summary` gives the kernel's lifetime peak
+        physical footprint, which counts MLX's GPU buffers but not clean file-backed pages, so
+        CohereKit's memory-mapped weights are missing from it (and from vmmap's `mapped file`
+        pages), so CohereKit's own resident figure from the server log is recorded beside it.
+        `ps` RSS is recorded too."""
+        if self.process is None or self.process.poll() is not None:
+            return None
+        pid = str(self.process.pid)
+        memory: dict[str, Any] = {
+            "source": "vmmap --summary physical footprint peak; CohereKit resident from the server log; ps rss",
+        }
+        summary = subprocess.run(
+            ["vmmap", "--summary", pid], capture_output=True, text=True, check=False
+        ).stdout
+        match = re.search(r"Physical footprint \(peak\):\s+([\d.]+)([KMG])", summary)
+        if match:
+            unit = {"K": 1 << 10, "M": 1 << 20, "G": 1 << 30}[match.group(2)]
+            memory["peak_phys_footprint_gb"] = round(float(match.group(1)) * unit / 1e9, 2)
+        # CohereKit maps its weights into Metal buffers that neither figure counts; it logs
+        # its own resident bytes per loaded model.
+        cohere = re.findall(r"\[Cohere\] Loaded .* \(([\d.]+) GB resident", self.log_path.read_text(errors="replace"))
+        if cohere:
+            memory["cohere_resident_gb"] = round(sum(float(value) for value in cohere), 2)
+        rss = subprocess.run(["ps", "-o", "rss=", "-p", pid], capture_output=True, text=True, check=False).stdout
+        if rss.strip():
+            memory["rss_at_stop_gb"] = round(int(rss) * 1024 / 1e9, 2)
+        return memory
+
     def stop(self) -> None:
         if self.process is None:
             return
+        self.memory = self.peak_memory()
         self.process.send_signal(signal.SIGTERM)
         try:
             self.process.wait(timeout=30)
@@ -281,7 +321,7 @@ def parse_engine(spec: str) -> EngineSpec:
         return EngineSpec(key="oppi-cohere", kind="oppi-cohere")
     if name == "yuwp-stream":
         config = config or "r2t2"
-        if config not in {"r2t2", "cohere-nano"}:
+        if config not in YUWP_STREAM_CONFIGS:
             raise ValueError(f"unknown yuwp-stream config: {config}")
         return EngineSpec(key=f"yuwp-stream/{config}", kind="yuwp-stream", config=config)
     raise ValueError(f"unknown engine: {spec}")
@@ -1074,20 +1114,17 @@ class YuwpStreamEngine:
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def prepare(self) -> dict[str, Any]:
-        if self.spec.config == "r2t2":
-            model = R2T2_LIVE
-            batch = hf_snapshot(COHERE_2B)
-            env: dict[str, str] = {}
-        else:
-            model = hf_snapshot(COHERE_NANO)
-            batch = hf_snapshot(COHERE_2B)
-            env = {"YUWP_EXPERIMENTAL_LIVE_COHERE": "1"}
+        batch = hf_snapshot(COHERE_2B)
+        model = {
+            "r2t2": R2T2_LIVE,
+            "cohere-nano": hf_snapshot(COHERE_NANO),
+            "cohere-2b": batch,
+        }[self.spec.config]
         self.server = ScratchServer(
             binary=self.binary,
             model=model,
             batch_model=batch,
             aligner_model=QWEN3_ALIGNER if QWEN3_ALIGNER.exists() else None,
-            env_extra=env,
             log_path=self.scratch / "server.log",
         )
         self.server.start()
@@ -1095,9 +1132,10 @@ class YuwpStreamEngine:
         self.metadata = {
             "engine": "yuwp-stream",
             "config": self.spec.config,
-            "binary": str(self.binary),
+            "binary": recorded_binary_path(self.binary),
+            "binary_version": binary_version(self.binary),
+            "binary_sha256": sha256_file(self.binary),
             "server": self.server.base_url,
-            "env": env,
             "roles": info.get("roles"),
             "chunk_ms": self.chunk_ms,
             "realtime": self.realtime,
@@ -1110,6 +1148,9 @@ class YuwpStreamEngine:
     def cleanup(self) -> None:
         if self.server is not None:
             self.server.stop()
+            # The run's metadata is this same dict, scored after cleanup: the peak covers
+            # every clip and the determinism rerun.
+            self.metadata["server_memory"] = self.server.memory
 
     def run(self, clips: Iterable[dict[str, Any]], *, manifest_path: Path) -> dict[str, tuple[list[Step], dict[str, Any]]]:
         if self.server is None:
@@ -1207,6 +1248,33 @@ class YuwpStreamEngine:
             "raw_summary": {key: final.get(key) for key in ("text", "batch_model", "is_final")},
         }
         return steps, meta
+
+
+def recorded_binary_path(binary: Path, repo: Path = REPO_ROOT) -> str:
+    """The binary as a committed run records it: relative inside this checkout, an
+    `/Applications` app as is, else only the file name (no private paths in commits)."""
+    resolved = binary.resolve()
+    if resolved.is_relative_to(repo.resolve()):
+        return str(resolved.relative_to(repo.resolve()))
+    if resolved.is_relative_to("/Applications"):
+        return str(resolved)
+    return resolved.name
+
+
+def binary_version(binary: Path) -> str:
+    """The app version for a yuwp-asr inside an installed Yuwp.app, else the branch commit."""
+    plist = binary.resolve().parent.parent / "Info.plist"
+    if binary.resolve().parent.name == "MacOS" and plist.exists():
+        version = subprocess.run(
+            ["defaults", "read", str(plist), "CFBundleShortVersionString"],
+            capture_output=True, text=True, check=False,
+        ).stdout.strip()
+        return f"Yuwp.app {version}" if version else "Yuwp.app"
+    sha = subprocess.run(
+        ["git", "-C", str(binary.resolve().parent), "rev-parse", "--short=9", "HEAD"],
+        capture_output=True, text=True, check=False,
+    ).stdout.strip()
+    return f"branch build {sha}" if sha else "branch build"
 
 
 def read_pcm16(path: Path) -> np.ndarray:

@@ -15,13 +15,25 @@ Instructions for AI coding agents working on this codebase.
 Dictation flows from hotkey → AudioCapture → NativeASRProvider → `yuwp-asr serve` → text injection. StreamingSession owns encoder caching, KV reuse, and prefix rollback.
 
 `yuwp-asr` has two model roles. The live role (`--model`) runs dictation and realtime items and must be a
-streaming family (Qwen3-ASR or R2T2). The batch role (`--batch-model`, default: the live model) serves file
+streaming family (Qwen3-ASR, R2T2 or Cohere Transcribe 2). The batch role (`--batch-model`, default: the live model) serves file
 transcription, subtitles and the stop-time final pass, and accepts any batch-capable family, including the
 offline Nemotron 3.5 Transcribe. A stop pass on a model other than the live one (`--batch-model` or a
 session's `model`) runs on every take and its usable text replaces the live text (`StopPassBatchRole`);
 mid-session corrections stay on the live model. `ASRModelDescriptor` resolves a checkpoint's family from `config.json`
 (R2T2 from its model card's `base_model`, since its config matches Qwen3-ASR) and each family declares its
 capabilities; never sniff model paths.
+
+Cohere Transcribe 2 (2B and Nano) runs on CohereKit, the Metal 4 engine Yuwp shares with Oppi, from the
+YuwpKit package (github.com/duh17/yuwp-kit, pinned with `exact:` in `Package.swift`):
+`CohereEngine` for the batch role and CohereKit's `CohereLiveSession` (its defaults) for the live role, both
+through `Sources/CohereASR`, in verbatim mode (`CohereKitTranscriber.mode`). A Cohere live take ends as in Oppi
+(`CohereTakeEnd`): no speech from the server's VAD gives "", a stop pass's text wins even when empty, and the
+live text stays only when the pass fails. Its GPU work runs under `inferenceLock` like MLX's. CohereKit needs macOS 26 or
+later: below it Yuwp has no Cohere engine, `ASRModelCatalog.available` hides the Cohere models
+(`CohereRuntime` is the one switch), and a Cohere `--batch-model` falls back to the live model with a log line.
+Weights: Yuwp may keep one locally converted copy per Cohere model in its models folder, made from the official snapshot on first use; the official weights stay.
+`CoherePackedModels` is the only code that makes or finds that copy (`models/converted/`), and remakes it when
+CohereKit's packed format version or the snapshot changes. Never download a converted or quantized copy.
 
 The native `yuwp-asr serve` process loads the MLX model once and serves either
 stdio IPC (default) or HTTP.
@@ -38,6 +50,13 @@ External clients can use the same HTTP API when the server runs with
 swift build
 swift build -c release -Xcc -DNDEBUG -Xcxx -DNDEBUG --product yuwp-asr
 scripts/build.sh release   # adds the NDEBUG flags and checks them
+
+# CohereKit comes from YuwpKit at one exact tag; a change lands and is tagged in yuwp-kit first.
+# Bump: change `exact:` in Package.swift, then re-run swift build, swift test, scripts/build.sh release
+# and a Cohere stream on a scratch server. Work against a local checkout without a tag:
+swift package edit yuwp-kit --path ~/workspace/yuwp-kit   # needs the pinned tag on GitHub
+swift package unedit yuwp-kit
+# Before the tag is pushed, edit cannot resolve: use .package(path:) locally and never commit it.
 
 swift run Yuwp
 ```
@@ -92,6 +111,8 @@ appcast URL or public key with `YUWP_SPARKLE_FEED_URL` or
 | ASRServerSupport/ModelRoles.swift | Live/batch role loading and role errors |
 | NativeASR/ | MLX model loading, inference, streaming session |
 | NativeASR/ASRModelRegistry.swift | Model families, declared capabilities, `BatchASRTranscriber` (batch role API) |
+| CohereASR/ | Cohere on CohereKit for both roles: `CohereKitTranscriber` (batch + live model), `CohereKitLiveSession`, `CoherePackedModels` (the converted-copy seam) |
+| vad-bench/ | Silero VAD per-frame dump for the dictation replay harness (`vad-bench vad-probs`) |
 | NemotronTranscribe/ | Nemotron 3.5 Transcribe batch family: NeMo mel, speech + Sortformer experts, Nemotron-H decoder, CTC timestamp head + NeMo-parity aligner |
 | NativeASR/SmartTurn.swift | Smart Turn v3.2 end-of-turn scorer (Accelerate log-mel + Core ML on the Neural Engine) for `semantic_vad` |
 | FishRealtime/ | Fish Realtime1 Thinker: causal streaming AuT encoder (reuses the Qwen3-ASR layers), Drama 3 backbone, live session, `convert-realtime1` / `converse` in yuwp-tts. `Atd*`: Realtime1-Mini-ATD turn detector (same encoder, dense backbone, ported decode chain), `atd` in yuwp-tts |
@@ -182,6 +203,11 @@ Keep the app small. Split files around coherent responsibilities, not line-count
   recommended working set. Freed buffers of one-off sizes (every variable-length prompt) pile up in the
   footprint (vmmap "IOAccelerator (graphics)") while `Memory.activeMemory` stays flat. Long-lived servers
   must cap or clear it: yuwp-tts `InferenceGate`, yuwp-asr `trimMLXCache`.
+- **YuwpKit_CohereKit.bundle ships with yuwp-asr.** It holds YuwpKit's prebuilt Cohere metallibs
+  (`CohereKit.metallibURL()`) and the Silero VAD `CohereSileroVAD()` loads. SwiftPM writes it beside
+  `yuwp-asr` in the products folder; `scripts/build.sh --copy-resources` (called by `run.sh` and
+  `release.sh`) copies it into `Contents/Resources`, and they sign it. A missing bundle makes a Cohere
+  load throw.
 - **Accessibility permission is tied to the code signing hash**, not the bundle ID.
   Every `swift build` produces a new binary hash. Use `scripts/build.sh` to
   codesign with a stable identifier.

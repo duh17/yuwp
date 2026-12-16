@@ -27,6 +27,15 @@ struct YuwpModelCatalogTests {
         #expect(ASRModelCatalog.entry(named: "CohereLabs/cohere-transcribe-2.0-nano-extra") == nil)
     }
 
+    /// Below macOS 26 there is no Cohere engine: both Cohere models leave the catalog this
+    /// Mac offers, and every other model stays.
+    @Test func cohereModelsNeedTheCohereRuntime() {
+        let cohere: Set = ["cohere-transcribe-2", "cohere-transcribe-2-nano"]
+        let all = Set(ASRModelCatalog.entries.map(\.id))
+        #expect(Set(ASRModelCatalog.available(cohereSupported: true).map(\.id)) == all)
+        #expect(Set(ASRModelCatalog.available(cohereSupported: false).map(\.id)) == all.subtracting(cohere))
+    }
+
     @Test func everyIdAndRepoIsUnique() {
         let ids = ASRModelCatalog.entries.map(\.id)
         let repos = ASRModelCatalog.entries.map { $0.repoId.lowercased() }

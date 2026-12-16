@@ -84,7 +84,7 @@ public final class ASRModelPool: @unchecked Sendable {
 
     /// Catalog models installed on this Mac: Yuwp's managed folder, then the Hugging Face cache.
     public static func installedCatalogModels() -> [InstalledASRModel] {
-        ASRModelCatalog.entries.compactMap { entry in
+        ASRModelCatalog.available.compactMap { entry in
             guard let directory = YuwpModelSupport.resolveModelSpec(entry.repoId),
                   let descriptor = try? ASRModelDescriptor.resolve(at: directory)
             else { return nil }

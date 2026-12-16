@@ -1,4 +1,4 @@
-import CohereTranscribe
+import CohereASR
 import Foundation
 import NativeASR
 import NemotronTranscribe
@@ -34,20 +34,15 @@ public enum ASRModelRoleError: LocalizedError, Equatable {
 }
 
 /// Load the live role. Qwen3-ASR and R2T2 run the incremental streaming session;
-/// Cohere Transcribe 2 runs the re-decode session, and only when its experimental
-/// opt-in is set (`YUWP_EXPERIMENTAL_LIVE_COHERE=1`). The opt-in is read here
-/// alone: the family itself still declares no streaming.
-public func loadLiveTranscriber(
-    at directory: URL,
-    liveCohereOptIn: Bool = ASRExperimentalLiveModels.cohereTranscribe2
-) throws -> any LiveASRModel {
+/// Cohere Transcribe 2 runs CohereKit's window re-decode session (macOS 26 and later).
+public func loadLiveTranscriber(at directory: URL) throws -> any LiveASRModel {
     let descriptor = try ASRModelDescriptor.resolve(at: directory)
     switch descriptor.family {
-    case .cohereTranscribe2 where liveCohereOptIn:
-        return try CohereTranscriber.load(descriptor)
+    case .cohereTranscribe2:
+        return try loadCohereTranscriber(descriptor)
     case .qwen3ASR, .confucius4R2T2:
         return try Qwen3ASRTranscriber.load(descriptor)
-    case .cohereTranscribe2, .nemotronTranscribe:
+    case .nemotronTranscribe:
         throw ASRModelRoleError.notStreamingCapable(descriptor)
     }
 }
@@ -64,6 +59,7 @@ public func loadBatchTranscriber(at directory: URL) throws -> any BatchASRTransc
     case .nemotronTranscribe:
         return try NemotronTranscriber.load(descriptor)
     case .cohereTranscribe2:
-        return try CohereTranscriber.load(descriptor)
+        // Below macOS 26 this throws, and the server's batch role falls back to the live model.
+        return try loadCohereTranscriber(descriptor)
     }
 }

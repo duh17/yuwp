@@ -60,6 +60,10 @@ def _seconds(value: float | None) -> str:
     return "—" if value is None else f"{value:.2f} s"
 
 
+def _millis(value: float | None) -> str:
+    return "—" if value is None else f"{value:.0f} ms"
+
+
 def _count(value: int | None) -> str:
     return "—" if value is None else str(value)
 
@@ -78,7 +82,21 @@ def _ttfw_regressed(before: float | None, after: float | None) -> bool:
 def _rows_for_set(
     before: dict[str, Any], after: dict[str, Any], metric: str, set_name: str
 ) -> list[tuple[str, Any, Any, bool]]:
-    """(metric label, before, after, regressed) rows for one set pair."""
+    """(metric label, before, after, regressed) rows for one set pair: the set's own rows,
+    then the wall time from stop to the final text, which every set has."""
+    return _set_rows(before, after, metric, set_name) + [
+        (
+            "stop to final p50 / p90 (wall)",
+            f"{_millis(before.get('stop_ms_p50'))} / {_millis(before.get('stop_ms_p90'))}",
+            f"{_millis(after.get('stop_ms_p50'))} / {_millis(after.get('stop_ms_p90'))}",
+            (after.get("stop_ms_p50") or 0) - (before.get("stop_ms_p50") or 0) > LATENCY_NOISE_MS,
+        )
+    ]
+
+
+def _set_rows(
+    before: dict[str, Any], after: dict[str, Any], metric: str, set_name: str
+) -> list[tuple[str, Any, Any, bool]]:
     rows: list[tuple[str, Any, Any, bool]] = []
     error_label = {"wer": "live WER", "cer": "live CER", "mixed": "live WER/CER"}.get(metric, "live WER")
     pause_take = set_name == "pause-36"
@@ -366,6 +384,19 @@ def _run_sets(run: dict[str, Any]) -> list[str]:
     return list(run.get("inputs", {}).get("sets", []))
 
 
+def engine_pairs(before: dict[str, Any], after: dict[str, Any]) -> list[tuple[str, str]]:
+    """Engine configs to compare: the ones both labels ran, or, when each label ran a single
+    different config (an R2T2 baseline against a Cohere live run), those two."""
+    shared = [(key, key) for key in before if key in after]
+    if not shared and len(before) == 1 and len(after) == 1:
+        return [(next(iter(before)), next(iter(after)))]
+    return shared
+
+
+def pair_name(before_key: str, after_key: str) -> str:
+    return before_key if before_key == after_key else f"{before_key} → {after_key}"
+
+
 def render(
     before_label: str,
     after_label: str,
@@ -378,13 +409,14 @@ def render(
     lines.append("")
     engines_before = before.get("engines", {})
     engines_after = after.get("engines", {})
-    shared = [key for key in engines_before if key in engines_after]
-    only_before = [key for key in engines_before if key not in engines_after]
-    only_after = [key for key in engines_after if key not in engines_before]
+    pairs = engine_pairs(engines_before, engines_after)
+    only_before = [key for key in engines_before if key not in {before_key for before_key, _ in pairs}]
+    only_after = [key for key in engines_after if key not in {after_key for _, after_key in pairs}]
     regressions: list[str] = []
-    for engine_key in shared:
-        engine_before = engines_before[engine_key]
-        engine_after = engines_after[engine_key]
+    for before_key, after_key in pairs:
+        engine_key = pair_name(before_key, after_key)
+        engine_before = engines_before[before_key]
+        engine_after = engines_after[after_key]
         for set_name in _set_order(set(engine_before.get("sets", {})) | set(engine_after.get("sets", {}))):
             before_set = engine_before.get("sets", {}).get(set_name)
             after_set = engine_after.get("sets", {}).get(set_name)
@@ -399,7 +431,7 @@ def render(
                         f"`{engine_key}` / `{set_name}` / {label}: {before_value} → {after_value}"
                     )
     lines.append(
-        f"**{len(regressions)} regression flag(s)** across {len(shared)} shared engine config(s) "
+        f"**{len(regressions)} regression flag(s)** across {len(pairs)} compared engine config(s) "
         f"({len(before.get('inputs', {}).get('sets', []))} clip sets, "
         f"{before.get('inputs', {}).get('clip_count')} clips)."
     )
@@ -417,8 +449,8 @@ def render(
 
     lines.append("## What ran")
     lines.append("")
-    for engine_key in shared:
-        for side, run in (("before", before), ("after", after)):
+    for before_key, after_key in pairs:
+        for side, run, engine_key in (("before", before, before_key), ("after", after, after_key)):
             metadata = run["engines"][engine_key].get("metadata", {})
             bits = [
                 f"`{engine_key}`",
@@ -442,6 +474,15 @@ def render(
                 bits.append("no --preferred at this ref (language auto, session language only)")
             if metadata.get("conversion_s"):
                 bits.append(f"model conversion {metadata['conversion_s']:.0f} s")
+            if metadata.get("binary_version"):
+                bits.append(f"yuwp-asr {metadata['binary_version']}")
+            memory = metadata.get("server_memory") or {}
+            if memory.get("peak_phys_footprint_gb") is not None:
+                bits.append(f"server peak footprint {memory['peak_phys_footprint_gb']:.2f} GB")
+            if memory.get("cohere_resident_gb") is not None:
+                bits.append(f"CohereKit resident {memory['cohere_resident_gb']:.2f} GB")
+            if memory.get("rss_at_stop_gb") is not None:
+                bits.append(f"server RSS at stop {memory['rss_at_stop_gb']:.2f} GB")
             determinism = run["engines"][engine_key].get("determinism") or {}
             if determinism.get("identical") is not None:
                 bits.append(
@@ -485,11 +526,11 @@ def render(
     )
     lines.append("")
 
-    for engine_key in shared:
-        lines.append(f"## Engine `{engine_key}`")
+    for before_key, after_key in pairs:
+        lines.append(f"## Engine `{pair_name(before_key, after_key)}`")
         lines.append("")
-        before_sets = before["engines"][engine_key].get("sets", {})
-        after_sets = after["engines"][engine_key].get("sets", {})
+        before_sets = before["engines"][before_key].get("sets", {})
+        after_sets = after["engines"][after_key].get("sets", {})
         for set_name in _set_order(set(before_sets) | set(after_sets)):
             before_set = before_sets.get(set_name)
             after_set = after_sets.get(set_name)

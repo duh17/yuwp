@@ -88,28 +88,20 @@ struct ASRModelRegistryTests {
         #expect(json["final_accuracy_pass_model"] as? String == "qwen")
     }
 
-    /// The experimental Cohere live role is exactly the opt-in: refused without
-    /// it, accepted with it. Both directions are pinned, so a developer's exported
-    /// `YUWP_EXPERIMENTAL_LIVE_COHERE` cannot flip either. The family's declared
-    /// capabilities never move with it, and its live loop is the window re-decode.
-    @Test func cohereFillsTheLiveRoleOnlyWhenTheOptInIsSet() throws {
+    /// Cohere Transcribe 2 is a live family: it streams by window re-decode and the live
+    /// role accepts it; this directory then fails at the checkpoint load (config.json only).
+    @Test func cohereIsALiveFamilyThatStreamsByWindowRedecode() throws {
         let directory = try modelDirectory(
             named: "cohere", config: ["model_type": "cohere_asr_v2"], readme: nil
         )
         let descriptor = try ASRModelDescriptor.resolve(at: directory)
 
-        #expect(descriptor.capabilities.streaming == .none)
+        #expect(descriptor.capabilities.streaming == .windowRedecode)
         #expect(descriptor.capabilities.batch)
         #expect(descriptor.capabilities.contextHints == false)
-        #expect(throws: ASRModelRoleError.notStreamingCapable(descriptor)) {
-            _ = try loadLiveTranscriber(at: directory, liveCohereOptIn: false)
-        }
-
         #expect(StreamConfig.forModel(descriptor).decodeMode == .windowRedecode)
-        // Accepted as the live role, then refused by the checkpoint load: the
-        // directory holds config.json only.
         do {
-            _ = try loadLiveTranscriber(at: directory, liveCohereOptIn: true)
+            _ = try loadLiveTranscriber(at: directory)
             Issue.record("a checkpoint without weights cannot load")
         } catch {
             #expect(!(error is ASRModelRoleError), "live role accepted Cohere, load failed: \(error)")

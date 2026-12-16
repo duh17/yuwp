@@ -806,6 +806,9 @@ def summarize_set(records: Sequence[dict[str, Any]], *, set_name: str, metric: s
         "stop_ms_p50": _percentile(
             [record["stop_ms"] for record in records if record.get("stop_ms")], 0.5
         ),
+        "stop_ms_p90": _percentile(
+            [record["stop_ms"] for record in records if record.get("stop_ms")], 0.9
+        ),
     }
 
 

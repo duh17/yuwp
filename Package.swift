@@ -15,6 +15,9 @@ let package = Package(
         .package(url: "https://github.com/ml-explore/mlx-swift-lm", from: "3.33.0"),
         .package(url: "https://github.com/huggingface/swift-transformers", from: "1.4.0"),
         .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.10.1"),
+        // YuwpKit's CohereKit: the Cohere Transcribe 2 Metal 4 engine shared with Oppi. Pinned to
+        // one tag; bump `exact:` and re-run the proof (README → Development).
+        .package(url: "https://github.com/duh17/yuwp-kit", exact: "0.1.1"),
     ],
     targets: [
         .executableTarget(
@@ -26,7 +29,7 @@ let package = Package(
                 "YuwpModelCatalog",
             ],
             path: "Sources",
-            exclude: ["NativeASR", "NativeTTS", "FishRealtime", "NativeMusic", "yuwp-music", "YuwpHTTPServerSupport", "YuwpRealtimeSupport", "ASRServerSupport", "ASRIPC", "asr-test", "tts-test", "yuwp-tts", "asr-bench", "cohere-bench", "asr-stream-test", "yuwp-asr", "align-test", "asr-stitch-debug", "NemotronTranscribe", "CohereTranscribe", "YuwpVocabulary", "YuwpModelCatalog"]
+            exclude: ["NativeASR", "NativeTTS", "FishRealtime", "NativeMusic", "yuwp-music", "YuwpHTTPServerSupport", "YuwpRealtimeSupport", "ASRServerSupport", "ASRIPC", "asr-test", "tts-test", "yuwp-tts", "asr-bench", "vad-bench", "asr-stream-test", "yuwp-asr", "align-test", "asr-stitch-debug", "NemotronTranscribe", "CohereASR", "YuwpVocabulary", "YuwpModelCatalog"]
         ),
         .target(
             name: "YuwpModelCatalog",
@@ -77,14 +80,13 @@ let package = Package(
             path: "Sources/NemotronTranscribe"
         ),
         .target(
-            name: "CohereTranscribe",
+            name: "CohereASR",
             dependencies: [
                 "NativeASR",
-                .product(name: "MLX", package: "mlx-swift"),
-                .product(name: "MLXFFT", package: "mlx-swift"),
-                .product(name: "Transformers", package: "swift-transformers"),
+                "YuwpModelCatalog",
+                .product(name: "CohereKit", package: "yuwp-kit"),
             ],
-            path: "Sources/CohereTranscribe"
+            path: "Sources/CohereASR"
         ),
         .target(
             name: "NativeTTS",
@@ -160,9 +162,9 @@ let package = Package(
             path: "Sources/asr-bench"
         ),
         .executableTarget(
-            name: "cohere-bench",
-            dependencies: ["NativeASR", "CohereTranscribe", "ASRServerSupport", .product(name: "MLX", package: "mlx-swift")],
-            path: "Sources/cohere-bench"
+            name: "vad-bench",
+            dependencies: ["NativeASR"],
+            path: "Sources/vad-bench"
         ),
         .executableTarget(
             name: "asr-stream-test",
@@ -175,7 +177,7 @@ let package = Package(
         ),
         .target(
             name: "ASRServerSupport",
-            dependencies: ["NativeASR", "NemotronTranscribe", "CohereTranscribe", "ASRIPC", "YuwpVocabulary", "YuwpModelCatalog", "YuwpRealtimeSupport"],
+            dependencies: ["NativeASR", "NemotronTranscribe", "CohereASR", "ASRIPC", "YuwpVocabulary", "YuwpModelCatalog", "YuwpRealtimeSupport"],
             path: "Sources/ASRServerSupport"
         ),
         .executableTarget(
@@ -195,7 +197,7 @@ let package = Package(
         ),
         .testTarget(
             name: "YuwpTests",
-            dependencies: ["Yuwp", "NativeASR", "NemotronTranscribe", "CohereTranscribe", "NativeTTS", "FishRealtime", "NativeMusic", "ASRServerSupport", "ASRIPC", "YuwpHTTPServerSupport", "YuwpRealtimeSupport", "yuwp_tts", "YuwpVocabulary", "YuwpModelCatalog"],
+            dependencies: ["Yuwp", "NativeASR", "NemotronTranscribe", "CohereASR", "NativeTTS", "FishRealtime", "NativeMusic", "ASRServerSupport", "ASRIPC", "YuwpHTTPServerSupport", "YuwpRealtimeSupport", "yuwp_tts", "YuwpVocabulary", "YuwpModelCatalog", .product(name: "CohereKit", package: "yuwp-kit")],
             path: "Tests",
             exclude: ["fixtures"]
         ),

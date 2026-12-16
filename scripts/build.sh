@@ -1,8 +1,32 @@
 #!/bin/bash
 # Build Yuwp, yuwp-asr, yuwp-tts, and compile mlx.metallib.
+#
+#   scripts/build.sh [release|debug]
+#   scripts/build.sh --copy-resources <bin-dir> <app>/Contents/Resources
+#
+# --copy-resources is the one place that knows which SwiftPM resource bundles the app ships;
+# run.sh and release.sh call it, then sign YuwpKit_CohereKit.bundle. yuwp-asr finds the bundles
+# in Contents/Resources inside Yuwp.app and beside itself in the products folder.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+
+# Yuwp_NativeASR: Silero VAD and Smart Turn. YuwpKit_CohereKit: the prebuilt Cohere metallibs
+# (CohereKit.metallibURL()) and CohereKit's Silero VAD (CohereSileroVAD()).
+RESOURCE_BUNDLES=(Yuwp_NativeASR.bundle YuwpKit_CohereKit.bundle)
+
+if [ "${1:-}" = "--copy-resources" ]; then
+    [ $# -eq 3 ] || { echo "usage: scripts/build.sh --copy-resources <bin-dir> <resources-dir>" >&2; exit 2; }
+    for bundle in "${RESOURCE_BUNDLES[@]}"; do
+        if [ ! -d "$2/$bundle" ]; then
+            echo "Error: missing resource bundle $2/$bundle" >&2
+            exit 1
+        fi
+        rm -rf "${3:?}/$bundle"
+        ditto "$2/$bundle" "$3/$bundle"
+    done
+    exit 0
+fi
 
 CONFIGURATION="${1:-release}"
 ENABLE_INTERNAL_DIAGNOSTICS="${YUWP_INTERNAL_DIAGNOSTICS:-0}"

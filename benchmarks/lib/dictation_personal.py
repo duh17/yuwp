@@ -19,7 +19,7 @@ resampled to 16 kHz mono; no synthetic tail is added. When the draw has fewer
 than MIN_SUBSET quiet or noisy takes, more candidates (seeded order) are analysed
 and only takes in the short subset are added (`topup` in the manifest).
 
-Labels: Yuwp's own Silero VAD (`cohere-bench vad-probs`, 36 ms frames) through
+Labels: Yuwp's own Silero VAD (`vad-bench vad-probs`, 36 ms frames) through
 `turn_personal.voiced_regions` (hysteresis 0.5/0.35, gaps under 300 ms merged,
 edges refined to the voiced 10 ms window). Levels are dBFS: speech = RMS over
 the voiced regions, floor = 10th percentile of the 10 ms frame levels.
@@ -49,6 +49,8 @@ each subset x language):
     not the narrower window `pause_phantom` scores.
   * stray script: `script_drift` (units in a script the sidecar never uses) and
     kana units in zh takes.
+  * time to first word (first voiced region -> first step showing text, audio time)
+    and stop -> final wall time, p50/p90.
 """
 
 from __future__ import annotations
@@ -57,7 +59,6 @@ import json
 import platform
 import random
 import re
-import statistics
 import subprocess
 from collections import Counter
 from collections.abc import Sequence
@@ -150,7 +151,7 @@ def speech_level(audio16: np.ndarray, regions: Sequence[tuple[int, int]]) -> flo
 
 
 def vad_probs(vad_bin: Path, personal: Path, ids: Sequence[str]) -> dict[str, np.ndarray]:
-    """Yuwp's Silero VAD per 36 ms frame (`cohere-bench vad-probs`), for these clips."""
+    """Yuwp's Silero VAD per 36 ms frame (`vad-bench vad-probs`), for these clips."""
     manifest = personal / "vad-manifest.jsonl"
     out = personal / "vad-probs.jsonl"
     manifest.write_text("".join(
@@ -246,9 +247,9 @@ def thresholds() -> dict[str, Any]:
 
 def prepare(*, root_arg: Path | None, binary: Path, force: bool) -> int:
     personal = personal_dir(resolve_root(root_arg))
-    vad_bin = binary.parent / "cohere-bench"
+    vad_bin = binary.parent / "vad-bench"
     if not vad_bin.exists():
-        raise SystemExit(f"{vad_bin} is missing; build it with `swift build -c release --product cohere-bench`")
+        raise SystemExit(f"{vad_bin} is missing; build it with `swift build -c release --product vad-bench`")
     candidates = turn_personal.scan()
     picked = turn_personal.stratified(candidates, SEED, SAMPLE_N, ZH_PER_MONTH)
     rows = analyse(picked, personal, vad_bin, force)
@@ -338,6 +339,8 @@ def score_personal(row: dict, steps: Sequence[Step], meta: dict) -> dict[str, An
     pause_s = sum((regions[i + 1][0] - regions[i][1]) / SAMPLE_RATE for i in range(len(regions) - 1))
     silence_s = first / SAMPLE_RATE + max(0.0, (int(row["samples"]) - last) / SAMPLE_RATE - TAIL_SKIP_S)
     stray = script_drift(result)
+    # Time to first word: the first voiced region's start -> the first step that shows text.
+    shown = next((step for step in steps if step.committed_text.strip() or step.active_text.strip()), None)
     kana = lambda text: sum(1 for unit in normalize_units(text) if script_of(unit) == "kana")
     sidecar_kana = kana(reference) > 0
     return {
@@ -367,6 +370,7 @@ def score_personal(row: dict, steps: Sequence[Step], meta: dict) -> dict[str, An
         "pause_passes": int(meta.get("pause_passes") or 0),
         "pause_pass_failures": int(meta.get("pause_pass_failures") or 0),
         "stop_ms": float(meta.get("stop_ms") or 0.0),
+        "ttfw_s": None if shown is None else shown.audio_end_s - first / SAMPLE_RATE,
     }
 
 
@@ -396,10 +400,19 @@ def aggregate(records: Sequence[dict[str, Any]]) -> dict[str, Any]:
         "drift_rate": rate(totals["drift_errors"], totals["drift_units"]),
         "silence_s": round(sum(record["silence_s"] for record in records), 1),
         "pause_s": round(sum(record["pause_s"] for record in records), 1),
-        "stop_ms_p50": (
-            round(statistics.median(record["stop_ms"] for record in records), 1) if records else None
-        ),
+        "stop_ms_p50": _quantile([record["stop_ms"] for record in records], 0.5),
+        "stop_ms_p90": _quantile([record["stop_ms"] for record in records], 0.9),
+        "ttfw_s_p50": _quantile([record["ttfw_s"] for record in records if record.get("ttfw_s") is not None], 0.5),
+        "ttfw_s_p90": _quantile([record["ttfw_s"] for record in records if record.get("ttfw_s") is not None], 0.9),
     }
+
+
+def _quantile(values: Sequence[float], q: float) -> float | None:
+    """Nearest-rank quantile, rounded; None without values."""
+    if not values:
+        return None
+    ordered = sorted(values)
+    return round(ordered[min(len(ordered) - 1, max(0, round(q * len(ordered)) - 1))], 3)
 
 
 def group_names(record: dict[str, Any]) -> list[str]:
@@ -425,6 +438,9 @@ STRING_KEYS = frozenset({
     "preferred_note", "summary_final_source", "speech_gate", "chunk_ms_note", "bench_args", "host",
     "platform", "machine", "python", "command", "captured_at", "metric", "set", "manifest_sha256",
     "reference_source", "limits", "build_cache", "build_key", "toolchain", "variant", "variants",
+    # yuwp-stream settings: the binary, its server and model roles.
+    "config", "binary", "binary_version", "binary_sha256", "server", "batch_model", "stop_pass",
+    "family", "streaming", "source", "id", "languages",
 })
 KEY_PATTERN = re.compile(r"^[A-Za-z0-9_.:/+-]{1,64}$")
 MAX_STRING = 400
@@ -509,8 +525,8 @@ def run(
     engines_by_label: dict[str, dict[str, Any]] = {}
     for spec_string in engines:
         spec = parse_engine(spec_string)
-        if spec.kind != "oppi-cohere":
-            raise SystemExit("the personal lane replays through oppi-cohere only")
+        if spec.kind not in {"oppi-cohere", "yuwp-stream"}:
+            raise SystemExit("the personal lane replays through oppi-cohere or yuwp-stream")
         eprint(
             f"[dictation] {label}: running {spec.key} on {len(rows)} personal clips"
             + (f" under {len(variants)} settings" if variants else "")
@@ -641,6 +657,9 @@ REPORT_ROWS = (
     ("kana units in zh live", "kana_live"),
     ("kana units in zh final", "kana_final"),
     ("pause passes", "pause_passes"),
+    ("time to first word p50 (s)", "ttfw_s_p50"),
+    ("stop to final p50 (ms)", "stop_ms_p50"),
+    ("stop to final p90 (ms)", "stop_ms_p90"),
 )
 
 
@@ -651,7 +670,8 @@ def report(labels: Sequence[str], out: Path | None) -> int:
         data = json.loads((RUNS_DIR / f"{label}.json").read_text())
         if data.get("kind") != "personal":
             raise SystemExit(f"{label} is not a personal run")
-        runs.append((label, data["engines"]["oppi-cohere"]["groups"]))
+        for key, engine in data["engines"].items():
+            runs.append((label if len(data["engines"]) == 1 else f"{label} {key}", engine["groups"]))
     order = ["all", *LANGUAGES, *(f"{s}{suffix}" for s in SUBSETS for suffix in ("", "/en", "/zh"))]
     lines = ["# Personal dictation replay", ""]
     for group in order:

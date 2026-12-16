@@ -240,7 +240,7 @@ final class SettingsStore: ObservableObject {
 
     // MARK: - Transcription
 
-    /// Models that can dictate; batch-only ones (Cohere) never appear in the dictation picker.
+    /// Models that can dictate; batch-only ones never appear in the dictation picker.
     private var dictationModels: [DownloadableASRModel] {
         DownloadableASRModel.supported.filter(\.canLive)
     }
@@ -260,9 +260,10 @@ final class SettingsStore: ObservableObject {
         return choices
     }
 
+    /// Final pass models (Cohere) download from the Models list, not from the picker.
     var downloadableModelChoices: [TranscriptionModelChoice] {
         dictationModels
-            .filter { !snapshot.installedModelRepoIds.contains($0.repoId) }
+            .filter { !snapshot.installedModelRepoIds.contains($0.repoId) && !$0.finalPassDownload }
             .map { TranscriptionModelChoice(spec: $0.repoId, title: choiceTitle($0) + "…") }
     }
 
@@ -371,14 +372,17 @@ final class SettingsStore: ObservableObject {
         guard let model = finalPassModel else {
             return "The dictation model checks its own text."
         }
+        if ASRModelCatalog.entry(named: model)?.needsCohereRuntime == true, !CohereRuntime.isSupported {
+            return "Needs macOS 26 or later, so the dictation model checks its own text."
+        }
         guard snapshot.installedModelRepoIds.contains(model) else {
             return "Not on this Mac, so the dictation model checks its own text. Download it from Models."
         }
         return "Transcribes every dictation again when you stop; its text replaces the live text. Stays in memory."
     }
 
-    /// The dictation model, then the other models on this Mac, then the batch-only models
-    /// Settings can download (Cohere Transcribe 2 and Nano).
+    /// The dictation model, then the other models on this Mac, then the final pass models
+    /// Settings can download (Cohere Transcribe 2 and Nano, on macOS 26 and later).
     var modelListRows: [ModelListRow] {
         let dictation = snapshot.transcriptionModel
         // A local folder of a catalog model is that model, not a second row.
@@ -387,7 +391,7 @@ final class SettingsStore: ObservableObject {
         var rows = [ModelListRow(repoId: dictation, title: dictationTitle, state: .dictation)]
         var downloadable: [ModelListRow] = []
         let finalPassModel = snapshot.batchCommitEnabled ? self.finalPassModel : nil
-        for entry in ASRModelCatalog.entries where entry.repoId != dictationEntry?.repoId {
+        for entry in ASRModelCatalog.available where entry.repoId != dictationEntry?.repoId {
             if entry.repoId == finalPassModel, snapshot.installedModelRepoIds.contains(entry.repoId) {
                 rows.append(ModelListRow(repoId: entry.repoId, title: entry.label, state: .finalPass))
             } else if snapshot.installedModelRepoIds.contains(entry.repoId) {
@@ -395,7 +399,7 @@ final class SettingsStore: ObservableObject {
                     repoId: entry.repoId, title: entry.label,
                     state: .installed(keptLoaded: snapshot.keepLoadedModels.contains(entry.repoId))
                 ))
-            } else if !entry.canLive, entry.download != nil {
+            } else if entry.finalPassDownload, entry.download != nil {
                 let status = snapshot.modelListDownload.flatMap { $0.repoId == entry.repoId ? $0.status : nil }
                 downloadable.append(ModelListRow(
                     repoId: entry.repoId, title: entry.label,

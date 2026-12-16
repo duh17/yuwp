@@ -164,7 +164,9 @@ struct SettingsStoreTests {
         let installed = store.installedModelChoices.map(\.spec)
         let downloadable = store.downloadableModelChoices.map(\.spec)
         #expect(installed == ["mlx-community/Qwen3-ASR-0.6B-4bit", "mlx-community/Confucius4-R2T2-8bit"])
-        #expect(Set(installed + downloadable) == Set(DownloadableASRModel.supported.filter(\.canLive).map(\.repoId)))
+        #expect(Set(installed + downloadable) == Set(
+            DownloadableASRModel.supported.filter { $0.canLive && !$0.finalPassDownload }.map(\.repoId)
+        ))
         #expect(Set(installed).isDisjoint(with: downloadable))
     }
 
@@ -243,18 +245,18 @@ struct SettingsStoreTests {
         #expect(rows.first?.title == ASRModelCatalog.entry(named: "r2t2-8bit")?.label)
     }
 
-    /// Cohere Transcribe 2 and Nano cannot dictate: installed or not, the
-    /// dictation picker never offers them.
-    @Test @MainActor func batchOnlyModelsStayOutOfTheDictationPicker() {
+    /// Cohere Transcribe 2 and Nano download from the Models list, never from the
+    /// dictation picker; once on this Mac the picker offers them.
+    @Test @MainActor func cohereDictatesOnceTheModelsListInstalledIt() {
         let cohere = ["CohereLabs/cohere-transcribe-2.0", "CohereLabs/cohere-transcribe-2.0-nano"]
         var snapshot = makeSnapshot()
         snapshot.transcriptionModelInstalled = true
-        for installed in [Set<String>(), Set(cohere)] {
-            snapshot.installedModelRepoIds = installed
-            let store = SettingsStore(snapshot: snapshot)
-            let offered = (store.installedModelChoices + store.downloadableModelChoices).map(\.spec)
-            #expect(Set(offered).isDisjoint(with: cohere))
-        }
+        let absent = SettingsStore(snapshot: snapshot)
+        #expect(Set((absent.installedModelChoices + absent.downloadableModelChoices).map(\.spec)).isDisjoint(with: cohere))
+
+        snapshot.installedModelRepoIds = Set(cohere)
+        let installed = SettingsStore(snapshot: snapshot)
+        #expect(Set(installed.installedModelChoices.map(\.spec)).isSuperset(of: cohere))
     }
 
     @Test @MainActor func customModelStaysInMenuAndIsMarkedMissing() {

@@ -4,14 +4,20 @@ import YuwpModelCatalog
 struct DownloadableASRModel: Sendable {
     let label: String
     let repoId: String
-    /// False for batch-only models (Cohere Transcribe 2): the dictation picker never offers them.
+    /// False for batch-only models: the dictation picker never offers them.
     let canLive: Bool
+    /// Downloads from the Models list as a final pass model; the dictation picker offers it
+    /// once installed (Cohere Transcribe 2 and Nano).
+    let finalPassDownload: Bool
     let files: ASRModelDownloadFiles
 
-    /// The catalog's models that Settings can download.
-    static let supported: [DownloadableASRModel] = ASRModelCatalog.entries.compactMap { entry in
+    /// The catalog's models this Mac can run that Settings can download.
+    static let supported: [DownloadableASRModel] = ASRModelCatalog.available.compactMap { entry in
         entry.download.map {
-            DownloadableASRModel(label: entry.label, repoId: entry.repoId, canLive: entry.canLive, files: $0)
+            DownloadableASRModel(
+                label: entry.label, repoId: entry.repoId, canLive: entry.canLive,
+                finalPassDownload: entry.finalPassDownload, files: $0
+            )
         }
     }
 

@@ -1,7 +1,7 @@
 // The live role's surface: what the ASR server drives, independent of family.
 //
 // `StreamingSession` is Qwen3's incremental KV-reuse session; Cohere's
-// `CohereStreamingSession` re-decodes a bounded window each step. The server
+// `CohereKitLiveSession` drives CohereKit's window re-decode session. The server
 // only needs these members, so it holds the protocol, never a concrete session.
 
 import Foundation

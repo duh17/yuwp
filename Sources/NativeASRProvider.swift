@@ -382,9 +382,11 @@ private actor NativeASRServerLifecycle {
         // A normally launched app's stderr goes nowhere, so the server's output also goes to a
         // persistent log.
         let serverLog = RotatingLogFile.asrServer
+        let lastServerOutput = LockedBox(Date())
         stderrPipe.fileHandleForReading.readabilityHandler = { handle in
             let data = handle.availableData
             guard !data.isEmpty else { return }
+            lastServerOutput.set(Date())
             FileHandle.standardError.write(data)
             serverLog.append(data)
         }
@@ -431,7 +433,10 @@ private actor NativeASRServerLifecycle {
 
         yuwpLog("yuwp-asr serve started (PID: \(proc.processIdentifier), transport: \(transport.rawValue))")
 
-        scheduleReadyPoll(generation: generation, configuration: configuration, transport: transport)
+        scheduleReadyPoll(
+            generation: generation, configuration: configuration, transport: transport,
+            lastServerOutput: lastServerOutput
+        )
         return .starting
     }
 
@@ -457,15 +462,22 @@ private actor NativeASRServerLifecycle {
         return targetState
     }
 
+    /// How long a starting server may stay silent on stderr before startup counts as stuck.
+    /// A first start can convert a Cohere model for longer than this, but it logs progress.
+    private static let startupStallLimit: TimeInterval = 30
+
+    /// Polls until the server is ready. It waits while the process lives and keeps writing to
+    /// stderr; exiting ends the poll through `handleUnexpectedTermination`.
     private func scheduleReadyPoll(
         generation: UInt64,
         configuration: ASRServerConfiguration,
-        transport: ASRIPCTransport
+        transport: ASRIPCTransport,
+        lastServerOutput: LockedBox<Date>
     ) {
         readyPollTask?.cancel()
         readyPollTask = Task.detached { [weak self] in
             guard let self else { return }
-            for _ in 0..<60 {
+            while Date().timeIntervalSince(lastServerOutput.get()) < Self.startupStallLimit {
                 try? await Task.sleep(for: .milliseconds(500))
                 guard !Task.isCancelled else { return }
 
@@ -500,7 +512,7 @@ private actor NativeASRServerLifecycle {
     private func handleStartupTimeout(generation: UInt64) {
         guard generation == launchGeneration, !isIntentionalShutdown else { return }
         readyPollTask = nil
-        yuwpLog("yuwp-asr serve failed to become ready within 30s")
+        yuwpLog("yuwp-asr serve was silent for \(Int(Self.startupStallLimit))s without becoming ready")
         stateSink(.error("Server startup timeout"))
     }
 

@@ -11,6 +11,8 @@
     uv run benchmarks/cli.py dictation evidence --label oppi-live-smooth-ecf484e1b --field mean_logprob
     uv run benchmarks/cli.py dictation prepare --personal
     uv run benchmarks/cli.py dictation run --personal --label personal-<name> --engine oppi-cohere --oppi-ref main
+    uv run benchmarks/cli.py dictation run --personal --label personal-<name> --engine yuwp-stream:r2t2 \
+        --binary /Applications/Yuwp.app/Contents/MacOS/yuwp-asr
     uv run benchmarks/cli.py dictation report --personal --before personal-<a> --after personal-<b>
 
 `prepare` fetches the pinned public assets, builds the clip sets and writes the
@@ -112,11 +114,13 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--label", help="run label")
     parser.add_argument(
         "--engine", action="append",
-        help="engine spec: oppi-cohere, yuwp-stream:r2t2, yuwp-stream:cohere-nano",
+        help="engine spec: oppi-cohere, yuwp-stream:r2t2, yuwp-stream:cohere-nano, yuwp-stream:cohere-2b",
     )
     parser.add_argument("--oppi-ref", help="oppi git ref for oppi-cohere (exported to scratch, never checked out)")
     parser.add_argument("--binary", type=Path, default=dictation_replay.DEFAULT_BINARY,
-                        help="yuwp-asr binary for yuwp-stream and the reference aligner")
+                        help="yuwp-asr binary for yuwp-stream and the reference aligner (default: this "
+                             "checkout's release build; e.g. /Applications/Yuwp.app/Contents/MacOS/yuwp-asr "
+                             "for the installed app as a baseline)")
     parser.add_argument("--repeat", type=int, default=1, help="re-run a few clips and compare timelines")
     parser.add_argument("--realtime", action="store_true", help="pace yuwp-stream sends at 1x real time")
     parser.add_argument("--force", action="store_true", help="rebuild audio that already exists")
@@ -130,7 +134,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--field", action="append", dest="fields",
                         help="evidence: per-step field to analyse (default: every extra field)")
     parser.add_argument("--silero-probs", type=Path,
-                        help="run: `cohere-bench vad-probs` output to join onto each decoded step")
+                        help="run: `vad-bench vad-probs` output to join onto each decoded step")
     parser.add_argument("--bench-arg", action="append", dest="bench_args", metavar="ARG",
                         help="run: extra argument passed through to the engine's CLI (repeatable; "
                              "e.g. --bench-arg=--veto-step-ctc --bench-arg=0.9)")
@@ -204,7 +208,7 @@ def personal(args: argparse.Namespace) -> int:
         return dictation_personal.prepare(root_arg=args.root, binary=args.binary, force=args.force)
     if args.scenario == "run":
         if not args.label or not args.engine:
-            print("run needs --label and --engine oppi-cohere", file=sys.stderr)
+            print("run needs --label and an --engine (oppi-cohere or yuwp-stream:<config>)", file=sys.stderr)
             return 2
         try:
             variants = parse_variants(args.variants)

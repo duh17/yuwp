@@ -1,6 +1,6 @@
 """Silero speech probability joined onto replay steps.
 
-`cohere-bench vad-probs` runs Yuwp's own `SileroVAD` per clip once, offline, and
+`vad-bench vad-probs` runs Yuwp's own `SileroVAD` per clip once, offline, and
 writes one JSONL row per clip:
 
     {"id": str, "dur": float, "frame_samples": 576, "sample_rate": 16000,

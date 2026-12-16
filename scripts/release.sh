@@ -101,14 +101,7 @@ cp -f "$BIN_DIR/yuwp-asr" "$MACOS_DIR/yuwp-asr"
 cp -f "$BIN_DIR/yuwp-tts" "$MACOS_DIR/yuwp-tts"
 cp -f "$BIN_DIR/mlx.metallib" "$MACOS_DIR/mlx.metallib"
 cp -f "Resources/Yuwp.icns" "$RES_DIR/Yuwp.icns"
-
-RESOURCE_BUNDLE="$BIN_DIR/Yuwp_NativeASR.bundle"
-if [ -d "$RESOURCE_BUNDLE" ]; then
-    ditto "$RESOURCE_BUNDLE" "$RES_DIR/Yuwp_NativeASR.bundle"
-else
-    echo "Error: missing NativeASR resource bundle at $RESOURCE_BUNDLE"
-    exit 1
-fi
+bash scripts/build.sh --copy-resources "$BIN_DIR" "$RES_DIR"
 
 if [ ! -d "$VENDORED_LICENSES_DIR" ]; then
     echo "Error: missing vendored licenses at $VENDORED_LICENSES_DIR"
@@ -185,6 +178,10 @@ codesign --force --sign "$SIGN_IDENTITY" --options runtime \
 # Metal library
 codesign --force --sign "$SIGN_IDENTITY" --options runtime \
     --identifier com.yuwp.app.metallib "$MACOS_DIR/mlx.metallib"
+
+# YuwpKit's resource bundle (Cohere metallib, Silero VAD)
+codesign --force --sign "$SIGN_IDENTITY" --options runtime \
+    --identifier com.yuwp.app.cohere-kit "$RES_DIR/YuwpKit_CohereKit.bundle"
 
 # yuwp-asr (needs allow-unsigned-executable-memory for MLX)
 codesign --force --sign "$SIGN_IDENTITY" --options runtime \

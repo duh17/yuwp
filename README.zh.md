@@ -10,7 +10,7 @@ Qwen3-ASR 或 Confucius4-R2T2 以 Swift 和 MLX 移植版在 Mac 本地运行。
 
 ## 系统要求
 
-macOS 14+、Apple Silicon、Swift 6.4 / Xcode 27+。
+macOS 14+、Apple Silicon、Swift 6.4 / Xcode 27+。Cohere Transcribe 2 和 Nano 需要 macOS 26 或更高版本（Metal 4）。
 
 ## 安装
 
@@ -97,7 +97,7 @@ curl -sf http://127.0.0.1:7936/v1/info | jq .
 `POST /v1/audio/transcriptions/stream` 创建会话，允许请求体为空。兼容的客户端可以发送 `{model, stream_config:{contextual_strings:[...]}}`。没有提示词时，必须省略 `stream_config`。
 
 - 响应为 `{session_id, context_applied}`。只有使用了非空提示词，`context_applied` 才为 true。
-- 实时模型不接受提示词（`context_hints: false`，如实验性的 Cohere 实时模式）时会忽略提示词：会话照常创建，返回 `context_applied: false`。
+- 实时模型不接受提示词（`context_hints: false`，如 Cohere Transcribe 2）时会忽略提示词：会话照常创建，返回 `context_applied: false`。
 - 限制：最多 100 个短语，每个短语最多 256 个 UTF-8 字节，总计最多 8192 字节。
 - 不接受空字符串、仅含空白的字符串或含控制字符的字符串。
 - 客户端不能设置 `system_prompt`；Yuwp 自行生成简短的词汇提示头。
@@ -107,7 +107,7 @@ curl -sf http://127.0.0.1:7936/v1/info | jq .
 
 ### 批量模型与 Nemotron 3.5 Transcribe
 
-服务器有两个模型角色。`--model` 是实时模型，负责听写和 realtime 会话，必须支持流式（Qwen3-ASR 或 R2T2）。`--batch-model`（默认与实时模型相同）负责 `/v1/audio/transcriptions`、字幕，以及听写结束时的最终校正。它与实时模型不同时，每次一秒以上且有语音的听写无论多长都做这次校正，并用它的文字替换实时文字；校正失败或没有返回文字时保留实时文字，说话过程中的校正仍用实时模型。`--batch-model` 无法加载或超出模型内存预算时会记入日志，由实时模型代替。它就是实时模型时，R2T2 只对 12 秒以内的听写做校正，且不会让实时文字变短。它可以是任何支持批量转写的模型族，包括 NVIDIA 的离线模型 [Nemotron 3.5 Transcribe](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B)（30B-A4B 语音大模型：语音和 Sortformer 说话人两个专家编码器，Nemotron-H Mamba/注意力/MoE 解码器），由 Swift/MLX 原生运行。Yuwp 加载的是 MLX 4-bit 版本 [`nativ-community/Nemotron-3.5-Transcribe-30B-A4B-EA-4bit`](https://huggingface.co/nativ-community/Nemotron-3.5-Transcribe-30B-A4B-EA-4bit)（磁盘约 19 GB，峰值内存 20–23 GB）：
+服务器有两个模型角色。`--model` 是实时模型，负责听写和 realtime 会话，必须支持流式（Qwen3-ASR、R2T2，或 macOS 26 及以上的 Cohere Transcribe 2 与 Nano）。`--batch-model`（默认与实时模型相同）负责 `/v1/audio/transcriptions`、字幕，以及听写结束时的最终校正。它与实时模型不同时，每次一秒以上且有语音的听写无论多长都做这次校正，并用它的文字替换实时文字；校正失败或没有返回文字时保留实时文字，说话过程中的校正仍用实时模型。`--batch-model` 无法加载或超出模型内存预算时会记入日志，由实时模型代替。它就是实时模型时，R2T2 只对 12 秒以内的听写做校正，且不会让实时文字变短。它可以是任何支持批量转写的模型族，包括 NVIDIA 的离线模型 [Nemotron 3.5 Transcribe](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B)（30B-A4B 语音大模型：语音和 Sortformer 说话人两个专家编码器，Nemotron-H Mamba/注意力/MoE 解码器），由 Swift/MLX 原生运行。Yuwp 加载的是 MLX 4-bit 版本 [`nativ-community/Nemotron-3.5-Transcribe-30B-A4B-EA-4bit`](https://huggingface.co/nativ-community/Nemotron-3.5-Transcribe-30B-A4B-EA-4bit)（磁盘约 19 GB，峰值内存 20–23 GB）：
 
 ```bash
 hf download nativ-community/Nemotron-3.5-Transcribe-30B-A4B-EA-4bit
@@ -128,9 +128,11 @@ scripts/fetch_nemotron_timestamp_head.py --model-dir <nemotron-dir>
 
 批量请求还可以设置 `speaker_labels=true`（带 `<spk:N>` 标签的转写，编号仅在每个分块内有效）或 `translate_to=<语言>`，`response_format` 须为 `json` 或 `text`。批量模型不支持该能力时返回 400，`param` 字段指明对应参数。`GET /v1/info` 会在 `roles.live` 和 `roles.batch` 中报告各模型的模型族和能力。
 
-[Cohere Transcribe 2](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) 是第二个可选的批量角色模型族：2B FastConformer 编码器加 Transformer 解码器，转写 `ar de el en es fr it ja ko nl pl pt vi zh` 这 14 种语言，未指定语言时自动识别。它只能离线运行（`streaming: none`），不能作为实时模型。[Cohere Transcribe 2 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)（`cohere-transcribe-2-nano`，450M：24 层、768 宽的编码器和 4 层解码器）属于同一模型族，语言、提示词、tokenizer 和计时头都相同；下文同样适用于它，Yuwp 从每个检查点的 `config.json` 读取其结构。Yuwp 直接加载官方快照，超过 35 秒的音频在静音处切分，而不是截断。它没有提示词上下文、也没有说话人标签，因此 `speaker_labels` 和 `translate_to` 会返回 400。词级时间来自检查点自带的两个头，与转写共用同一次编码器计算（`nativeTimestamps`，字幕默认 `timestamp_source=native`）：编码器第 8 层上的 CTC 头把每个词放到 80 ms 帧上，第 24 层（Nano 为第 18 层，以 `alignment_head_config` 为准）和 log-mel 上的边界头再把每个起止点移到最佳的 10 ms 帧，与官方 `align_word_timestamps` 相同。中文和日文按解码器 token 计时。超过一个 35 秒分块的用户文本按各块长度比例切分。`timestamp_source=aligner` 仍可选用强制对齐器。解码为贪心解码，不应用 `temperature`。Yuwp 运行的是检查点 NeMo 血脉和我们的 fp32 对拍产物所使用的无抖动前端，所以在安静片段上，官方 `transformers` 流水线的最后几个词可能不同。
+[Cohere Transcribe 2](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) 是可担任两个角色的模型族：2B FastConformer 编码器加 Transformer 解码器，转写 `ar de el en es fr it ja ko nl pl pt vi zh` 这 14 种语言，未指定语言时自动识别。实时模式下每一步重新解码一个有界窗口（`streaming: window_redecode`，见 [Cohere Transcribe 2 实时](#cohere-transcribe-2-实时)）。[Cohere Transcribe 2 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)（`cohere-transcribe-2-nano`，450M：24 层、768 宽的编码器和 4 层解码器）属于同一模型族，语言、提示词、tokenizer 和计时头都相同；下文同样适用于它，Yuwp 从每个检查点的 `config.json` 读取其结构。超过 35 秒的音频在静音处切分，而不是截断。它没有提示词上下文、也没有说话人标签，因此 `speaker_labels` 和 `translate_to` 会返回 400。词级时间来自检查点自带的两个头，与转写共用同一次编码器计算（`nativeTimestamps`，字幕默认 `timestamp_source=native`）：编码器第 8 层上的 CTC 头把每个词放到 80 ms 帧上，第 24 层（Nano 为第 18 层，以 `alignment_head_config` 为准）和 log-mel 上的边界头再把每个起止点移到最佳的 10 ms 帧，与官方 `align_word_timestamps` 相同。中文和日文按解码器 token 计时。超过一个 35 秒分块的用户文本按各块长度比例切分。`timestamp_source=aligner` 仍可选用强制对齐器。实时和批量解码均为贪心解码，使用 CohereKit 的 `verbatim` 转写模式（保留口头赘词，与 Yuwp 以往的 Cohere 转写一致），不应用 `temperature`。
 
-Yuwp 在加载检查点时量化 Cohere 的解码器，磁盘上不存任何量化权重。`yuwp-asr` 环境中的 `YUWP_COHERE_DECODER_BITS` 决定解码器精度：`8`（默认）每行权重存一个 int8 缩放系数，两个检查点公布的 28 段示例音频全部与 Cohere 参考实现的解码一致；`4`（每 32 个一组）需手动开启，稍快一些，英文 test-clean 的 WER 不变，但这 56 次解码中有 13 次与参考不同（标点、大小写和个别词）；`16` 保留 bf16 解码器。编码器的矩阵乘法运行在 Metal 4 张量运算（tensor op）内核上，因此 Cohere Transcribe 2 和 Nano 需要 macOS 26 或更高版本。编码器的序列 GEMM 以及解码器的矩阵向量乘、融合归一化、多 token 预填充、融合交叉注意 KV 与注意力内核改编自 [cohere-metal](https://github.com/BradleyFarquharson/cohere-metal)（MIT）。
+引擎：Yuwp 在 CohereKit 上运行 Cohere。CohereKit 是 Yuwp 与 Oppi 共用的 Metal 4 引擎，来自 [YuwpKit](https://github.com/duh17/yuwp-kit) 包（版本固定方式见[开发](#开发)），需要 macOS 26 或更高版本。低于此版本时 Yuwp 没有 Cohere 引擎：Settings 不提供 Cohere 模型，Cohere 的 `--batch-model` 会记录日志并由实时模型承担批量角色。
+
+权重：Yuwp 只下载官方 CohereLabs 快照。Yuwp 可以在模型文件夹中为每个 Cohere 模型保留一份本地转换副本，在首次使用时从官方快照生成；官方权重保留不动。副本位于 `~/Library/Application Support/Yuwp/models/converted/<org--name>-nano8`，由 CohereKit 的 `CohereConverter` 写出（编码器块和解码器为逐行 int8）；CohereKit 的打包格式版本或快照变化时会重新生成。从不下载任何转换或量化后的副本。
 
 ### 词级时间戳
 
@@ -160,8 +162,8 @@ curl -sf http://127.0.0.1:7940/v1/audio/transcriptions -F file=@clip.wav -F mode
 | `qwen3-asr-1.7b` | `mlx-community/Qwen3-ASR-1.7B-bf16` | 是 |
 | `r2t2-8bit` | `mlx-community/Confucius4-R2T2-8bit` | 是 |
 | `r2t2-bf16` | `mlx-community/Confucius4-R2T2-bf16` | 是 |
-| `cohere-transcribe-2` | `CohereLabs/cohere-transcribe-2.0` | 否 |
-| `cohere-transcribe-2-nano` | `CohereLabs/cohere-transcribe-2.0-nano` | 否 |
+| `cohere-transcribe-2` | `CohereLabs/cohere-transcribe-2.0` | 是（macOS 26+） |
+| `cohere-transcribe-2-nano` | `CohereLabs/cohere-transcribe-2.0-nano` | 是（macOS 26+） |
 | `nemotron-3.5-transcribe` | `nativ-community/Nemotron-3.5-Transcribe-30B-A4B-EA-4bit` | 否 |
 
 Yuwp 在 `~/Library/Application Support/Yuwp/models` 和 Hugging Face 缓存（`$HF_HOME/hub`、`$HUGGINGFACE_HUB_CACHE`、`~/.cache/huggingface/hub`，最后是 `~/Library/Caches/huggingface/hub`）中查找这些模型，新下载的模型在下一个请求时即可使用。
@@ -175,7 +177,7 @@ curl -sf http://127.0.0.1:7940/v1/models | jq '.data[] | {id, loaded, keep_loade
 curl -sf http://127.0.0.1:7940/v1/audio/transcriptions -F file=@clip.wav -F model=cohere-transcribe-2
 ```
 
-在应用中，Settings → Transcription → Models 列出本机上的模型。听写模型始终在内存中；勾选其他模型的“Keep in memory”，即可随服务器一起加载。Cohere Transcribe 2 和 Nano 可在此从官方 CohereLabs 仓库下载；下载不会改变听写模型，仅支持批量的模型也不会出现在听写模型选择器中。
+在应用中，Settings → Transcription → Models 列出本机上的模型。听写模型始终在内存中；勾选其他模型的“Keep in memory”，即可随服务器一起加载。Cohere Transcribe 2 和 Nano（macOS 26 及以上）可在此从官方 CohereLabs 仓库下载；下载不会改变听写模型，安装后听写模型选择器也会提供它们。仅支持批量的模型不会出现在听写模型选择器中。
 
 批量转写会自动分块：短文件使用 VAD，超过 120 秒的文件按能量边界分块。`--batch-chunking automatic|vad|energy` 只影响批量转写，不影响实时流式转写。显式选择 `vad` 时，如果批量 VAD 无法加载，则回退到能量分块。旧的 `--disable-vad` 参数还会关闭流式 VAD。`GET /v1/info` 会报告请求的批量分块模式、实际采用的模式，以及批量 VAD 是否可用。
 
@@ -273,6 +275,12 @@ scripts/build.sh
 scripts/run.sh
 ```
 
+Cohere 运行在 [YuwpKit](https://github.com/duh17/yuwp-kit) 的 CohereKit 上，这是 Yuwp 与 Oppi 共用的包。`Package.swift` 用 `exact:` 固定一个标签，`Package.resolved` 记录它；CohereKit 的改动先在 yuwp-kit 合入并打标签，从不在这里修改。升级时把 `exact:` 改成新标签，再重新运行 `swift build`、`swift test`、`scripts/build.sh release`，并在临时的 `yuwp-asr serve` 上跑一次 Cohere 流式转写。
+
+要试用尚未打标签的 YuwpKit 改动，用 `swift package edit yuwp-kit --path ~/workspace/yuwp-kit` 把依赖指向本地检出，用 `swift package unedit yuwp-kit` 恢复。`edit` 会先解析固定的标签，所以在该标签推送到 GitHub 之前，改用本地的 `.package(path: "~/workspace/yuwp-kit")`，且永远不要提交它。
+
+SwiftPM 无法编译 CohereKit 的 Metal 4 着色器，所以 YuwpKit 把预编译的 metallib 和实时会话使用的 Silero VAD 放在它的资源包 `YuwpKit_CohereKit.bundle` 里。SwiftPM 把这个资源包写在 `yuwp-asr` 旁边（`.build/out/Products/{Debug,Release}`），所以只用 `swift build` 也能加载 Cohere 模型；`scripts/run.sh` 和 `scripts/release.sh` 把它复制到 `Yuwp.app/Contents/Resources`（`scripts/build.sh --copy-resources`）并签名。
+
 如需在已安装的应用旁边调试 Settings，可用 `YUWP_SETTINGS_PREVIEW=1` 运行未打包的构建。它只打开 Settings，不启动 `yuwp-asr`、快捷键、事件监听、权限提示或首次引导，并读写 `Yuwp` 偏好设置域，而不是已安装应用的：
 
 ```bash
@@ -336,6 +344,8 @@ M3U，`--batch-model` 加载 4-bit 版本。开发集共 27 段：12 段 LibriSp
 
 ### Cohere Transcribe 2 与 Nano 对比 R2T2（批量）
 
+测量于 Yuwp 之前的 MLX Cohere 引擎（已由 CohereKit 取代），未在 CohereKit 上重新测量。
+
 M3U，macOS 27.3，release 构建；每次运行期间 1 分钟负载均值不超过 3.8。每段音频单独跑一次 `yuwp-asr transcribe --format json --timestamp-source none`，只加载批量模型。速度是音频时长 ÷ CLI 自己报告的 `processingTime`，只算模型本身（越大越快）。冷墙钟/音频是整个进程的墙钟除以音频时长，含启动、加载和解码（越小越快）。峰值内存取 `/usr/bin/time` 的峰值 footprint（含 MLX 的 GPU 缓冲）和最大 RSS。加载时间是 0.5 秒静音连跑两次中的第二次，权重已在页缓存中。复现：`scripts/cohere_asr_bench.py --corpus librispeech` 和 `--corpus samples`。
 
 | 模型 | 50 段英文 WER | 14 种语言平均 | 速度 | 冷墙钟/音频 | 峰值 footprint / RSS | 加载 |
@@ -346,7 +356,7 @@ M3U，macOS 27.3，release 构建；每次运行期间 1 分钟负载均值不�
 
 英文是 LibriSpeech test-clean 的 50 段（38 位说话人，2–26 秒，CC BY 4.0），每个模型都统一转大写、去标点后评分。14 种语言是 Cohere 快照 `tests/` 自带的 28 段 FLEURS（CC BY 4.0）：每种语言 2 段，只能看方向，算不上测量，而且是 Cohere 挑的。每个模型收到它的 tokenizer 能读的语言提示：Cohere 是两字母代码，R2T2 是 Yuwp 语言设置会发送的英文名（`Chinese` 等）。中文和日文按字计错误率，其余按词计；平均是 14 个语言错误率的平均。这些片段上峰值 footprint 2B 为 5.0 GiB，Nano 为 1.9 GiB，R2T2 为 8.7 GiB（一段 25 秒希腊语）。
 
-批量模式单独列出，因为它不是上面的逐进程方法：LibriSpeech test-clean 全部 2,620 段（5.4 小时）在一个已预热的进程里走 Cohere 的批量路径 `cohere-bench eval --mode pipeline`，用 Whisper 的英文文本规范化器评分。速度是音频总时长 ÷ 转写总耗时；中位数和 p95 按单段计；峰值取 `/usr/bin/time` 的峰值 footprint。
+批量模式单独列出，因为它不是上面的逐进程方法：LibriSpeech test-clean 全部 2,620 段（5.4 小时）在一个已预热的进程里走 Cohere 的批量路径（之前的 `cohere-bench eval --mode pipeline`），用 Whisper 的英文文本规范化器评分。速度是音频总时长 ÷ 转写总耗时；中位数和 p95 按单段计；峰值取 `/usr/bin/time` 的峰值 footprint。
 
 | 模型 | WER | 速度 | 单段中位数 / p95 | 峰值 footprint |
 | --- | ---: | ---: | ---: | ---: |
@@ -396,21 +406,25 @@ M3U，macOS 27.3，release 构建；每次运行期间 1 分钟负载均值不�
 
 英文上，Cohere 自带的计时头把约 90% 的边界放在参考的 20 ms 以内，Qwen3 对齐器为 45%，它的误差都落在整十毫秒上。日文正好相反：对齐器更准（token 边界 50 ms 以内 97%，Cohere 为 73%）。Cohere 的日文按解码器 token 计时，多字 token 内部的字边界没有自己的时间，不参与评分，所以即使给了参考文本覆盖率也停在 95%。现在给定文本的计时和 Cohere 自身转写一样好：两种语言里参考文本行和自身转写行相差都不到一个百分点。
 
-对照 Cohere 官方的 `align_word_timestamps`（`Tests/CohereTranscribeTests.swift` 里的一致性门槛，快照自带的 28 段及其公布的文本），Yuwp 的原生词时间在 2B 上 1,884 个边界中有 1,871 个相差不超过 10 ms，Nano 上 1,906 个中有 1,905 个；2B 最弱的是日语（94.7%），Nano 唯一超出的一个在越南语。
+对照 Cohere 官方的 `align_word_timestamps`（快照自带的 28 段及其公布的文本；测量于 Yuwp 之前的 MLX 移植版，CohereKit 沿用了其词计时器，未在 CohereKit 上重新测量），Yuwp 的原生词时间在 2B 上 1,884 个边界中有 1,871 个相差不超过 10 ms，Nano 上 1,906 个中有 1,905 个；2B 最弱的是日语（94.7%），Nano 唯一超出的一个在越南语。
 
-### Cohere Transcribe 2 实时（实验性，需手动开启）
+### Cohere Transcribe 2 实时
 
-Cohere（2B 或 Nano）只在给 `yuwp-asr` 设置 `YUWP_EXPERIMENTAL_LIVE_COHERE=1` 时才能作为 `--model` 实时使用；机制见英文 README。M3U，同一构建，1 分钟负载均值 2.2–3.6，音频为 [`jfk.wav`](Tests/fixtures/jfk.wav)（11 秒）。首段文字和停止 → 最终来自 `benchmarks/cli.py asr headline`（100 ms stdio 分片，从 0.30 秒的能量起点算；5 次的中位数和范围）。其余各列来自 `asr-stream-test`：每个有语音的 160 ms 步的计算时间、第一个提交的词（提交它的那一步的结束时刻，从 0.32 秒的 Silero 语音起点算），以及结束校正前的实时文本对照该模型自身批量结果的错误率。Cohere 的首段文字是预览，后续解码可能替换；R2T2 的首段已是提交文本。停止时批量角色用一次整段转写替换全部文本。
+Cohere Transcribe 2 和 Nano（macOS 26 及以上）可以作为实时模型：在应用的听写模型选择器中，或作为 `yuwp-asr --model`；此时 `/v1/info` 报告 `decode_mode: windowRedecode`，模型的 `streaming` 为 `window_redecode`。实时会话是 CohereKit 的 `CohereLiveSession`，使用其默认设置（RMS 语音门、Silero 停顿规则及停顿段批量重解码、整窗 CTC 空白否决、假名/谚文抑制）；机制见英文 README。一段听写的候选语言是流的 `language`，然后是本机的首选语言（`Locale.preferredLanguages`）：候选中没有日语时实时步骤不写假名，没有韩语时不写谚文。停止时批量角色转写整段，其文本替换实时文本，即使为空；只有这次校正失败时才保留实时文本。服务器 VAD 没有听到语音的一段直接以空文本结束，不做校正，与 Oppi 相同。实时模型为 Cohere 时的 realtime 条目（以及 `yuwp_live` 条目）不做 CohereKit 的停顿段重解码（它会改写之前的文字），因此只追加的 delta 不会中断。
 
-| 模型 | 首段文字 | 第一个提交的词 | 停止 → 最终 | 每步中位数 / p99 | 结束校正前：对批量 WER |
+M3U，release 构建，听写回放工具（`benchmarks/cli.py dictation run`，HTTP 流式接口，100 ms 分片，每行都用 Cohere 2B 做结束校正；结果见 `benchmarks/fixtures/dictation-replay/runs` 中的 `coherekit2-*`）。实时错误率是结束校正前的文本；首词是从语音起点到第一个显示的词的音频时间（中位数）；停止 → 最终是停止请求的耗时（中位数）。
+
+| 实时模型 | FLEURS-28 实时 / 最终 | zh-conversation 实时 / 最终（CER） | 首词，zh-conversation | 12 段纯噪声里的幻觉词，显示 / 留在最终 | 停止 → 最终，FLEURS-28 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Cohere Transcribe 2（2B），实验实时 | 188 ms（141–298） | 800 ms | 71 ms | 31 / 37 ms | 0 |
-| Cohere Transcribe 2 Nano，实验实时 | 161 ms（146–280） | 800 ms | 28 ms | 12 / 16 ms | 0.045 |
-| R2T2 8-bit | 978 ms（870–1001） | 800 ms | 181 ms | 40 / 55 ms | 0 |
+| R2T2 8-bit | 23.6% / 11.5% | 9.8% / 20.2% | 0.70 s | 0 / 0 | 200 ms |
+| Cohere Transcribe 2 Nano | 31.3% / 11.5% | 22.2% / 20.2% | 0.22 s | 26 / 0 | 143 ms |
+| Cohere Transcribe 2（2B） | 40.3% / 11.5% | 16.0% / 20.2% | 0.22 s | 32 / 0 | 157 ms |
 
-Cohere 的首段文字落在两个步边界之一，所以每次运行在约 150 和 300 ms 之间交替。三者都在同一步提交 "And"。Nano 唯一的错误是一个窗口解码出 "what you your country"，结束校正会把它去掉。中文和日文的实时准确率未在此构建上重新测量。
+Cohere 实时出字更早、停止更快，但实时文本不如 R2T2 准确，并且说话过程中可能在噪声里显示词。
 
 ### 长视频字幕：en、zh、ja
+
+测量于 Yuwp 之前的 MLX Cohere 引擎（已由 CohereKit 取代），未在 CohereKit 上重新测量。
 
 M3U，同一构建。测试集是十二段 CC BY YouTube 录音，每段 15–38 分钟（共 5.2 小时），每种语言四段：讲座、对话、播客、座谈。每段都对照上传者的人工字幕评分，数据集和评分规则见 [`benchmarks/fixtures/subtitle-multilingual`](benchmarks/fixtures/subtitle-multilingual/README.md)。所有系统都用默认字幕分块，且不带 `language` 提示：不超过 30 秒的 VAD 片段；原生计时的 Cohere 例外，它拿到最长 120 秒的窗口（见上文）。“命中”指匹配到的词或字里，起点落在人工字幕条 ±0.25 秒内的比例。人工字幕条本身粗糙且经过剪辑，请横向比较各行，不要把数字当成绝对准确率。耗时/音频是全部十二段合计；峰值是服务器最大的 footprint，Cohere 各行包含基准服务器同时加载的 Qwen3-ASR 0.6B 实时模型，对齐器各行包含 0.6B 强制对齐器。开始或结束时 1 分钟负载均值高于 4 的录音都重跑过。复现：`uv run benchmarks/cli.py asr multilingual-subtitles run --run-id <id>`，再 `score`。
 

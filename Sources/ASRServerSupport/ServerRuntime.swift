@@ -4,7 +4,7 @@ import Darwin
 import Glibc
 #endif
 import ASRIPC
-import CohereTranscribe
+import CohereASR
 import Foundation
 import MLX
 import NativeASR
@@ -331,7 +331,8 @@ final class StreamingSessionManager: @unchecked Sendable {
             systemContext: nil,
             endpointingMs: endpointingMs,
             previewsFirstPartial: true,
-            model: model
+            model: model,
+            realtimeItem: false
         )
     }
 
@@ -351,7 +352,8 @@ final class StreamingSessionManager: @unchecked Sendable {
             systemContext: systemContext,
             endpointingMs: nil,
             previewsFirstPartial: false,
-            model: model
+            model: model,
+            realtimeItem: true
         ).sessionID
     }
 
@@ -383,12 +385,8 @@ final class StreamingSessionManager: @unchecked Sendable {
             guard let leased = try? models.lease(model) else { return nil }
             lease = leased
         }
-        guard let cohere = lease.transcriber as? CohereTranscriber else { return nil }
-        let session = cohere.makeLiveSession(
-            config: streamConfig, language: language,
-            suppressing: CohereSuppressedScripts(allowing: languages + (language.map { [$0] } ?? [])),
-            finalPass: false
-        )
+        guard let cohere = lease.transcriber as? any CohereLiveItemModel else { return nil }
+        let session = cohere.makeLiveItemSession(language: language, languages: languages)
         let sid = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12).lowercased())
         let managedSession = ManagedStreamingSession(
             session: session,
@@ -451,7 +449,8 @@ final class StreamingSessionManager: @unchecked Sendable {
         systemContext: String?,
         endpointingMs: Int?,
         previewsFirstPartial: Bool,
-        model: String?
+        model: String?,
+        realtimeItem: Bool
     ) -> SessionCreateResult {
         let sid = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12).lowercased())
         let language = effectiveLanguageHint(language)
@@ -464,13 +463,18 @@ final class StreamingSessionManager: @unchecked Sendable {
         let batchRole = batchRetranscribeEnabled
             ? SessionBatchRole(live: transcriber, configured: batchModel)
             : nil
-        let session = transcriber.makeLiveSession(
-            config: streamConfig,
-            language: language,
-            vocabularyHints: contextualStrings,
-            systemContext: systemContext,
-            batchTranscriber: batchRole
-        )
+        let session: any LiveTranscriptionSession
+        if realtimeItem, let cohere = transcriber as? any CohereLiveItemModel {
+            session = cohere.makeRealtimeItemSession(language: language, batchTranscriber: batchRole)
+        } else {
+            session = transcriber.makeLiveSession(
+                config: streamConfig,
+                language: language,
+                vocabularyHints: contextualStrings,
+                systemContext: systemContext,
+                batchTranscriber: batchRole
+            )
+        }
         let startedAt = Date()
         let managedSession = ManagedStreamingSession(
             session: session,
