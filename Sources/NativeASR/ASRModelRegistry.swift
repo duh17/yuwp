@@ -30,7 +30,7 @@ public struct ASRModelCapabilities: Sendable, Equatable {
     public let streaming: ASRStreamingMode
     /// File transcription, subtitles and the stop-time final pass.
     public let batch: Bool
-    /// Vocabulary / contextual-string hints in the prompt.
+    /// Vocabulary / contextual-string hints (prompt context or decoder dictionary biasing).
     public let contextHints: Bool
     public let speakerLabels: Bool
     public let translation: Bool
@@ -71,13 +71,14 @@ public extension ASRModelFamily {
                 approximateMemoryBytes: weightBytes
             )
         case .cohereTranscribe2:
-            // An encoder-decoder over the whole utterance: its own 14 languages, no
-            // prompt context or speakers, and word timing from its own two heads.
-            // Live, CohereKit re-decodes a bounded window each step. It splits audio
-            // longer than 35 s at quiet points itself, as the official feature
-            // extractor does.
+            // An encoder-decoder over the whole utterance: its own 14 languages,
+            // decoder dictionary biasing on batch/final-pass decodes (no prompt
+            // context or speakers), and word timing from its own two heads.
+            // Live, CohereKit re-decodes a bounded window each step (unbiased).
+            // It splits audio longer than 35 s at quiet points itself, as the
+            // official feature extractor does.
             return ASRModelCapabilities(
-                streaming: .windowRedecode, batch: true, contextHints: false, speakerLabels: false,
+                streaming: .windowRedecode, batch: true, contextHints: true, speakerLabels: false,
                 translation: false, nativeTimestamps: timestampHead, segmentsLongAudio: true,
                 approximateMemoryBytes: weightBytes
             )

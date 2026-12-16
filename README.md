@@ -129,7 +129,7 @@ curl -sf http://127.0.0.1:7936/v1/info | jq .
 `POST /v1/audio/transcriptions/stream` opens a session and accepts an empty body. Compatible clients can send `{model, stream_config:{contextual_strings:[...]}}`. They must omit `stream_config` when there are no hints.
 
 - The response is `{session_id, context_applied}`. `context_applied` is true only when nonempty hints were used.
-- A live model without `context_hints` (Cohere Transcribe 2) ignores the hints: the session still opens, with `context_applied: false`.
+- Cohere Transcribe 2 applies hints via decoder dictionary biasing on its stop-time final pass only (live windows stay unbiased), so with `--disable-batch-retranscribe` the session still opens, with `context_applied: false`.
 - Limits: 100 phrases, 256 UTF-8 bytes per phrase, 8192 bytes total.
 - Empty strings, whitespace-only strings, and strings containing control characters are rejected.
 - Clients cannot set `system_prompt`; Yuwp writes a short vocabulary header itself.

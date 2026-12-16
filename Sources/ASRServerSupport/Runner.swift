@@ -175,7 +175,9 @@ public func runASRServer(arguments: [String]) -> Int32 {
             batchVAD: batchVAD,
             batchChunking: config.batchChunking,
             recordingConfiguration: recordingConfiguration,
-            defaultHints: roles.live.capabilities.contextHints ? VocabularyHintSource(log: { log($0) }) : nil
+            defaultHints: (roles.live.capabilities.contextHints || roles.batch.capabilities.contextHints)
+                ? VocabularyHintSource(log: { log($0) })
+                : nil
         )
         // Kept models load behind the server: it answers `info` (the app's ready
         // check) at once and dictates between loads.

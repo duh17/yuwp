@@ -476,7 +476,11 @@ final class StreamingSessionManager: @unchecked Sendable {
             : nil
         let session: any LiveTranscriptionSession
         if realtimeItem, let cohere = transcriber as? any CohereLiveItemModel {
-            session = cohere.makeRealtimeItemSession(language: language, batchTranscriber: batchRole)
+            session = cohere.makeRealtimeItemSession(
+                language: language,
+                vocabularyHints: contextualStrings,
+                batchTranscriber: batchRole
+            )
         } else {
             session = transcriber.makeLiveSession(
                 config: streamConfig,
@@ -514,11 +518,20 @@ final class StreamingSessionManager: @unchecked Sendable {
         if let stopModel {
             details += " stop_pass_model=\(stopModel.id)"
         }
-        // A live or stop-pass model without prompt context drops the hints (or the
-        // realtime prompt) from its text: name it rather than report them applied.
+        // Hints reach the final text when the stop pass (or the live model, if no stop
+        // pass runs) applies them. Cohere biases its stop-time final pass only; live
+        // window decoding stays unbiased, so with the stop pass off it drops hints.
         let stopPassModel = batchRole == nil ? nil : stopModel?.descriptor ?? batchModel.descriptor
-        let contextDroppedBy = [transcriber.descriptor, stopPassModel].compactMap { $0 }
-            .first { !$0.capabilities.contextHints }
+        let contextDroppedBy: ASRModelDescriptor?
+        if let stopPassModel {
+            contextDroppedBy = [transcriber.descriptor, stopPassModel]
+                .first { !$0.capabilities.contextHints }
+        } else if !transcriber.descriptor.capabilities.contextHints
+            || transcriber.descriptor.family == .cohereTranscribe2 {
+            contextDroppedBy = transcriber.descriptor
+        } else {
+            contextDroppedBy = nil
+        }
         if let contextDroppedBy, !contextualStrings.isEmpty || systemContext != nil {
             details += " context_dropped_by=\(InstalledASRModel(descriptor: contextDroppedBy).id)"
         }

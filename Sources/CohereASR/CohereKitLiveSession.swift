@@ -16,6 +16,7 @@ final class CohereKitLiveSession: LiveTranscriptionSession, @unchecked Sendable 
     private let session: CohereLiveSession
     private let take: TakeAudio
     private let language: String?
+    private let vocabularyHints: [String]
     private let batchTranscriber: (any BatchASRTranscriber)?
 
     private var committed = ""
@@ -34,6 +35,7 @@ final class CohereKitLiveSession: LiveTranscriptionSession, @unchecked Sendable 
         model: CohereKitTranscriber,
         language: String?,
         candidates: [String],
+        vocabularyHints: [String] = [],
         batchTranscriber: (any BatchASRTranscriber)?,
         pausePass: Bool
     ) {
@@ -47,9 +49,11 @@ final class CohereKitLiveSession: LiveTranscriptionSession, @unchecked Sendable 
             suppressedScripts: CohereSuppressedScripts(allowing: candidates),
             wordTimer: model.engine.liveWordTimer,
             voiceActivity: model.voiceActivity?.makeStream(),
-            pauseAudio: pausePass ? { @Sendable start, end in take.samples(start ..< end) } : nil
+            pauseAudio: pausePass ? { @Sendable start, end in take.samples(start ..< end) } : nil,
+            bias: nil
         )
         self.language = language
+        self.vocabularyHints = vocabularyHints
         self.batchTranscriber = batchTranscriber
     }
 
@@ -134,7 +138,7 @@ final class CohereKitLiveSession: LiveTranscriptionSession, @unchecked Sendable 
         let audio = take.all()
         var stopPass: (() throws -> String)?
         if let batchTranscriber, !audio.isEmpty, heardSpeech || !separateStopModel {
-            let request = BatchASRRequest(language: language)
+            let request = BatchASRRequest(language: language, vocabularyHints: vocabularyHints)
             stopPass = { try batchTranscriber.transcribe(audio: audio, request: request).text }
         }
         let end = CohereTakeEnd.resolve(hintedSpeech: hintedSpeech, liveText: liveText, stopPass: stopPass)

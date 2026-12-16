@@ -18,7 +18,9 @@ import YuwpModelCatalog
 public protocol CohereLiveItemModel: AnyObject {
     /// A realtime item on this live model: `makeLiveSession` without the pause pass.
     func makeRealtimeItemSession(
-        language: String?, batchTranscriber: (any BatchASRTranscriber)?
+        language: String?,
+        vocabularyHints: [String],
+        batchTranscriber: (any BatchASRTranscriber)?
     ) -> any LiveTranscriptionSession
 
     /// A live session for one realtime item, with no stop pass or pause pass: its final text
@@ -49,7 +51,8 @@ public final class CohereKitTranscriber: LiveASRModel, CohereLiveItemModel, Cohe
     static let mode = "verbatim"
 
     public let descriptor: ASRModelDescriptor
-    let engine: CohereEngine
+    let engine: any CohereLiveEngine
+    private let wordTimer: CohereWordTimer?
     /// Silero VAD v6 for the live pause rule, loaded once; each session gets its own stream.
     let voiceActivity: CohereSileroVAD?
     /// The take language candidates a session without a language of its own may be in:
@@ -57,12 +60,16 @@ public final class CohereKitTranscriber: LiveASRModel, CohereLiveItemModel, Cohe
     /// device's. Japanese or Korean among them keeps kana or Hangul writable live.
     let preferredLanguages: [String]
 
-    private init(
-        descriptor: ASRModelDescriptor, engine: CohereEngine, voiceActivity: CohereSileroVAD?,
-        preferredLanguages: [String]
+    init(
+        descriptor: ASRModelDescriptor,
+        engine: any CohereLiveEngine,
+        wordTimer: CohereWordTimer? = nil,
+        voiceActivity: CohereSileroVAD? = nil,
+        preferredLanguages: [String] = []
     ) {
         self.descriptor = descriptor
         self.engine = engine
+        self.wordTimer = wordTimer
         self.voiceActivity = voiceActivity
         self.preferredLanguages = preferredLanguages
     }
@@ -92,7 +99,7 @@ public final class CohereKitTranscriber: LiveASRModel, CohereLiveItemModel, Cohe
             metallib.path
         ))
         return CohereKitTranscriber(
-            descriptor: descriptor, engine: engine, voiceActivity: voiceActivity,
+            descriptor: descriptor, engine: engine, wordTimer: engine.wordTimer, voiceActivity: voiceActivity,
             preferredLanguages: preferredLanguages
         )
     }
@@ -112,12 +119,20 @@ public final class CohereKitTranscriber: LiveASRModel, CohereLiveItemModel, Cohe
         fputs(String(format: "[Cohere] Warmup complete in %.1fs\n", Date().timeIntervalSince(started)), stderr)
     }
 
+    /// Decoder dictionary bias for `phrases` with CohereKit's defaults, or `nil`
+    /// when there are no usable phrases (bit-identical to unbiased decoding).
+    static func bias(for phrases: [String]) -> CohereBias? {
+        let bias = CohereBias(phrases: phrases)
+        return bias.isActive ? bias : nil
+    }
+
     public func transcribe(audio: [Float], request: BatchASRRequest) throws -> TranscriptionResult {
         guard request.task == .transcribe else { throw BatchASRError.unsupportedTask(family: descriptor.family) }
         let started = Date()
         let language = CohereTokenizer.promptLanguage(request.language)
+        let bias = Self.bias(for: request.vocabularyHints)
         let text = try blockingAwait { [engine] in
-            try await engine.transcribe(samples: audio, language: language, mode: Self.mode, suppressing: [], bias: nil)
+            try await engine.transcribe(samples: audio, language: language, mode: Self.mode, suppressing: [], bias: bias)
         }
         return TranscriptionResult(
             text: text, language: request.language,
@@ -132,12 +147,13 @@ public final class CohereKitTranscriber: LiveASRModel, CohereLiveItemModel, Cohe
     public func timedTranscription(
         audio: [Float], request: BatchASRRequest, transcript supplied: String?
     ) throws -> TimedTranscription {
-        guard let timer = engine.wordTimer else { throw BatchASRError.noNativeTimestamps(family: descriptor.family) }
+        guard let timer = wordTimer else { throw BatchASRError.noNativeTimestamps(family: descriptor.family) }
         guard request.task == .transcribe else { throw BatchASRError.unsupportedTask(family: descriptor.family) }
         let started = Date()
         let sampleRate = Double(CohereAudioFrontEnd.sampleRate)
         let language = CohereTokenizer.promptLanguage(request.language)
         let suppliedText = supplied?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let bias = suppliedText == nil ? Self.bias(for: request.vocabularyHints) : nil
         let ranges = audio.count >= CohereAudioFrontEnd.hopLength ? CohereAudioFrontEnd.chunkRanges(audio) : []
         let suppliedParts = suppliedText.map { text in
             ranges.count <= 1 ? [text] : splitTextProportionally(
@@ -152,7 +168,7 @@ public final class CohereKitTranscriber: LiveASRModel, CohereLiveItemModel, Cohe
                 try await engine.decodeWindow(
                     samples: chunk, language: language, mode: Self.mode, maxNewTokens: nil,
                     stopOnRepetition: true, captureActivations: true, scoring: false, suppressing: [],
-                    bias: nil
+                    bias: bias
                 )
             }
             let text = suppliedParts?[index] ?? window.text
@@ -189,17 +205,21 @@ public final class CohereKitTranscriber: LiveASRModel, CohereLiveItemModel, Cohe
         CohereKitLiveSession(
             model: self, language: language,
             candidates: CohereStretchPlanner.candidates(session: language, preferred: preferredLanguages),
+            vocabularyHints: vocabularyHints,
             batchTranscriber: batchTranscriber,
             pausePass: true
         )
     }
 
     public func makeRealtimeItemSession(
-        language: String?, batchTranscriber: (any BatchASRTranscriber)?
+        language: String?,
+        vocabularyHints: [String],
+        batchTranscriber: (any BatchASRTranscriber)?
     ) -> any LiveTranscriptionSession {
         CohereKitLiveSession(
             model: self, language: language,
             candidates: CohereStretchPlanner.candidates(session: language, preferred: preferredLanguages),
+            vocabularyHints: vocabularyHints,
             batchTranscriber: batchTranscriber,
             pausePass: false
         )
@@ -209,6 +229,7 @@ public final class CohereKitTranscriber: LiveASRModel, CohereLiveItemModel, Cohe
         CohereKitLiveSession(
             model: self, language: language,
             candidates: CohereStretchPlanner.candidates(session: language, preferred: languages),
+            vocabularyHints: [],
             batchTranscriber: nil,
             pausePass: false
         )
