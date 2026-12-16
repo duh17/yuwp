@@ -306,9 +306,11 @@ struct AppState: Sendable, Equatable {
     private mutating func handleSessionEvent(_ event: DictationEvent) -> [AppEffect] {
         switch event {
         case .presentation(let state):
+            guard sessionPhase == .listening else { return [] }
             return [.presentMicPanel(state)]
 
         case .audioLevel(let level):
+            guard sessionPhase == .listening else { return [] }
             return [.updateMicLevel(level)]
 
         case .finished:

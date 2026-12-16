@@ -96,6 +96,48 @@ struct AppStateTests {
         #expect(state.sessionPhase == phase)
     }
 
+    @Test(arguments: [AppSessionPhase.idle, .stopping])
+    func presentationAndAudioLevelOutsideListeningAreIgnored(phase: AppSessionPhase) {
+        var state = AppState(
+            settings: AppSettingsState(serverMode: .localhost),
+            hasAccessibilityPermission: true,
+            providerState: .ready,
+            sessionPhase: phase
+        )
+        let presentation = DictationPresentationState(
+            surfaceMode: .bubbleClipboard,
+            bubbleStyle: .transcript,
+            displayText: "late update",
+            committedText: "",
+            activeText: "late update",
+            caretPosition: .zero
+        )
+
+        #expect(state.send(.sessionEvent(.presentation(presentation))).isEmpty)
+        #expect(state.send(.sessionEvent(.audioLevel(0.5))).isEmpty)
+        #expect(state.sessionPhase == phase)
+    }
+
+    @Test func presentationAndAudioLevelDuringListeningUpdateMicPanel() {
+        var state = AppState(
+            settings: AppSettingsState(serverMode: .localhost),
+            hasAccessibilityPermission: true,
+            providerState: .ready,
+            sessionPhase: .listening
+        )
+        let presentation = DictationPresentationState(
+            surfaceMode: .bubbleClipboard,
+            bubbleStyle: .transcript,
+            displayText: "hello",
+            committedText: "",
+            activeText: "hello",
+            caretPosition: .zero
+        )
+
+        #expect(state.send(.sessionEvent(.presentation(presentation))) == [.presentMicPanel(presentation)])
+        #expect(state.send(.sessionEvent(.audioLevel(0.4))) == [.updateMicLevel(0.4)])
+    }
+
     @Test func holdToTalkReleaseStopsAfterThreshold() {
         var state = AppState(
             settings: AppSettingsState(serverMode: .localhost, holdToTalk: true),

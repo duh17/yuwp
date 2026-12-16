@@ -256,22 +256,57 @@ final class DictationSession {
     /// Returns the captured PCM data for archival (WAV saving).
     @discardableResult
     func stop() async -> Data? {
+        guard prepareStop() else { return nil }
+        return await finishStop()
+    }
+
+    /// Synchronously transition out of `.active` (detaching audio callbacks and cancelling timers)
+    /// before launching async capture teardown. Synchronous `@MainActor` callers should use this
+    /// instead of wrapping `await stop()` in a `Task` so queued jobs cannot observe `.active`.
+    @discardableResult
+    func beginStop() -> Task<Data?, Never>? {
+        guard prepareStop() else { return nil }
+        return Task { @MainActor in
+            await self.finishStop()
+        }
+    }
+
+    /// Abandon the dictation: no final pass, no commit, no transcript; live-typed text is removed.
+    /// Also finishes a session whose start is still pending.
+    func cancel() async {
+        guard prepareCancel() else { return }
+        await finishCancel()
+    }
+
+    /// Synchronously transition into `.cancelling` (detaching audio callbacks and cancelling timers)
+    /// before launching async capture teardown. Synchronous `@MainActor` callers should use this
+    /// instead of wrapping `await cancel()` in a `Task` so queued jobs cannot observe `.active`.
+    @discardableResult
+    func beginCancel() -> Task<Void, Never>? {
+        guard prepareCancel() else { return nil }
+        return Task { @MainActor in
+            await self.finishCancel()
+        }
+    }
+
+    private func prepareStop() -> Bool {
         switch phase {
         case .idle:
             yuwpLog("Stop before start — finishing without capture")
             detachAudioCallbacks()
             finalize()
-            return nil
+            return false
         case .active:
-            break
+            phase = .stopping
+            detachAudioCallbacks()
+            cancelTimers()
+            return true
         case .stopping, .waitingFinal, .failing, .cancelling, .finalized:
-            return nil
+            return false
         }
+    }
 
-        phase = .stopping
-        detachAudioCallbacks()
-        cancelTimers()
-
+    private func finishStop() async -> Data? {
         let pcmData = await audioCapture.stop(flush: true)
         guard phase == .stopping else { return nil }
 
@@ -292,29 +327,31 @@ final class DictationSession {
         return pcmData
     }
 
-    /// Abandon the dictation: no final pass, no commit, no transcript; live-typed text is removed.
-    /// Also finishes a session whose start is still pending.
-    func cancel() async {
+    private func prepareCancel() -> Bool {
         switch phase {
         case .finalized, .cancelling:
-            return
+            return false
         case .idle:
             phase = .cancelling
             detachAudioCallbacks()
             yuwpLog("Dictation cancelled")
             finalize()
-            return
+            return false
         case .active, .stopping, .waitingFinal, .failing:
             phase = .cancelling
             detachAudioCallbacks()
             cancelTimers()
-            _ = await audioCapture.stop(flush: false)
-            guard phase == .cancelling else { return }
-            sttSession.discard()
-            textInjector.discard()
-            yuwpLog("Dictation cancelled")
-            finalize()
+            return true
         }
+    }
+
+    private func finishCancel() async {
+        _ = await audioCapture.stop(flush: false)
+        guard phase == .cancelling else { return }
+        sttSession.discard()
+        textInjector.discard()
+        yuwpLog("Dictation cancelled")
+        finalize()
     }
 
     /// Handle a missing final result after stop; separate from the timer for deterministic testing.

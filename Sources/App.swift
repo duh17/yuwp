@@ -297,9 +297,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .stopDictation:
                 performStopDictation()
             case .cancelDictation:
-                if let s = session {
-                    Task { @MainActor in await s.cancel() }
-                }
+                session?.beginCancel()
             case .replayEnter:
                 replayEnterKey()
             case .requestMicrophonePermission:
@@ -426,8 +424,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let recording = sessionRecording
         let initialSessionID = s.debugSessionID
         chimePlayer.play(.stop)
+        guard let stopTask = s.beginStop() else { return }
         Task { @MainActor [weak self] in
-            let pcmData = await s.stop()
+            let pcmData = await stopTask.value
             guard let self, let recording, recording.shouldSaveRecording,
                   let pcmData, !pcmData.isEmpty else { return }
             let sessionID = initialSessionID ?? s.debugSessionID

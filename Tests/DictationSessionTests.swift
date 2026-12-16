@@ -1145,4 +1145,87 @@ struct DictationSessionTests {
         #expect(finalTranscripts.isEmpty)
         #expect(events.events.filter { $0 == .finished }.count == 1)
     }
+
+    @Test func beginStopBlocksQueuedPartialInjectionAndTypewriterBeforeTeardownRuns() async throws {
+        // 1. Live injection: a partial already queued on MainActor ahead of stop teardown must not inject.
+        let (liveSession, liveStt, liveAudio, liveInjector, liveEvents) = makeSession()
+        liveInjector.surfaceMode = .nativeField
+        liveAudio.stopReturnData = Data([5, 6, 7, 8])
+        await liveSession.start()
+        liveStt.simulatePartial("before stop")
+        await Task.yield()
+        let injectsBeforeStop = liveInjector.injectCallCount
+        let presentationsBeforeStop = liveEvents.presentations.count
+
+        // Queue a partial without yielding, then call beginStop() synchronously.
+        liveStt.simulatePartial("queued late partial")
+        let liveStopTask = try #require(liveSession.beginStop())
+        #expect(!liveSession.isActive)
+
+        let pcm = await liveStopTask.value
+        await Task.yield()
+        #expect(pcm == Data([5, 6, 7, 8]))
+        #expect(liveInjector.injectCallCount == injectsBeforeStop)
+        #expect(liveInjector.lastInjected == "before stop")
+        #expect(liveEvents.presentations.count == presentationsBeforeStop)
+        #expect(liveStt.endCallCount == 1)
+
+        liveStt.simulateFinal("Final text.")
+        await Task.yield()
+        #expect(liveInjector.lastCommitted == "Final text.")
+        #expect(liveEvents.events.filter { $0 == .finished }.count == 1)
+
+        // 2. Bubble clipboard: typewriter timer and queued partial must not emit presentation after beginStop().
+        let (bubbleSession, bubbleStt, bubbleAudio, bubbleInjector, bubbleEvents) = makeSession()
+        bubbleInjector.surfaceMode = .bubbleClipboard
+        let stopRelease = AsyncGate()
+        bubbleAudio.onStopSuspend = {
+            await stopRelease.wait()
+        }
+        await bubbleSession.start()
+        bubbleStt.simulatePartial("A long transcript that keeps the typewriter timer running across ticks")
+        await waitForCondition {
+            bubbleEvents.presentations.contains(where: { $0.bubbleStyle == .transcript })
+        }
+        let bubblePresentationsBeforeStop = bubbleEvents.presentations.count
+
+        bubbleStt.simulatePartial("queued partial right before stop")
+        let bubbleStopTask = try #require(bubbleSession.beginStop())
+        #expect(!bubbleSession.isActive)
+
+        // Wait past multiple 16ms typewriter ticks while capture stop is still pending.
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        #expect(bubbleEvents.presentations.count == bubblePresentationsBeforeStop)
+
+        stopRelease.open()
+        _ = await bubbleStopTask.value
+        #expect(bubbleEvents.presentations.count == bubblePresentationsBeforeStop)
+    }
+
+    @Test func beginCancelBlocksQueuedFailureFromCommittingCancelledText() async throws {
+        let (session, stt, _, injector, events) = makeSession()
+        var finalTranscripts: [String] = []
+        session.onFinalTranscript = { finalTranscripts.append($0) }
+
+        await session.start()
+        stt.simulatePartial("draft that must be cancelled")
+        await Task.yield()
+
+        // Enqueue an STT failure on MainActor without yielding, then synchronously call beginCancel().
+        // Without a synchronous phase transition, the queued failure could run before cancel() enters,
+        // enter .failing, and commit the cancelled draft text.
+        stt.simulateError("queued failure before cancel")
+        let cancelTask = try #require(session.beginCancel())
+        #expect(!session.isActive)
+
+        await cancelTask.value
+        await Task.yield()
+
+        #expect(stt.endCallCount == 0)
+        #expect(stt.discardCallCount == 1)
+        #expect(injector.discardCallCount == 1)
+        #expect(injector.commitCallCount == 0)
+        #expect(finalTranscripts.isEmpty)
+        #expect(events.events.filter { $0 == .finished }.count == 1)
+    }
 }
