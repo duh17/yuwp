@@ -1,4 +1,5 @@
 import DictationCore
+import DictationTesting
 import Foundation
 import Testing
 @testable import Yuwp
@@ -37,19 +38,117 @@ struct TerminalInjectionRegressionTests {
         #expect(harness.finishCount == 1)
     }
 
-    @Test func terminalTracesReplayThroughDictationTakeWithExpectedFinalText() throws {
-        for name in ["terminal-trace-mixed-language.json", "terminal-trace-long-tail-correction.json"] {
-            let trace = try loadTraceFixture(name)
-            var take = DictationTake()
-            for update in trace.updates {
-                take.apply(update.asTranscriptUpdate)
+    /// Replays each terminal trace through `DictationTraceRow` and the app's
+    /// `TranscriptUpdate` adapter at every step. The expected committed/active/text triples
+    /// were recorded from master's `TranscriptState` before the take adoption.
+    @Test func terminalTracesMatchRecordedMasterSteps() throws {
+        for fixture in Self.recordedTraces {
+            let trace = try loadTraceFixture(fixture.name)
+            let rows = trace.updates.enumerated().map { index, update in
+                DictationTraceRow(
+                    offsetMs: Double(index) * 100,
+                    event: .replaceFinalTranscript(
+                        text: update.text,
+                        snap: update.kind != .partial,
+                        committed: update.committedText,
+                        active: update.activeText,
+                        words: nil
+                    )
+                )
             }
+            #expect(rows.count == fixture.steps.count, "\(fixture.name): step count")
 
-            #expect(take.text == trace.finalText, "\(name)")
-            #expect(take.committed == trace.finalText, "\(name)")
-            #expect(take.active.isEmpty, "\(name)")
+            var take = DictationTake()
+            for (index, row) in rows.enumerated() {
+                guard case .replaceFinalTranscript(let text, let snap, let committed, let active, _) = row.event else {
+                    Issue.record("\(fixture.name) step \(index): expected a replaceFinalTranscript row")
+                    continue
+                }
+                let update = trace.updates[index]
+                #expect(snap == (update.kind != .partial), "\(fixture.name) step \(index): snap")
+                take.apply(
+                    TranscriptUpdate(
+                        kind: update.kind,
+                        text: text,
+                        committedText: committed,
+                        activeText: active
+                    )
+                )
+                let expected = fixture.steps[index]
+                #expect(take.committed == expected.committed, "\(fixture.name) step \(index): committed")
+                #expect(take.active == expected.active, "\(fixture.name) step \(index): active")
+                #expect(take.text == expected.text, "\(fixture.name) step \(index): text")
+            }
         }
     }
+
+    private static let recordedTraces: [(name: String, steps: [RecordedStep])] = [
+        (
+            name: "terminal-trace-mixed-language.json",
+            steps: [
+                RecordedStep(
+                    committed: "",
+                    active: "Hello.",
+                    text: "Hello."
+                ),
+                RecordedStep(
+                    committed: "Hello.",
+                    active: "",
+                    text: "Hello."
+                ),
+                RecordedStep(
+                    committed: "Hello.",
+                    active: "We're testing live dictation in the terminal. It works so far. It works with mixed languages. 现在我说中文。",
+                    text: "Hello. We're testing live dictation in the terminal. It works so far. It works with mixed languages. 现在我说中文。"
+                ),
+                RecordedStep(
+                    committed: "Hello.",
+                    active: "We're testing live dictation in the terminal. It works so far. It works with mixed languages. 现在我说中文，现在应该都是可以先打。然后，如果有错误，会删除之前的，然后打后面的。",
+                    text: "Hello. We're testing live dictation in the terminal. It works so far. It works with mixed languages. 现在我说中文，现在应该都是可以先打。然后，如果有错误，会删除之前的，然后打后面的。"
+                ),
+                RecordedStep(
+                    committed: "Hello.",
+                    active: "We're testing live dictation in the terminal. It works so far. It works with mixed languages. 现在我说中文，现在应该都是可以先打。然后，如果有错误，会删除之前的，然后打后面的。Okay, now I'm switching back to English again. So far, it works great. Already, time to stop",
+                    text: "Hello. We're testing live dictation in the terminal. It works so far. It works with mixed languages. 现在我说中文，现在应该都是可以先打。然后，如果有错误，会删除之前的，然后打后面的。Okay, now I'm switching back to English again. So far, it works great. Already, time to stop"
+                ),
+                RecordedStep(
+                    committed: "Hello. We're testing live dictation in the terminal. It works so far. It works with mixed languages. Now I'll say Chinese. Now, should be able to type. Then, if there's any mistakes, it will delete the previous one and type the new one. Okay, now I'm switching back to English again. So far, it works great. Alrighty, time to stop.",
+                    active: "",
+                    text: "Hello. We're testing live dictation in the terminal. It works so far. It works with mixed languages. Now I'll say Chinese. Now, should be able to type. Then, if there's any mistakes, it will delete the previous one and type the new one. Okay, now I'm switching back to English again. So far, it works great. Alrighty, time to stop."
+                ),
+            ]
+        ),
+        (
+            name: "terminal-trace-long-tail-correction.json",
+            steps: [
+                RecordedStep(
+                    committed: "",
+                    active: "Okay.",
+                    text: "Okay."
+                ),
+                RecordedStep(
+                    committed: "",
+                    active: "Okay, now look at this messages we just did dictation in, and you can see the final transcribe created a duplication. Can you check the log and see where this happens? This is in the terminal.",
+                    text: "Okay, now look at this messages we just did dictation in, and you can see the final transcribe created a duplication. Can you check the log and see where this happens? This is in the terminal."
+                ),
+                RecordedStep(
+                    committed: "",
+                    active: "Okay, now look at this messages we just did dictation in, and you can see the final transcribe created a duplication. Can you check the log and see where this happens? This is in the terminal keyboard input",
+                    text: "Okay, now look at this messages we just did dictation in, and you can see the final transcribe created a duplication. Can you check the log and see where this happens? This is in the terminal keyboard input"
+                ),
+                RecordedStep(
+                    committed: "",
+                    active: "Okay, now look at this messages we just did dictation in, and you can see the final transcribe created a duplication. Can you check the log and see where this happens? This is in the terminal keyboard embed injection. Let's see why this happens",
+                    text: "Okay, now look at this messages we just did dictation in, and you can see the final transcribe created a duplication. Can you check the log and see where this happens? This is in the terminal keyboard embed injection. Let's see why this happens"
+                ),
+                RecordedStep(
+                    committed: "Okay, now look at this messages we just did dictation in, and you can see the final transcribe created a duplication. Can you check the log and see where this happens? This is in the terminal keyboard event injection. Let's see why this happens.",
+                    active: "",
+                    text: "Okay, now look at this messages we just did dictation in, and you can see the final transcribe created a duplication. Can you check the log and see where this happens? This is in the terminal keyboard event injection. Let's see why this happens."
+                ),
+            ]
+        ),
+    ]
 
     @Test func longTailCorrectionRequiresLargeRewriteAtCommit() throws {
         let trace = try loadTraceFixture("terminal-trace-long-tail-correction.json")
@@ -165,6 +264,12 @@ struct TerminalInjectionRegressionTests {
 
 // MARK: - Fixture model
 
+private struct RecordedStep {
+    let committed: String
+    let active: String
+    let text: String
+}
+
 private struct TranscriptTraceFixture: Decodable {
     let finalText: String
     let updates: [TraceUpdate]
@@ -173,9 +278,16 @@ private struct TranscriptTraceFixture: Decodable {
 private struct TraceUpdate: Decodable {
     let kind: TranscriptUpdateKind
     let text: String
+    let committedText: String?
+    let activeText: String?
 
     var asTranscriptUpdate: TranscriptUpdate {
-        TranscriptUpdate(kind: kind, text: text)
+        TranscriptUpdate(
+            kind: kind,
+            text: text,
+            committedText: committedText,
+            activeText: activeText
+        )
     }
 }
 

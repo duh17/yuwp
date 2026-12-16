@@ -44,68 +44,20 @@ struct TranscriptUpdate: Sendable, Codable, Equatable {
     }
 }
 
-/// Yuwp's wire sends full snapshots (with an optional committed/active split), while
-/// `DictationTake` holds longer-lived tracking and corrections. Each update replaces the
-/// displayed snapshot, so clear the take's protected boundary before applying it as a
-/// replacement; this keeps the committed/active split and text identical to the old
-/// `TranscriptState` reducer.
+/// Yuwp's wire sends full snapshots (with an optional committed/active split). Apply each
+/// one as a replacement and let `DictationTake` keep its own protected prefix and snap
+/// rules across updates; the take is reset only at take start and end.
 extension DictationTake {
     mutating func apply(_ update: TranscriptUpdate) {
-        let now = ContinuousClock().now
-        switch update.kind {
-        case .partial:
-            let trimmedText = update.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            let split: (committed: String, active: String)
-            if update.committedText != nil || update.activeText != nil {
-                split = (
-                    update.committedText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
-                    update.activeText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                )
-            } else if !committed.isEmpty {
-                if trimmedText == committed {
-                    split = (committed, "")
-                } else {
-                    let separator = committed + " "
-                    if trimmedText.hasPrefix(separator) {
-                        split = (
-                            committed,
-                            String(trimmedText.dropFirst(separator.count))
-                        )
-                    } else {
-                        split = ("", trimmedText)
-                    }
-                }
-            } else {
-                split = ("", trimmedText)
-            }
-            let fullText = Self.joinedTranscriptText(split.committed, split.active)
-            reset()
-            apply(
-                .replaceFinalTranscript(
-                    fullText,
-                    snap: false,
-                    committedText: split.committed,
-                    activeText: split.active
-                ),
-                at: now
-            )
-
-        case .segmentCommit, .final:
-            let text = update.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            reset()
-            apply(.replaceFinalTranscript(text, snap: true), at: now)
-        }
-    }
-
-    /// Joins committed and active pieces the way Yuwp's wire has always done: one space
-    /// between nonempty trimmed pieces. `DictationTextRules.join` matches this for spaced
-    /// scripts; where the kit drops the space between CJK pieces, keep the wire's space.
-    private static func joinedTranscriptText(_ committed: String, _ active: String) -> String {
-        let trimmedActive = active.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmedActive.isEmpty { return committed }
-        if committed.isEmpty { return trimmedActive }
-        let wireJoin = committed + " " + trimmedActive
-        let kitJoin = DictationTextRules.join(committed, active)
-        return kitJoin == wireJoin ? kitJoin : wireJoin
+        let text = update.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        apply(
+            .replaceFinalTranscript(
+                text,
+                snap: update.kind != .partial,
+                committedText: update.committedText,
+                activeText: update.activeText
+            ),
+            at: ContinuousClock().now
+        )
     }
 }

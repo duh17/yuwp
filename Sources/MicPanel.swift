@@ -1,6 +1,40 @@
 import AppKit
 import DictationCore
 
+/// Oppi's final-pass mark styling (`DictationFinalPassStyling.resolve`) resolved for
+/// MicPanel's fixed dark pill. Changed words get a green fill and underline; case and
+/// punctuation changes take green text with a dotted green underline.
+struct MicPanelMarkStyling: Equatable {
+    /// Oppi's dark theme green, tuned for the panel's dark background.
+    static let green = NSColor(srgbRed: 0x8F / 255.0, green: 0xBE / 255.0, blue: 0x78 / 255.0, alpha: 1.0)
+
+    let isHighContrast: Bool
+
+    static func resolve(isHighContrast: Bool) -> Self {
+        Self(isHighContrast: isHighContrast)
+    }
+
+    private var underline: NSUnderlineStyle {
+        isHighContrast ? .thick : .single
+    }
+
+    var wordAttributes: [NSAttributedString.Key: Any] {
+        [
+            .backgroundColor: Self.green.withAlphaComponent(isHighContrast ? 0.42 : 0.28),
+            .underlineStyle: underline.rawValue,
+            .underlineColor: Self.green,
+        ]
+    }
+
+    var quietAttributes: [NSAttributedString.Key: Any] {
+        [
+            .foregroundColor: Self.green,
+            .underlineStyle: NSUnderlineStyle([underline, .patternDot]).rawValue,
+            .underlineColor: Self.green.withAlphaComponent(isHighContrast ? 0.9 : 0.6),
+        ]
+    }
+}
+
 /// Floating dictation indicator pill.
 ///
 /// Two modes:
@@ -99,18 +133,16 @@ final class MicPanel: NSObject, NSWindowDelegate {
         ]
     }
 
-    private var correctionUnderlineAttributes: [NSAttributedString.Key: Any] {
-        [
-            .underlineStyle: NSUnderlineStyle.single.rawValue,
-            .underlineColor: NSColor(calibratedRed: 1.0, green: 0.45, blue: 0.45, alpha: 0.95),
-        ]
+    /// Test override for Increase Contrast; nil reads the system setting.
+    var increaseContrastOverride: Bool? {
+        didSet { renderCurrentTranscript() }
     }
 
-    private var correctionQuietUnderlineAttributes: [NSAttributedString.Key: Any] {
-        [
-            .underlineStyle: NSUnderlineStyle.single.rawValue,
-            .underlineColor: NSColor(white: 1, alpha: 0.55),
-        ]
+    private var markStyling: MicPanelMarkStyling {
+        MicPanelMarkStyling.resolve(
+            isHighContrast: increaseContrastOverride
+                ?? NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        )
     }
 
     // MARK: - Public API
@@ -244,16 +276,17 @@ final class MicPanel: NSObject, NSWindowDelegate {
 
         if correctionHighlightText == text {
             let committedBounds = NSRange(text.startIndex..<committedEnd, in: text)
-            for range in correctionHighlightQuietRanges {
-                let visibleRange = NSIntersectionRange(range, committedBounds)
-                if visibleRange.length > 0 {
-                    attributed.addAttributes(correctionQuietUnderlineAttributes, range: visibleRange)
-                }
-            }
+            let styling = markStyling
             for range in correctionHighlightWordRanges {
                 let visibleRange = NSIntersectionRange(range, committedBounds)
                 if visibleRange.length > 0 {
-                    attributed.addAttributes(correctionUnderlineAttributes, range: visibleRange)
+                    attributed.addAttributes(styling.wordAttributes, range: visibleRange)
+                }
+            }
+            for range in correctionHighlightQuietRanges {
+                let visibleRange = NSIntersectionRange(range, committedBounds)
+                if visibleRange.length > 0 {
+                    attributed.addAttributes(styling.quietAttributes, range: visibleRange)
                 }
             }
         }
