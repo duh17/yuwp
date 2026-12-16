@@ -97,7 +97,7 @@ def clip_result(
         ref_units=units,
         onset_s=row.get("onset_s"),
         pause=pause,
-        audio_samples=int(round(row["duration_s"] * 16000)),
+        audio_samples=round(row["duration_s"] * 16000),
         stop_ms=float(meta.get("stop_ms") or 0.0),
     )
 
