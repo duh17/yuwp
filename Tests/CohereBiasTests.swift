@@ -1,3 +1,4 @@
+import ASRIPC
 import CohereKit
 import Foundation
 import NativeASR
@@ -140,13 +141,18 @@ struct CohereBiasTests {
         _ = manager.feed(appHTTPSid, pcmData: speechPCM16(seconds: 0.8))
         _ = manager.stop(appHTTPSid)
 
-        // 2. Stdio create path: merges defaultHints with client contextualStrings.
-        let stdioCreated = manager.create(
-            contextualStrings: manager.defaultHints?.merged(with: ["Yuwp"]) ?? ["Yuwp"]
-        )
-        #expect(stdioCreated.contextApplied == true)
-        _ = manager.feed(stdioCreated.sessionID, pcmData: speechPCM16(seconds: 0.8))
-        _ = manager.stop(stdioCreated.sessionID)
+        // 2. Stdio `create` (the app's default transport): the handler merges the
+        //    dictionary after the client's phrases.
+        func stdio(_ request: ASRIPCRequest, binary: Data = Data()) -> ASRIPCResponse {
+            handleIPCRequest(
+                request, binary: binary, mgr: manager,
+                streamingModelName: "cohere-transcribe-2-nano", activeModelID: nil, batchRetranscribeEnabled: true
+            )
+        }
+        let stdioCreated = stdio(ASRIPCRequest(id: 1, command: .create, contextualStrings: ["Yuwp"]))
+        let stdioSid = try #require(stdioCreated.sessionID)
+        #expect(stdio(ASRIPCRequest(id: 2, command: .feed, sessionID: stdioSid), binary: speechPCM16(seconds: 0.8)).ok)
+        #expect(stdio(ASRIPCRequest(id: 3, command: .stop, sessionID: stdioSid)).ok)
 
         // 3. HTTP create with default_hints: false and no client phrases -> nil bias.
         let skipped = routeRequest(
@@ -214,6 +220,50 @@ struct CohereBiasTests {
         #expect(liveBiases.allSatisfy { $0 == nil })
         #expect(batchBiases == [CohereBias(phrases: ["Oppi", "Yuwp"])])
     }
+
+    /// The app's default setup: Nano live with a separate 2B `--batch-model`. The 2B
+    /// final pass runs as a separate stop model and gets the bias; Nano decodes only
+    /// live windows, unbiased.
+    @available(macOS 26, *)
+    @Test func nanoLiveWithSeparate2BFinalPassBiasesOnlyThe2BEngine() async throws {
+        let liveEngine = RecordingCohereEngine()
+        let finalEngine = RecordingCohereEngine()
+        let live = makeCohereTranscriber(named: "cohere-transcribe-2-nano", engine: liveEngine)
+        let final = makeCohereTranscriber(named: "cohere-transcribe-2", engine: finalEngine)
+        let manager = StreamingSessionManager(transcriber: live, batchTranscriber: final)
+
+        let created = manager.create(contextualStrings: ["Yuwp", "Oppi"])
+        #expect(created.contextApplied == true)
+        _ = manager.feed(created.sessionID, pcmData: speechPCM16(seconds: 0.8))
+        let stopped = try #require(manager.stop(created.sessionID))
+        #expect(stopped.batchModel == InstalledASRModel(descriptor: final.descriptor).id)
+
+        let liveWindows = await liveEngine.decodeWindowBiases
+        #expect(!liveWindows.isEmpty)
+        #expect(liveWindows.allSatisfy { $0 == nil })
+        #expect(await liveEngine.transcribeBiases.isEmpty)
+        #expect(await finalEngine.decodeWindowBiases.isEmpty)
+        #expect(await finalEngine.transcribeBiases == [CohereBias(phrases: ["Yuwp", "Oppi"])])
+    }
+
+    #if YUWP_INTERNAL_DIAGNOSTICS
+    /// A Qwen3-ASR live model with a Cohere final pass: the real `StreamingSession`
+    /// stop pass hands the session's hints to Cohere, which biases its decode.
+    @available(macOS 26, *)
+    @Test func qwenLiveWithCohereFinalPassBiasesTheCohereEngine() async throws {
+        let engine = RecordingCohereEngine()
+        let final = makeCohereTranscriber(named: "cohere-transcribe-2", engine: engine)
+        let manager = StreamingSessionManager(
+            transcriber: try SeededLiveModel(family: .qwen3ASR), batchTranscriber: final
+        )
+
+        let created = manager.create(contextualStrings: ["Yuwp", "Oppi"])
+        #expect(created.contextApplied == true)
+        let stopped = try #require(manager.stop(created.sessionID))
+        #expect(stopped.text == "final text")
+        #expect(await engine.transcribeBiases == [CohereBias(phrases: ["Yuwp", "Oppi"])])
+    }
+    #endif
 
     @available(macOS 26, *)
     @Test func cohereWithoutStopPassKeepsLiveUnbiasedAndReportsContextNotApplied() async throws {
