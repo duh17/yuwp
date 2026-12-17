@@ -1,3 +1,4 @@
+import DictationCore
 import Foundation
 import Testing
 @testable import Yuwp
@@ -18,7 +19,7 @@ struct RecordingArtifactWriterTests {
         let date = Date(timeIntervalSince1970: 1_776_895_200)
 
         let handle = try RecordingArtifactWriter.writeRecording(
-            pcmData: Data([1, 2, 3, 4]),
+            audio: DictationKeptAudio(pcm16: Data([1, 2, 3, 4])),
             directory: dir,
             context: context,
             date: date
@@ -57,13 +58,13 @@ struct RecordingArtifactWriterTests {
         let date = Date(timeIntervalSince1970: 1_776_895_200)
 
         let first = try RecordingArtifactWriter.writeRecording(
-            pcmData: Data([1, 2]),
+            audio: DictationKeptAudio(pcm16: Data([1, 2])),
             directory: dir,
             context: context,
             date: date
         )
         let second = try RecordingArtifactWriter.writeRecording(
-            pcmData: Data([3, 4]),
+            audio: DictationKeptAudio(pcm16: Data([3, 4])),
             directory: dir,
             context: context,
             date: date

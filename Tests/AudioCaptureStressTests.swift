@@ -1,3 +1,5 @@
+@preconcurrency import AVFoundation
+import DictationAudio
 import Foundation
 import Testing
 @testable import Yuwp
@@ -99,7 +101,11 @@ struct AudioCaptureStressTests {
         for iteration in 0..<iterations {
             let selection = selections[iteration % selections.count]
             let selectionLabel = selection.persistenceString
-            let capture = YuwpDictationCapture(inputCatalog: catalog, inputSelection: selection)
+            let capture = YuwpMicrophone(
+                inputCatalog: catalog,
+                inputSelection: selection,
+                signals: YuwpCaptureSignals()
+            )
 
             let started = try await startWithTimeout(
                 capture,
@@ -126,14 +132,25 @@ struct AudioCaptureStressTests {
     }
 
     private func startWithTimeout(
-        _ capture: YuwpDictationCapture,
+        _ capture: YuwpMicrophone,
         iteration: Int,
         selectionLabel: String
     ) async throws -> Bool {
         let result = LockedBox<Bool>()
         let task = Task { @MainActor in
-            let started = await capture.start { _ in }
-            result.set(started)
+            do {
+                // The format and route wait RemoteDictationEngine asks for.
+                _ = try await capture.start(
+                    feeding: { _ in DiscardingFeed() },
+                    format: DictationCaptureFormat(
+                        format: try DictationMicrophone.speechFormat(),
+                        waitForPreferredRoute: true
+                    )
+                )
+                result.set(true)
+            } catch {
+                result.set(false)
+            }
         }
         let deadline = ContinuousClock.now + .milliseconds(startTimeoutMs)
         while result.get() == nil, ContinuousClock.now < deadline {
@@ -151,13 +168,13 @@ struct AudioCaptureStressTests {
     }
 
     private func stopWithTimeout(
-        _ capture: YuwpDictationCapture,
+        _ capture: YuwpMicrophone,
         iteration: Int,
         selectionLabel: String
     ) async throws {
         let finished = LockedBox<Bool>()
         let task = Task { @MainActor in
-            _ = await capture.stop()
+            await capture.stop(flush: true)
             finished.set(true)
         }
         let deadline = ContinuousClock.now + .milliseconds(stopTimeoutMs)
@@ -172,6 +189,12 @@ struct AudioCaptureStressTests {
                 timeoutMs: stopTimeoutMs
             )
         }
+    }
+
+    private final class DiscardingFeed: DictationCaptureFeed {
+        func feed(_: AVAudioPCMBuffer, at _: AVAudioTime?, nativeLevel: Float) -> Float? { nativeLevel }
+        func flush() {}
+        func captureLost(_: Error) {}
     }
 
     private static func intEnv(

@@ -1,112 +1,273 @@
+@preconcurrency import AVFoundation
 import CohereASR
+import DictationAudio
+import DictationCore
+import DictationRemote
 import Foundation
 import Testing
 @testable import ASRServerSupport
 import NativeASR
 @testable import Yuwp
 
-// MARK: - Mock STT Session
+// MARK: - Fake Dictation Engine
 
-final class MockSttSession: SttSession, @unchecked Sendable {
-    var onUpdate: ((TranscriptUpdate) -> Void)? {
-        didSet { onUpdateWriteCount += 1 }
-    }
-    var onError: ((String) -> Void)? {
-        didSet { onErrorWriteCount += 1 }
-    }
-    var debugSessionID: String?
+/// An engine whose one session the test drives directly: snapshots, the final text, failures.
+final class FakeDictationEngine: DictationEngine, @unchecked Sendable {
+    let id = DictationEngineID(rawValue: "fake")
+    let capabilities = DictationEngineCapabilities()
+    let session: FakeEngineSession
+    private(set) var requests: [DictationTakeRequest] = []
 
-    var onUpdateWriteCount = 0
-    var onErrorWriteCount = 0
-    var beginCallCount = 0
-    var beginLanguage: String?
-    var feedCallCount = 0
-    var feedBytes = 0
-    var endCallCount = 0
-    var discardCallCount = 0
-
-    func begin(language: String?) {
-        beginCallCount += 1
-        beginLanguage = language
+    @MainActor
+    init(session: FakeEngineSession = FakeEngineSession()) {
+        self.session = session
     }
 
-    func feedAudio(_ pcmData: Data) {
-        feedCallCount += 1
-        feedBytes += pcmData.count
+    func prewarm(_ request: DictationTakeRequest) async throws {}
+
+    func prepare(_ request: DictationTakeRequest) async throws -> DictationPreparation {
+        DictationPreparation(transcriptionLocale: request.locale)
     }
 
-    func end() {
-        endCallCount += 1
+    func makeSession(
+        _ request: DictationTakeRequest,
+        preparation _: DictationPreparation,
+        clock _: any DictationClock
+    ) throws -> any DictationEngineSession {
+        requests.append(request)
+        return session
     }
 
-    func discard() {
-        discardCallCount += 1
+    func unload() async {}
+}
+
+@MainActor
+final class FakeEngineSession: DictationEngineSession {
+    let events: AsyncThrowingStream<DictationCore.DictationEvent, Error>
+    let levels: AsyncStream<DictationLevelFrame>
+    private let eventContinuation: AsyncThrowingStream<DictationCore.DictationEvent, Error>.Continuation
+    private let levelContinuation: AsyncStream<DictationLevelFrame>.Continuation
+
+    var metrics: DictationEngineMetrics?
+    var finalPassReport = DictationFinalPassReport()
+    var keptAudio: DictationKeptAudio?
+    var finalWords: [DictationWord]?
+
+    var startCallCount = 0
+    var stopCallCount = 0
+    var cancelCallCount = 0
+    var startError: Error?
+    /// Kept audio the session holds once Stop returns.
+    var keptAudioOnStop: DictationKeptAudio?
+    var onStartSuspend: (@MainActor () async -> Void)?
+    var onStopSuspend: (@MainActor () async -> Void)?
+    var onCancelSuspend: (@MainActor () async -> Void)?
+
+    init() {
+        (events, eventContinuation) = AsyncThrowingStream.makeStream(of: DictationCore.DictationEvent.self)
+        (levels, levelContinuation) = AsyncStream.makeStream(of: DictationLevelFrame.self)
+    }
+
+    func start() async throws -> DictationStartTimings {
+        startCallCount += 1
+        await onStartSuspend?()
+        if let startError {
+            eventContinuation.finish(throwing: startError)
+            throw startError
+        }
+        return DictationStartTimings()
+    }
+
+    func rebuildCapture() async throws {}
+
+    func stop() async {
+        stopCallCount += 1
+        await onStopSuspend?()
+        keptAudio = keptAudioOnStop
+    }
+
+    func cancel() async {
+        cancelCallCount += 1
+        await onCancelSuspend?()
+        keptAudio = nil
+        eventContinuation.finish()
+        levelContinuation.finish()
     }
 
     // Test helpers
 
     func simulatePartial(_ text: String) {
-        onUpdate?(TranscriptUpdate(kind: .partial, text: text))
+        eventContinuation.yield(.replaceFinalTranscript(text, snap: false))
     }
 
     func simulateSegmentCommit(_ text: String) {
-        onUpdate?(TranscriptUpdate(kind: .segmentCommit, text: text))
+        eventContinuation.yield(.replaceFinalTranscript(text, snap: true))
     }
 
+    /// The engine's Stop result: a nonblank final replaces the take, then the events end.
     func simulateFinal(_ text: String) {
-        onUpdate?(TranscriptUpdate(kind: .final, text: text))
+        if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            eventContinuation.yield(.replaceFinalTranscript(text, snap: true))
+        }
+        eventContinuation.finish()
     }
 
-    func simulateError(_ msg: String) {
-        onError?(msg)
+    func simulateEngineLost() {
+        eventContinuation.yield(.engineLost(RemoteFakeError.lost))
+    }
+
+    func simulateError(_ message: String) {
+        eventContinuation.finish(throwing: RemoteFakeError.failed(message))
+    }
+
+    func simulateLevel(_ level: Float) {
+        levelContinuation.yield(DictationLevelFrame(level: level))
     }
 }
 
-// MARK: - Mock Audio Capture
+enum RemoteFakeError: Error, Equatable {
+    case lost
+    case failed(String)
+}
 
+// MARK: - Remote engine parts
+
+/// A `DictationTransport` the test feeds updates into; Stop returns `final`.
+final class FakeStreamTransport: DictationTransport, @unchecked Sendable {
+    let updates: AsyncStream<DictationCore.DictationEvent>
+    private let continuation: AsyncStream<DictationCore.DictationEvent>.Continuation
+    private let lock = NSLock()
+    private var _final = DictationTransportFinal(text: "")
+    private var _sentBytes = 0
+    private var _cancelCount = 0
+    private var _stopCount = 0
+    private var _languages: [String?] = []
+
+    init() {
+        (updates, continuation) = AsyncStream.makeStream(of: DictationCore.DictationEvent.self)
+    }
+
+    var final: DictationTransportFinal {
+        get { lock.withLock { _final } }
+        set { lock.withLock { _final = newValue } }
+    }
+
+    var sentBytes: Int { lock.withLock { _sentBytes } }
+    var cancelCount: Int { lock.withLock { _cancelCount } }
+    var stopCount: Int { lock.withLock { _stopCount } }
+    var languages: [String?] { lock.withLock { _languages } }
+
+    func yield(_ event: DictationCore.DictationEvent) {
+        continuation.yield(event)
+    }
+
+    func start(vocabulary _: [String], language: String?) async throws -> DictationEngineInfo? {
+        lock.withLock { _languages.append(language) }
+        return nil
+    }
+
+    func sendAudio(_ pcm16: Data) async throws {
+        lock.withLock { _sentBytes += pcm16.count }
+    }
+
+    func stop() async throws -> DictationTransportFinal {
+        defer { continuation.finish() }
+        return lock.withLock {
+            _stopCount += 1
+            return _final
+        }
+    }
+
+    func cancel() {
+        lock.withLock { _cancelCount += 1 }
+        continuation.finish()
+    }
+}
+
+/// A microphone stand-in: feeds the given 16 kHz mono buffers into the engine's feed on start.
 @MainActor
-final class MockAudioCapture: AudioCapturing {
-    var onAudioLevel: (@Sendable (Float) -> Void)?
-    var onWarning: (@Sendable (CaptureWarning) -> Void)?
-    var onEngineStarted: (@MainActor () -> Void)?
+final class FakeAudioSource: DictationAudioSource {
+    let levels: AsyncStream<DictationLevelFrame>
+    private let levelContinuation: AsyncStream<DictationLevelFrame>.Continuation
+    var buffersOnStart: [AVAudioPCMBuffer] = []
+    private(set) var stopFlushes: [Bool] = []
 
-    var startCallCount = 0
-    var stopCallCount = 0
-    var lastStopFlush: Bool?
-    var onBufferCallback: ((@Sendable (Data) -> Void))?
-    var stopReturnData: Data?
-    var startShouldSucceed = true
-    var notifyEngineStartedDuringStart = false
-    var onStartSuspend: (@MainActor () async -> Void)?
-    var onStopSuspend: (@MainActor () async -> Void)?
+    init(buffersOnStart: [AVAudioPCMBuffer] = []) {
+        self.buffersOnStart = buffersOnStart
+        (levels, levelContinuation) = AsyncStream.makeStream(of: DictationLevelFrame.self)
+    }
 
-    @discardableResult
-    func start(onBuffer: @escaping @Sendable (Data) -> Void) async -> Bool {
-        startCallCount += 1
-        if startShouldSucceed {
-            onBufferCallback = onBuffer
-            if notifyEngineStartedDuringStart {
-                onEngineStarted?()
+    func start(
+        feeding makeFeed: @escaping @MainActor (AVAudioFormat) throws -> any DictationCaptureFeed,
+        format: DictationCaptureFormat
+    ) async throws -> DictationStartTimings {
+        let inputFormat = try format.format ?? DictationMicrophone.speechFormat()
+        let feed = try makeFeed(inputFormat)
+        for buffer in buffersOnStart {
+            if let level = feed.feed(buffer, at: nil, nativeLevel: 0) {
+                levelContinuation.yield(DictationLevelFrame(level: level))
             }
         }
-        await onStartSuspend?()
-        return startShouldSucceed
+        return DictationStartTimings()
     }
 
-    func stop(flush: Bool) async -> Data? {
-        stopCallCount += 1
-        lastStopFlush = flush
-        onBufferCallback = nil
-        await onStopSuspend?()
-        return flush ? stopReturnData : nil
+    func rebuild() async throws {}
+
+    func stop(flush: Bool) async {
+        stopFlushes.append(flush)
+        levelContinuation.finish()
     }
 
-    func simulateBuffer(_ data: Data) {
-        onBufferCallback?(data)
+    /// 16 kHz mono Float32 at a constant amplitude.
+    static func speechBuffer(frames: Int, amplitude: Float) -> AVAudioPCMBuffer {
+        let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)!
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames))!
+        buffer.frameLength = AVAudioFrameCount(frames)
+        for frame in 0..<frames {
+            buffer.floatChannelData![0][frame] = amplitude
+        }
+        return buffer
     }
+}
 
-    func simulateAudioLevel(_ level: Float) {
-        onAudioLevel?(level)
+/// One take on the app's real engine: `RemoteDictationEngine` over a fake transport and microphone.
+@MainActor
+struct RemoteTake {
+    let transport = FakeStreamTransport()
+    let source: FakeAudioSource
+    let signals = YuwpCaptureSignals()
+    let session: DictationSession
+
+    init(textInjector: any TextInjecting, keepAudio: Bool = false, buffers: [AVAudioPCMBuffer] = []) {
+        let transport = transport
+        let source = FakeAudioSource(buffersOnStart: buffers)
+        self.source = source
+        let engine = RemoteDictationEngine(
+            id: DictationEngineID(rawValue: "yuwp-asr"),
+            audio: { source },
+            transport: { LanguagePinnedTransport(base: transport, language: "Chinese") }
+        )
+        session = DictationSession(
+            engine: engine,
+            request: DictationTakeRequest(locale: Locale(identifier: "en_US"), keepAudio: keepAudio),
+            capture: signals,
+            textInjector: textInjector
+        )
+    }
+}
+
+/// Polls until `condition` holds. The deadline only guards against a hang: in a full parallel
+/// run the main actor can stall for longer than an animation frame.
+@MainActor
+func waitForCondition(
+    timeoutNanoseconds: UInt64 = 5_000_000_000,
+    pollNanoseconds: UInt64 = 5_000_000,
+    _ condition: () -> Bool
+) async {
+    let deadline = DispatchTime.now().uptimeNanoseconds + timeoutNanoseconds
+    while DispatchTime.now().uptimeNanoseconds < deadline {
+        if condition() { return }
+        try? await Task.sleep(nanoseconds: pollNanoseconds)
     }
 }
 
@@ -154,7 +315,7 @@ final class MockTextInjector: TextInjecting {
 
 @MainActor
 final class EventCollector {
-    var events: [DictationEvent] = []
+    var events: [Yuwp.DictationEvent] = []
 
     var presentations: [DictationPresentationState] {
         events.compactMap { event in
@@ -163,7 +324,7 @@ final class EventCollector {
         }
     }
 
-    func handler(_ event: DictationEvent) {
+    func handler(_ event: Yuwp.DictationEvent) {
         events.append(event)
     }
 }

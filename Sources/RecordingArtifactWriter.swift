@@ -1,3 +1,4 @@
+import DictationCore
 import Foundation
 
 struct RecordingArtifactContext: Sendable, Equatable {
@@ -18,7 +19,7 @@ struct RecordingArtifactHandle: Sendable, Equatable {
 
 enum RecordingArtifactWriter {
     static func writeRecording(
-        pcmData: Data,
+        audio: DictationKeptAudio,
         directory: URL,
         context: RecordingArtifactContext,
         date: Date = Date()
@@ -29,9 +30,9 @@ enum RecordingArtifactWriter {
         let audioURL = directory.appendingPathComponent("\(baseName).wav")
         let transcriptURL = directory.appendingPathComponent("\(baseName).txt")
         let metadataURL = directory.appendingPathComponent("\(baseName).json")
-        let durationSeconds = Double(pcmData.count) / 32_000.0
+        let durationSeconds = Double(audio.pcm16.count) / Double(2 * audio.sampleRate)
 
-        try WAVWriter.write(pcmData, to: audioURL)
+        try WAVWriter.write(audio, to: audioURL)
 
         let handle = RecordingArtifactHandle(
             audioURL: audioURL,

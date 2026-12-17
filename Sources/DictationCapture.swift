@@ -1,195 +1,91 @@
 @preconcurrency import AVFoundation
+import Accelerate
 import DictationAudio
 import DictationCore
 import Foundation
 
-/// One take's recorded 16kHz mono Int16 PCM, shared between the capture feed's consumer
-/// thread and `stop` on the main actor.
-final class CaptureRecordingBuffer: @unchecked Sendable {
-    private let lock = NSLock()
-    private var data = Data()
-
-    func append(_ chunk: Data) {
-        lock.lock()
-        data.append(chunk)
-        lock.unlock()
-    }
-
-    func take() -> Data {
-        lock.lock()
-        defer { lock.unlock() }
-        let result = data
-        data = Data()
-        return result
-    }
+/// What a take's microphone reports to its `DictationSession`: capture warnings and the moment the
+/// mic opens. The session sets both when it starts and clears them when it leaves `.active`.
+@MainActor
+final class YuwpCaptureSignals {
+    var onWarning: ((CaptureWarning) -> Void)?
+    var onMicOpened: (() -> Void)?
 }
 
-/// Turns `DictationMicrophone`'s native-rate Float32 chunks into Yuwp's 16kHz mono Int16 PCM,
-/// accumulates the recording and reports Yuwp's normalized level and capture warnings.
-final class YuwpCaptureFeed: DictationCaptureFeed, @unchecked Sendable {
-    private let converter: DictationAudioConverter
-    private let recording: CaptureRecordingBuffer
-    private let onPCM: @Sendable (Data) -> Void
+/// Wraps the engine's capture feed with Yuwp's level scale (RMS / 0.12) and dead-mic warning.
+/// Levels and warnings follow the tap's own 100 ms chunks, like the 16 kHz chunks they used to.
+final class YuwpLevelFeed: DictationCaptureFeed, @unchecked Sendable {
+    private let inner: any DictationCaptureFeed
     private let onWarning: @MainActor @Sendable (CaptureWarning) -> Void
     private var warningTracker = CaptureWarningTracker()
 
-    init(
-        inputFormat: AVAudioFormat,
-        recording: CaptureRecordingBuffer,
-        onPCM: @escaping @Sendable (Data) -> Void,
-        onWarning: @escaping @MainActor @Sendable (CaptureWarning) -> Void
-    ) throws {
-        guard let targetFormat = AVAudioFormat(
-            commonFormat: .pcmFormatInt16,
-            sampleRate: 16_000,
-            channels: 1,
-            interleaved: true
-        ) else {
-            throw DictationCaptureError.invalidAudioFormat("Cannot create 16kHz mono format")
-        }
-        converter = try DictationAudioConverter(from: inputFormat, to: targetFormat)
-        self.recording = recording
-        self.onPCM = onPCM
+    init(wrapping inner: any DictationCaptureFeed, onWarning: @escaping @MainActor @Sendable (CaptureWarning) -> Void) {
+        self.inner = inner
         self.onWarning = onWarning
     }
 
-    func feed(_ buffer: AVAudioPCMBuffer, at _: AVAudioTime?, nativeLevel _: Float) -> Float? {
-        do {
-            guard let output = try converter.convert(buffer) else { return nil }
-            return deliver(output)
-        } catch {
-            yuwpLog("Audio conversion error: \(error)")
-            return nil
-        }
-    }
-
-    func flush() {
-        do {
-            try converter.flush { [self] buffer in
-                _ = deliver(buffer)
-                return true
-            }
-        } catch {
-            yuwpLog("Audio conversion error: \(error)")
-        }
-    }
-
-    func captureLost(_ error: Error) {
-        let message = error.localizedDescription
-        yuwpLog("Audio capture lost: \(message)")
-        Task { @MainActor [onWarning] in
-            onWarning(.captureLost(message))
-        }
-    }
-
-    private func deliver(_ output: AVAudioPCMBuffer) -> Float? {
-        guard let channelData = output.int16ChannelData else { return nil }
-        let frameCount = Int(output.frameLength)
-        guard frameCount > 0 else { return nil }
-        let data = Data(bytes: channelData[0], count: frameCount * 2)
-
-        let samples = channelData[0]
-        var sumSq: Float = 0
-        for i in 0..<frameCount {
-            let sample = Float(samples[i]) / 32768.0
-            sumSq += sample * sample
-        }
-        let rms = sqrt(sumSq / Float(frameCount))
-        let level = min(rms / 0.12, 1.0)
-
+    func feed(_ buffer: AVAudioPCMBuffer, at time: AVAudioTime?, nativeLevel: Float) -> Float? {
+        guard inner.feed(buffer, at: time, nativeLevel: nativeLevel) != nil else { return nil }
+        let rms = Self.rms(of: buffer)
         for warning in warningTracker.ingest(rms: rms) {
             Task { @MainActor [onWarning] in onWarning(warning) }
         }
-        recording.append(data)
-        onPCM(data)
-        return level
+        return min(rms / 0.12, 1.0)
+    }
+
+    func flush() {
+        inner.flush()
+    }
+
+    /// Not passed on: a lost chunk stops the take with a final pass over the audio already sent,
+    /// where the engine would fail the take and keep only the live text.
+    func captureLost(_ error: Error) {
+        let message = error.localizedDescription
+        Task { @MainActor [onWarning] in onWarning(.captureLost(message)) }
+    }
+
+    /// RMS of the first channel: the one the 16 kHz mono conversion keeps.
+    private static func rms(of buffer: AVAudioPCMBuffer) -> Float {
+        guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return 0 }
+        var rms: Float = 0
+        vDSP_rmsqv(samples, 1, &rms, vDSP_Length(buffer.frameLength))
+        return rms
     }
 }
 
-/// Yuwp's microphone capture: one fresh `DictationMicrophone` and `YuwpDictationAudioSession`
-/// per take, with Yuwp's recording buffer, level scaling and dead-mic/route warnings kept app-side.
+/// One take's microphone: `DictationMicrophone` on `YuwpDictationAudioSession`, with Yuwp's level
+/// scale, dead-mic and route warnings, and capture-lost handling kept app-side.
 @MainActor
-final class YuwpDictationCapture: AudioCapturing {
+final class YuwpMicrophone: DictationAudioSource {
     typealias SourceFactory = @MainActor (YuwpDictationAudioSession, DictationAudioHooks) -> any DictationAudioSource
 
-    @MainActor
-    private final class ActiveTake {
-        let id: UInt64
-        let source: any DictationAudioSource
-        let session: YuwpDictationAudioSession
-        let recording: CaptureRecordingBuffer
-        var levelTask: Task<Void, Never>?
-        var feedFormat: AVAudioFormat?
-        var isRunning = false
-        var didNotifyEngineStarted = false
-
-        init(
-            id: UInt64,
-            source: any DictationAudioSource,
-            session: YuwpDictationAudioSession,
-            recording: CaptureRecordingBuffer
-        ) {
-            self.id = id
-            self.source = source
-            self.session = session
-            self.recording = recording
-        }
-    }
-
-    private let inputCatalog: any AudioInputCatalog
-    private let makeSource: SourceFactory
-    /// Read at each take's start.
-    var inputSelection: AudioInputSelection
-
-    var onAudioLevel: (@Sendable (Float) -> Void)?
-    var onWarning: (@Sendable (CaptureWarning) -> Void)?
-    var onEngineStarted: (@MainActor () -> Void)?
-
-    private var nextTakeID: UInt64 = 0
-    private var activeTake: ActiveTake?
-    private var startTask: (id: UInt64, task: Task<Bool, Never>)?
-    private var stopTask: (id: UInt64, task: Task<Data?, Never>)?
+    private let session: YuwpDictationAudioSession
+    private let source: any DictationAudioSource
+    private let onWarning: @MainActor @Sendable (CaptureWarning) -> Void
+    private var feedFormat: AVAudioFormat?
 
     init(
-        inputCatalog: any AudioInputCatalog = SystemAudioInputCatalog(),
-        inputSelection: AudioInputSelection = .systemDefault,
-        makeSource: @escaping SourceFactory = { session, hooks in
+        inputCatalog: any AudioInputCatalog,
+        inputSelection: AudioInputSelection,
+        signals: YuwpCaptureSignals,
+        makeSource: SourceFactory = { session, hooks in
             DictationMicrophone(session: session, hooks: hooks)
         }
     ) {
-        self.inputCatalog = inputCatalog
-        self.inputSelection = inputSelection
-        self.makeSource = makeSource
-    }
-
-    @discardableResult
-    func start(onBuffer: @escaping @Sendable (Data) -> Void) async -> Bool {
-        guard activeTake == nil, startTask == nil else {
-            yuwpLog("Audio capture already running — skipping start")
-            return false
-        }
-
-        nextTakeID &+= 1
-        let takeID = nextTakeID
-        let recording = CaptureRecordingBuffer()
-        let warningHandler: @MainActor @Sendable (CaptureWarning) -> Void = { [weak self] warning in
-            guard let self, self.activeTake?.id == takeID else { return }
-            self.emitWarning(warning)
+        let onWarning: @MainActor @Sendable (CaptureWarning) -> Void = { [weak signals] warning in
+            Self.log(warning)
+            signals?.onWarning?(warning)
         }
         let session = YuwpDictationAudioSession(
             inputCatalog: inputCatalog,
             inputSelection: inputSelection,
-            onWarning: warningHandler
+            onWarning: onWarning
         )
         let hooks = DictationAudioHooks(
-            onMicOpened: { [weak self] in
+            onMicOpened: { [weak session, weak signals] in
                 let notify: @MainActor () -> Void = {
-                    guard let self, let take = self.activeTake, take.id == takeID else { return }
-                    take.session.markEngineStarted()
-                    if !take.didNotifyEngineStarted {
-                        take.didNotifyEngineStarted = true
-                        self.onEngineStarted?()
-                    }
+                    session?.markEngineStarted()
+                    signals?.onMicOpened?()
                 }
                 if Thread.isMainThread {
                     MainActor.assumeIsolated(notify)
@@ -199,179 +95,44 @@ final class YuwpDictationCapture: AudioCapturing {
                 return nil
             }
         )
-        let source = makeSource(session, hooks)
-        let take = ActiveTake(id: takeID, source: source, session: session, recording: recording)
-        let priorStop = stopTask?.task
-        activeTake = take
-
-        let task = Task<Bool, Never> { @MainActor [weak self] in
-            if let priorStop {
-                _ = await priorStop.value
-            }
-            guard let self, self.activeTake?.id == takeID else {
-                session.captureEnded()
-                return false
-            }
-            if Task.isCancelled {
-                session.captureEnded()
-                self.activeTake = nil
-                return false
-            }
-
-            self.startLevels(for: take)
-            do {
-                _ = try await source.start(
-                    feeding: { format in
-                        take.feedFormat = format
-                        return try YuwpCaptureFeed(
-                            inputFormat: format,
-                            recording: recording,
-                            onPCM: onBuffer,
-                            onWarning: warningHandler
-                        )
-                    },
-                    format: DictationCaptureFormat(format: nil, waitForPreferredRoute: false)
-                )
-            } catch {
-                if !(error is CancellationError) {
-                    yuwpLog("Failed to start audio engine: \(error)")
-                }
-                take.levelTask?.cancel()
-                take.levelTask = nil
-                await source.stop(flush: false)
-                session.captureEnded()
-                if self.activeTake?.id == takeID {
-                    self.activeTake = nil
-                }
-                return false
-            }
-
-            if Task.isCancelled {
-                if self.stopTask?.id == takeID, self.activeTake?.id == takeID {
-                    take.isRunning = true
-                } else {
-                    take.levelTask?.cancel()
-                    take.levelTask = nil
-                    await source.stop(flush: false)
-                    session.captureEnded()
-                    if self.activeTake?.id == takeID {
-                        self.activeTake = nil
-                    }
-                }
-                return false
-            }
-
-            guard self.activeTake?.id == takeID else {
-                take.levelTask?.cancel()
-                take.levelTask = nil
-                await source.stop(flush: false)
-                session.captureEnded()
-                return false
-            }
-
-            take.isRunning = true
-            let deviceLabel = session.selectedDevice.map { " [\($0.name)]" } ?? ""
-            let formatLabel = take.feedFormat.map {
-                " (capture \(Int($0.sampleRate))Hz/\($0.channelCount)ch -> 16kHz mono)"
-            } ?? ""
-            yuwpLog("Audio capture started\(deviceLabel)\(formatLabel)")
-            return true
-        }
-        startTask = (id: takeID, task: task)
-        let started = await task.value
-        if startTask?.id == takeID {
-            startTask = nil
-        }
-        return started
+        self.session = session
+        self.onWarning = onWarning
+        source = makeSource(session, hooks)
     }
 
-    func stop(flush: Bool) async -> Data? {
-        let targetID = activeTake?.id ?? startTask?.id
-        guard let targetID else {
-            if let existingStop = stopTask?.task {
-                _ = await existingStop.value
-            }
-            return nil
-        }
+    var levels: AsyncStream<DictationLevelFrame> { source.levels }
+    var metadata: [String: String] { source.metadata }
 
-        if let existingStop = stopTask, existingStop.id == targetID {
-            _ = await existingStop.task.value
-            return nil
-        }
-
-        let priorStop = stopTask?.task
-        let pendingStart = startTask?.id == targetID ? startTask : nil
-        let claimedTake: ActiveTake?
-        if let pendingStart {
-            pendingStart.task.cancel()
-            claimedTake = nil
-        } else if let take = activeTake, take.id == targetID {
-            activeTake = nil
-            claimedTake = take
-        } else {
-            claimedTake = nil
-        }
-
-        let task = Task<Data?, Never> { @MainActor [weak self] in
-            if let priorStop {
-                _ = await priorStop.value
-            }
-            if let pendingStart {
-                _ = await pendingStart.task.value
-                if self?.startTask?.id == pendingStart.id {
-                    self?.startTask = nil
-                }
-            }
-            let take: ActiveTake?
-            if let claimedTake {
-                take = claimedTake
-            } else if let self, let active = self.activeTake, active.id == targetID {
-                self.activeTake = nil
-                take = active
-            } else {
-                take = nil
-            }
-            guard let take else { return nil }
-
-            take.levelTask?.cancel()
-            take.levelTask = nil
-
-            let wasRunning = take.isRunning
-            take.isRunning = false
-            if wasRunning {
-                await take.source.stop(flush: flush)
-            }
-            take.session.captureEnded()
-
-            guard wasRunning else { return nil }
-            let pcmData = take.recording.take()
-            let sampleCount = pcmData.count / 2
-            yuwpLog("Audio capture stopped (\(sampleCount) samples, \(String(format: "%.1f", Double(sampleCount) / 16_000))s)")
-            guard flush else { return nil }
-            return pcmData.isEmpty ? nil : pcmData
-        }
-
-        stopTask = (id: targetID, task: task)
-        let result = await task.value
-        if stopTask?.id == targetID {
-            stopTask = nil
-        }
-        return result
+    func start(
+        feeding makeFeed: @escaping @MainActor (AVAudioFormat) throws -> any DictationCaptureFeed,
+        format: DictationCaptureFormat
+    ) async throws -> DictationStartTimings {
+        let onWarning = onWarning
+        let timings = try await source.start(
+            feeding: { [weak self] inputFormat in
+                self?.feedFormat = inputFormat
+                return YuwpLevelFeed(wrapping: try makeFeed(inputFormat), onWarning: onWarning)
+            },
+            format: format
+        )
+        let deviceLabel = session.selectedDevice.map { " [\($0.name)]" } ?? ""
+        let formatLabel = feedFormat.map {
+            " (capture \(Int($0.sampleRate))Hz/\($0.channelCount)ch -> 16kHz mono)"
+        } ?? ""
+        yuwpLog("Audio capture started\(deviceLabel)\(formatLabel)")
+        return timings
     }
 
-    private func startLevels(for take: ActiveTake) {
-        take.levelTask?.cancel()
-        let takeID = take.id
-        let levels = take.source.levels
-        take.levelTask = Task { @MainActor [weak self] in
-            for await frame in levels {
-                guard !Task.isCancelled, let self, self.activeTake?.id == takeID else { return }
-                self.onAudioLevel?(frame.level)
-            }
-        }
+    func rebuild() async throws {
+        try await source.rebuild()
     }
 
-    private func emitWarning(_ warning: CaptureWarning) {
+    func stop(flush: Bool) async {
+        await source.stop(flush: flush)
+        yuwpLog("Audio capture stopped")
+    }
+
+    private static func log(_ warning: CaptureWarning) {
         switch warning {
         case .routeChanged:
             yuwpLog("Audio route changed mid-session")
@@ -380,6 +141,5 @@ final class YuwpDictationCapture: AudioCapturing {
         case .captureLost(let reason):
             yuwpLog("Audio capture lost mid-session: \(reason)")
         }
-        onWarning?(warning)
     }
 }

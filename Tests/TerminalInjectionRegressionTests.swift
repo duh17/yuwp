@@ -15,7 +15,7 @@ struct TerminalInjectionRegressionTests {
             terminalText: { terminal.snapshot() }
         )
 
-        try await replay(trace: trace, into: harness.session, stt: harness.stt)
+        try await replay(trace: trace, into: harness)
         harness.drainInjector()
 
         #expect(harness.terminalText() == trace.finalText)
@@ -31,7 +31,7 @@ struct TerminalInjectionRegressionTests {
             terminalText: { terminal.snapshot() }
         )
 
-        try await replay(trace: trace, into: harness.session, stt: harness.stt)
+        try await replay(trace: trace, into: harness)
         harness.drainInjector()
 
         #expect(harness.terminalText() == trace.finalText)
@@ -39,7 +39,7 @@ struct TerminalInjectionRegressionTests {
     }
 
     /// Replays each terminal trace through `DictationTraceRow` and the app's
-    /// `TranscriptUpdate` adapter at every step. The expected committed/active/text triples
+    /// snapshot adapter at every step. The expected committed/active/text triples
     /// were recorded from master's `TranscriptState` before the take adoption.
     @Test func terminalTracesMatchRecordedMasterSteps() throws {
         for fixture in Self.recordedTraces {
@@ -66,14 +66,7 @@ struct TerminalInjectionRegressionTests {
                 }
                 let update = trace.updates[index]
                 #expect(snap == (update.kind != .partial), "\(fixture.name) step \(index): snap")
-                take.apply(
-                    TranscriptUpdate(
-                        kind: update.kind,
-                        text: text,
-                        committedText: committed,
-                        activeText: active
-                    )
-                )
+                take.applySnapshot(text, snap: snap, committedText: committed, activeText: active)
                 let expected = fixture.steps[index]
                 #expect(take.committed == expected.committed, "\(fixture.name) step \(index): committed")
                 #expect(take.active == expected.active, "\(fixture.name) step \(index): active")
@@ -189,7 +182,7 @@ struct TerminalInjectionRegressionTests {
             }
         }
 
-        try await replay(trace: trace, into: harness.session, stt: harness.stt)
+        try await replay(trace: trace, into: harness)
 
         let snapshot = try #require(submittedAtFinish)
         #expect(snapshot != trace.finalText)
@@ -208,48 +201,52 @@ struct TerminalInjectionRegressionTests {
         terminalText: @escaping @MainActor () -> String
     ) -> SessionHarness {
         let queue = DispatchQueue(label: "test.cg.inject.regression")
-        let stt = MockSttSession()
-        let audio = MockAudioCapture()
         let injector = CGEventInjector(
             eventQueue: queue,
             transport: transport,
             bulkInserter: bulkInserter
         )
-        let session = DictationSession(sttSession: stt, textInjector: injector, audioCapture: audio)
+        let take = RemoteTake(textInjector: injector)
         let box = FinishCounterBox()
-        session.onEvent = { event in
+        take.session.onEvent = { event in
             if case .finished = event {
                 box.count += 1
             }
         }
         return SessionHarness(
-            session: session,
-            stt: stt,
+            take: take,
             eventQueue: queue,
             finishCounter: box,
             terminalText: terminalText
         )
     }
 
+    /// Plays the trace's live updates through the transport of a take on `RemoteDictationEngine`,
+    /// then stops: the trace's last update is what the server's stop returns.
     @MainActor
-    private func replay(
-        trace: TranscriptTraceFixture,
-        into session: DictationSession,
-        stt: MockSttSession
-    ) async throws {
+    private func replay(trace: TranscriptTraceFixture, into harness: SessionHarness) async throws {
         let updates = trace.updates
         let final = try #require(updates.last)
-        let nonFinal = updates.dropLast()
+        let transport = harness.take.transport
 
-        await session.start()
-        for update in nonFinal {
-            stt.onUpdate?(update.asTranscriptUpdate)
+        await harness.session.start()
+        for update in updates.dropLast() {
+            transport.yield(.replaceFinalTranscript(
+                update.text,
+                snap: update.kind != .partial,
+                committedText: update.committedText,
+                activeText: update.activeText
+            ))
             await Task.yield()
         }
 
-        _ = await session.stop()
-        stt.onUpdate?(final.asTranscriptUpdate)
-        await Task.yield()
+        transport.final = DictationTransportFinal(
+            text: final.text,
+            committedText: final.committedText,
+            activeText: final.activeText
+        )
+        _ = await harness.session.stop()
+        await waitForCondition { harness.finishCount == 1 }
     }
 
     private func loadTraceFixture(_ name: String) throws -> TranscriptTraceFixture {
@@ -276,30 +273,28 @@ private struct TranscriptTraceFixture: Decodable {
 }
 
 private struct TraceUpdate: Decodable {
-    let kind: TranscriptUpdateKind
+    enum Kind: String, Decodable {
+        case partial
+        case segmentCommit = "segment_commit"
+        case final
+    }
+
+    let kind: Kind
     let text: String
     let committedText: String?
     let activeText: String?
-
-    var asTranscriptUpdate: TranscriptUpdate {
-        TranscriptUpdate(
-            kind: kind,
-            text: text,
-            committedText: committedText,
-            activeText: activeText
-        )
-    }
 }
 
 // MARK: - Harness
 
 @MainActor
 private struct SessionHarness {
-    let session: DictationSession
-    let stt: MockSttSession
+    let take: RemoteTake
     let eventQueue: DispatchQueue
     let finishCounter: FinishCounterBox
     let terminalText: @MainActor () -> String
+
+    var session: DictationSession { take.session }
 
     var finishCount: Int {
         get { finishCounter.count }

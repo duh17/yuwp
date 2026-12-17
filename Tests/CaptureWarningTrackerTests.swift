@@ -169,9 +169,4 @@ struct CaptureWarningTrackerTests {
             )
         }
     }
-
-    @Test @MainActor func stopReturnsNilWhenNotRunning() async {
-        let capture = YuwpDictationCapture()
-        #expect(await capture.stop() == nil)
-    }
 }

@@ -1,4 +1,5 @@
 import CoreGraphics
+import DictationCore
 import Foundation
 import Testing
 @testable import Yuwp
@@ -82,15 +83,7 @@ struct EnterInterceptionTests {
     ///
     /// We simulate this with a small coordinator that mirrors AppDelegate's logic.
     @Test @MainActor func enterInterceptStopsSessionAndSetsFlag() async {
-        let stt = MockSttSession()
-        let audio = MockAudioCapture()
-        let injector = MockTextInjector()
-
-        let session = DictationSession(
-            sttSession: stt,
-            textInjector: injector,
-            audioCapture: audio
-        )
+        let (session, engine) = makeSession()
 
         var pendingEnter = false
         var finishedFired = false
@@ -116,8 +109,8 @@ struct EnterInterceptionTests {
         #expect(!session.isActive)
 
         // Final arrives after stop (batch correction completes)
-        stt.simulateFinal("hello world")
-        await Task.yield()
+        engine.simulateFinal("hello world")
+        await waitForCondition { finishedFired }
 
         #expect(finishedFired)
         #expect(enterReplayedAfterFinish, "Enter should be replayed once .finished fires")
@@ -126,15 +119,7 @@ struct EnterInterceptionTests {
 
     @Test @MainActor func enterBeforeAnySpeechStillReplays() async {
         // Edge case: user presses Enter immediately, no partials yet.
-        let stt = MockSttSession()
-        let audio = MockAudioCapture()
-        let injector = MockTextInjector()
-
-        let session = DictationSession(
-            sttSession: stt,
-            textInjector: injector,
-            audioCapture: audio
-        )
+        let (session, engine) = makeSession()
 
         var pendingEnter = false
         var enterReplayedAfterFinish = false
@@ -152,28 +137,23 @@ struct EnterInterceptionTests {
         pendingEnter = true
         _ = await session.stop()
 
-        stt.simulateFinal("")
-        await Task.yield()
+        engine.simulateFinal("")
+        await waitForCondition { enterReplayedAfterFinish }
 
         #expect(enterReplayedAfterFinish)
     }
 
     @Test @MainActor func normalStopWithoutEnterDoesNotReplay() async {
-        let stt = MockSttSession()
-        let audio = MockAudioCapture()
-        let injector = MockTextInjector()
-
-        let session = DictationSession(
-            sttSession: stt,
-            textInjector: injector,
-            audioCapture: audio
-        )
+        let (session, engine) = makeSession()
 
         var pendingEnter = false  // NOT set — normal hotkey stop
         var enterReplayed = false
+        var finished = false
 
         session.onEvent = { event in
-            if case .finished = event, pendingEnter {
+            guard case .finished = event else { return }
+            finished = true
+            if pendingEnter {
                 pendingEnter = false
                 enterReplayed = true
             }
@@ -182,9 +162,22 @@ struct EnterInterceptionTests {
         await session.start()
         _ = await session.stop()
 
-        stt.simulateFinal("hello")
-        await Task.yield()
+        engine.simulateFinal("hello")
+        await waitForCondition { finished }
 
+        #expect(finished)
         #expect(!enterReplayed, "Enter should NOT be replayed on a normal stop")
+    }
+
+    @MainActor
+    private func makeSession() -> (DictationSession, FakeEngineSession) {
+        let engine = FakeDictationEngine()
+        let session = DictationSession(
+            engine: engine,
+            request: DictationTakeRequest(locale: Locale(identifier: "en_US")),
+            capture: YuwpCaptureSignals(),
+            textInjector: MockTextInjector()
+        )
+        return (session, engine.session)
     }
 }

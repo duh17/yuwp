@@ -2,6 +2,8 @@ import ASRIPC
 import AppKit
 import AVFoundation
 import Carbon.HIToolbox
+import DictationCore
+import DictationRemote
 import Sparkle
 import UniformTypeIdentifiers
 import YuwpModelCatalog
@@ -73,7 +75,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         p.diagnosticLoggingEnabled = Config.shared.diagnosticLoggingEnabled
         return p
     }()
-    private lazy var audioCapture = YuwpDictationCapture(inputCatalog: audioInputCatalog)
     private let micPanel = MicPanel()
     private let chimePlayer = DictationChimePlayer()
 
@@ -85,7 +86,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let dictationLanguageMode: DictationLanguageMode
         let languageHint: String?
         let recordingsDir: URL
-        let shouldSaveRecording: Bool
+        /// The server's id for the take, for the recording's metadata and log line.
+        let sessionID: @Sendable () -> String?
         var artifact: RecordingArtifactHandle?
         var transcript: String?
 
@@ -94,13 +96,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             dictationLanguageMode: DictationLanguageMode,
             languageHint: String?,
             recordingsDir: URL,
-            shouldSaveRecording: Bool
+            sessionID: @escaping @Sendable () -> String?
         ) {
             self.transcriptionModel = transcriptionModel
             self.dictationLanguageMode = dictationLanguageMode
             self.languageHint = languageHint
             self.recordingsDir = recordingsDir
-            self.shouldSaveRecording = shouldSaveRecording
+            self.sessionID = sessionID
         }
     }
 
@@ -140,7 +142,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         setYuwpDiagnosticLoggingEnabled(Config.shared.diagnosticLoggingEnabled)
         normalizeStartupConfiguration()
         syncAppStateFromConfig()
-        audioCapture.inputSelection = Config.shared.audioInputSelection
         micPanel.animationConfig = Config.shared.micPanelAnimation
         setupMainMenuShortcuts()
         setupMenuBar()
@@ -358,27 +359,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func performStartDictation() {
         guard session == nil else { return }
 
-        audioCapture.inputSelection = Config.shared.audioInputSelection
         let injectorPolicy = TextInjectorFactory.InjectionPolicy(
             allowTextFieldDirectInjection: Config.shared.experimentalDirectTextFieldInsertionEnabled,
             allowTerminalDirectInjection: Config.shared.experimentalDirectTerminalInsertionEnabled
         )
         let injector = TextInjectorFactory.capture(policy: injectorPolicy)
         let languageHint = resolveDictationLanguageHint()
+        let takeTransport = asrProvider.takeTransport(language: languageHint)
         let recording = SessionRecordingState(
             transcriptionModel: Config.shared.transcriptionModel,
             dictationLanguageMode: Config.shared.dictationLanguageMode,
             languageHint: languageHint,
             recordingsDir: Config.shared.recordingsDir,
-            shouldSaveRecording: Config.shared.saveRecordings
+            sessionID: takeTransport.sessionID
         )
         sessionRecording = recording
-        let s = DictationSession(
-            sttSession: asrProvider.makeSession(),
-            textInjector: injector,
-            audioCapture: audioCapture,
-            languageHint: languageHint
+        let signals = YuwpCaptureSignals()
+        let inputCatalog = audioInputCatalog
+        let inputSelection = Config.shared.audioInputSelection
+        let engine = RemoteDictationEngine(
+            id: DictationEngineID(rawValue: "yuwp-asr"),
+            audio: {
+                YuwpMicrophone(inputCatalog: inputCatalog, inputSelection: inputSelection, signals: signals)
+            },
+            transport: takeTransport.make
         )
+        // The transport sends the language hint itself; the locale only satisfies the engine API.
+        let request = DictationTakeRequest(locale: .current, keepAudio: Config.shared.saveRecordings)
+        let s = DictationSession(engine: engine, request: request, capture: signals, textInjector: injector)
         s.onEvent = { [weak self, weak s] event in
             guard let self, let s else { return }
             self.handleSessionEvent(event, for: s)
@@ -422,15 +430,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func performStopDictation() {
         guard let s = session else { return }
         let recording = sessionRecording
-        let initialSessionID = s.debugSessionID
         chimePlayer.play(.stop)
         guard let stopTask = s.beginStop() else { return }
         Task { @MainActor [weak self] in
-            let pcmData = await stopTask.value
-            guard let self, let recording, recording.shouldSaveRecording,
-                  let pcmData, !pcmData.isEmpty else { return }
-            let sessionID = initialSessionID ?? s.debugSessionID
-            recording.artifact = self.saveRecording(pcmData, sessionID: sessionID, recording: recording)
+            let keptAudio = await stopTask.value
+            guard let self, let recording, let keptAudio, !keptAudio.pcm16.isEmpty else { return }
+            recording.artifact = self.saveRecording(keptAudio, sessionID: recording.sessionID(), recording: recording)
             self.flushPendingRecordingTranscriptIfPossible(for: recording)
         }
     }
@@ -870,7 +875,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let devices = audioInputCatalog.availableInputDevices()
         settingsAudioInputs = devices
         Config.shared.audioInputSelection = selection
-        audioCapture.inputSelection = selection
 
         if session?.isActive == true {
             yuwpLog("Input device changed during dictation — stopping current session")
@@ -1550,7 +1554,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - Recording
 
     private func saveRecording(
-        _ pcmData: Data,
+        _ audio: DictationKeptAudio,
         sessionID: String?,
         recording: SessionRecordingState
     ) -> RecordingArtifactHandle? {
@@ -1563,14 +1567,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         do {
             let artifact = try RecordingArtifactWriter.writeRecording(
-                pcmData: pcmData,
+                audio: audio,
                 directory: recording.recordingsDir,
                 context: context
             )
             let sid = sessionID ?? "unknown"
             yuwpLog(
                 "Recording saved: sid=\(sid) path=\(artifact.audioURL.path) "
-                    + "(\(String(format: "%.1f", Double(pcmData.count) / 32000))s)"
+                    + "(\(String(format: "%.1f", artifact.durationSeconds))s)"
             )
             return artifact
         } catch {
