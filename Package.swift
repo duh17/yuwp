@@ -26,6 +26,7 @@ let package = Package(
                 .product(name: "Sparkle", package: "Sparkle"),
                 .product(name: "DictationCore", package: "yuwp-kit"),
                 .product(name: "DictationAudio", package: "yuwp-kit"),
+                .product(name: "DictationRemote", package: "yuwp-kit"),
                 "ASRIPC",
                 "YuwpVocabulary",
                 "YuwpModelCatalog",
@@ -199,7 +200,7 @@ let package = Package(
         ),
         .testTarget(
             name: "YuwpTests",
-            dependencies: ["Yuwp", "NativeASR", "NemotronTranscribe", "CohereASR", "NativeTTS", "FishRealtime", "NativeMusic", "ASRServerSupport", "ASRIPC", "YuwpHTTPServerSupport", "YuwpRealtimeSupport", "yuwp_tts", "YuwpVocabulary", "YuwpModelCatalog", .product(name: "CohereKit", package: "yuwp-kit"), .product(name: "DictationAudio", package: "yuwp-kit"), .product(name: "DictationCore", package: "yuwp-kit"), .product(name: "DictationTesting", package: "yuwp-kit")],
+            dependencies: ["Yuwp", "NativeASR", "NemotronTranscribe", "CohereASR", "NativeTTS", "FishRealtime", "NativeMusic", "ASRServerSupport", "ASRIPC", "YuwpHTTPServerSupport", "YuwpRealtimeSupport", "yuwp_tts", "YuwpVocabulary", "YuwpModelCatalog", .product(name: "CohereKit", package: "yuwp-kit"), .product(name: "DictationAudio", package: "yuwp-kit"), .product(name: "DictationCore", package: "yuwp-kit"), .product(name: "DictationRemote", package: "yuwp-kit"), .product(name: "DictationTesting", package: "yuwp-kit")],
             path: "Tests",
             exclude: ["fixtures"]
         ),

@@ -1,5 +1,7 @@
 import ASRIPC
 import Darwin
+import DictationCore
+import DictationRemote
 import Foundation
 
 private final class LockedBox<T>: @unchecked Sendable {
@@ -24,7 +26,7 @@ private final class LockedBox<T>: @unchecked Sendable {
 }
 
 final class NativeASRStdioBridge: @unchecked Sendable {
-    private enum BridgeError: Error {
+    enum Failure: Error, Equatable {
         case closed
         case timeout
         case invalidResponse(String)
@@ -93,6 +95,35 @@ final class NativeASRStdioBridge: @unchecked Sendable {
         _ = perform(command: .discard, sessionID: sessionID, language: nil, binary: Data(), timeout: timeout)
     }
 
+    /// One request. A server error is logged and thrown; a transport failure (broken pipe,
+    /// timeout, bad frame) also closes the bridge, since the server's stream is out of step.
+    func send(
+        _ command: ASRIPCCommand,
+        sessionID: String? = nil,
+        language: String? = nil,
+        contextualStrings: [String] = [],
+        binary: Data = Data(),
+        timeout: TimeInterval
+    ) throws -> ASRIPCResponse {
+        do {
+            return try request(
+                command: command,
+                sessionID: sessionID,
+                language: language,
+                contextualStrings: contextualStrings,
+                binary: binary,
+                timeout: timeout
+            )
+        } catch Failure.server(let message) {
+            yuwpLog("ASR stdio request failed (\(command.rawValue)): \(message)")
+            throw Failure.server(message)
+        } catch {
+            close()
+            yuwpLog("ASR stdio transport failed (\(command.rawValue)): \(error)")
+            throw error
+        }
+    }
+
     private func perform(
         command: ASRIPCCommand,
         sessionID: String?,
@@ -100,33 +131,19 @@ final class NativeASRStdioBridge: @unchecked Sendable {
         binary: Data,
         timeout: TimeInterval
     ) -> ASRIPCResponse? {
-        do {
-            return try request(
-                command: command,
-                sessionID: sessionID,
-                language: language,
-                binary: binary,
-                timeout: timeout
-            )
-        } catch BridgeError.server(let message) {
-            yuwpLog("ASR stdio request failed (\(command.rawValue)): \(message)")
-            return nil
-        } catch {
-            close()
-            yuwpLog("ASR stdio transport failed (\(command.rawValue)): \(error)")
-            return nil
-        }
+        try? send(command, sessionID: sessionID, language: language, binary: binary, timeout: timeout)
     }
 
     private func request(
         command: ASRIPCCommand,
         sessionID: String?,
         language: String?,
+        contextualStrings: [String] = [],
         binary: Data,
         timeout: TimeInterval
     ) throws -> ASRIPCResponse {
         try queue.sync {
-            guard !closed else { throw BridgeError.closed }
+            guard !closed else { throw Failure.closed }
 
             let requestID = nextRequestID
             nextRequestID &+= 1
@@ -135,7 +152,8 @@ final class NativeASRStdioBridge: @unchecked Sendable {
                 id: requestID,
                 command: command,
                 sessionID: sessionID,
-                language: language
+                language: language,
+                contextualStrings: contextualStrings
             )
             let frame = try ASRIPCCodec.encode(request, binary: binary)
             try writeAll(fd: inputHandle.fileDescriptor, data: frame)
@@ -144,7 +162,7 @@ final class NativeASRStdioBridge: @unchecked Sendable {
             while true {
                 let header = try readExact(fd: outputHandle.fileDescriptor, count: ASRIPCFrameCodec.headerSize, deadline: deadline)
                 guard let lengths = ASRIPCFrameCodec.decodeHeader(header) else {
-                    throw BridgeError.invalidResponse("invalid response header")
+                    throw Failure.invalidResponse("invalid response header")
                 }
                 let metadata = try readExact(fd: outputHandle.fileDescriptor, count: lengths.metadataLength, deadline: deadline)
                 _ = try readExact(fd: outputHandle.fileDescriptor, count: lengths.binaryLength, deadline: deadline)
@@ -155,7 +173,7 @@ final class NativeASRStdioBridge: @unchecked Sendable {
                     continue
                 }
                 if !response.ok {
-                    throw BridgeError.server(response.error ?? "request failed")
+                    throw Failure.server(response.error ?? "request failed")
                 }
                 return response
             }
@@ -179,12 +197,12 @@ final class NativeASRStdioBridge: @unchecked Sendable {
             return true
         }
 
-        guard success else { throw BridgeError.closed }
+        guard success else { throw Failure.closed }
     }
 
     private func readExact(fd: Int32, count: Int, deadline: Date) throws -> Data {
         guard count >= 0 else {
-            throw BridgeError.invalidResponse("negative length")
+            throw Failure.invalidResponse("negative length")
         }
         if count == 0 { return Data() }
 
@@ -193,18 +211,18 @@ final class NativeASRStdioBridge: @unchecked Sendable {
 
         while offset < count {
             let remaining = deadline.timeIntervalSinceNow
-            guard remaining > 0 else { throw BridgeError.timeout }
-            guard pollReadable(fd: fd, timeout: remaining) else { throw BridgeError.timeout }
+            guard remaining > 0 else { throw Failure.timeout }
+            guard pollReadable(fd: fd, timeout: remaining) else { throw Failure.timeout }
 
             let readCount = buffer.withUnsafeMutableBytes { rawBuffer -> Int in
                 guard let base = rawBuffer.baseAddress else { return -1 }
                 return Darwin.read(fd, base.advanced(by: offset), count - offset)
             }
 
-            if readCount == 0 { throw BridgeError.closed }
+            if readCount == 0 { throw Failure.closed }
             if readCount < 0 {
                 if errno == EINTR { continue }
-                throw BridgeError.closed
+                throw Failure.closed
             }
             offset += readCount
         }
@@ -714,6 +732,42 @@ final class NativeASRProvider: SttProvider {
         }
     }
 
+    /// One take's transport to the running server: stdio through the server's pipes, or the
+    /// kit's HTTP stream client. Both send Yuwp's language string as it is.
+    func takeTransport(language: String?) -> ASRTakeTransport {
+        switch configuration.launchTransport {
+        case .http:
+            let endpoint = URL(string: "http://\(configuration.clientHost):\(configuration.port)")
+            return ASRTakeTransport(
+                make: {
+                    guard let endpoint else { throw ASRTakeTransportError.invalidEndpoint }
+                    return LanguagePinnedTransport(
+                        base: ASRStreamHTTPTransport(endpoint: endpoint, model: nil),
+                        language: language
+                    )
+                },
+                sessionID: { nil }
+            )
+        case .stdio:
+            guard let bridge = stdioBridgeBox.get() else {
+                yuwpLog(ASRTakeTransportError.stdioBridgeUnavailable.localizedDescription)
+                return ASRTakeTransport(
+                    make: { throw ASRTakeTransportError.stdioBridgeUnavailable },
+                    sessionID: { nil }
+                )
+            }
+            let created = LockedBox<NativeASRStdioTransport?>(nil)
+            return ASRTakeTransport(
+                make: {
+                    let transport = NativeASRStdioTransport(bridge: bridge)
+                    created.set(transport)
+                    return LanguagePinnedTransport(base: transport, language: language)
+                },
+                sessionID: { created.get()?.serverSessionID }
+            )
+        }
+    }
+
     // MARK: - State
 
     private func applyState(_ newState: ASRServerState) {
@@ -897,6 +951,29 @@ final class NativeASRProvider: SttProvider {
         while Date() < deadline {
             if listeningPID(on: port) != pid { return }
             Thread.sleep(forTimeInterval: 0.1)
+        }
+    }
+}
+
+// MARK: - Take Transport
+
+/// A take's transport factory for `RemoteDictationEngine`, and the server's session id once the
+/// take has one (stdio only: the kit's HTTP transport keeps its id to itself).
+struct ASRTakeTransport: Sendable {
+    let make: @Sendable () async throws -> any DictationTransport
+    let sessionID: @Sendable () -> String?
+}
+
+enum ASRTakeTransportError: Error, LocalizedError {
+    case stdioBridgeUnavailable
+    case invalidEndpoint
+
+    var errorDescription: String? {
+        switch self {
+        case .stdioBridgeUnavailable:
+            "ASR stdio bridge unavailable — restart Yuwp or switch App Transport to HTTP"
+        case .invalidEndpoint:
+            "ASR server address is not a valid URL"
         }
     }
 }

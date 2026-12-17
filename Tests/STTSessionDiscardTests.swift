@@ -1,4 +1,3 @@
-import ASRIPC
 import Foundation
 import Testing
 @testable import Yuwp
@@ -8,35 +7,6 @@ import Testing
 /// with a feed round trip.
 @Suite("STT session discard after release", .serialized)
 struct STTSessionDiscardTests {
-    @Test @MainActor func stdioDiscardIsSentAfterSessionIsReleased() throws {
-        let toServer = Pipe()
-        let toClient = Pipe()
-        let server = FakeStdioServer(input: toServer.fileHandleForReading, output: toClient.fileHandleForWriting)
-        var session: NativeASRStdioSession? = NativeASRStdioSession(bridge: NativeASRStdioBridge(
-            inputHandle: toServer.fileHandleForWriting,
-            outputHandle: toClient.fileHandleForReading
-        ))
-
-        session?.begin(language: nil)
-        let create = try #require(server.readRequest())
-        #expect(create.command == .create)
-        try server.reply(ASRIPCResponse(id: create.id, ok: true, sessionID: "s1"))
-
-        session?.feedAudio(Data(count: 3200))
-        let feed = try #require(server.readRequest())
-        #expect(feed.command == .feed)
-
-        // Cancel and release while the feed is still in flight.
-        session?.discard()
-        session = nil
-        try server.reply(ASRIPCResponse(id: feed.id, ok: true, text: ""))
-
-        let discard = try #require(server.readRequest(), "discard never reached the server")
-        #expect(discard.command == .discard)
-        #expect(discard.sessionID == "s1")
-        try server.reply(ASRIPCResponse(id: discard.id, ok: true))
-    }
-
     @Test @MainActor func httpDiscardIsSentAfterSessionIsReleased() throws {
         URLProtocol.registerClass(StubASRURLProtocol.self)
         defer { URLProtocol.unregisterClass(StubASRURLProtocol.self) }
@@ -58,25 +28,6 @@ struct STTSessionDiscardTests {
         #expect(stub.waitForRequest {
             $0.method == "DELETE" && $0.path.hasSuffix("/stream/h1") && $0.query == "discard=true"
         }, "discard never reached the server")
-    }
-}
-
-/// Answers framed stdio requests on the test's thread.
-private struct FakeStdioServer {
-    let input: FileHandle
-    let output: FileHandle
-
-    /// The next request, or nil once the client closed its end.
-    func readRequest() -> ASRIPCRequest? {
-        let header = input.readData(ofLength: ASRIPCFrameCodec.headerSize)
-        guard let lengths = ASRIPCFrameCodec.decodeHeader(header) else { return nil }
-        let metadata = input.readData(ofLength: lengths.metadataLength)
-        _ = input.readData(ofLength: lengths.binaryLength)
-        return try? ASRIPCCodec.decodeRequest(metadata: metadata)
-    }
-
-    func reply(_ response: ASRIPCResponse) throws {
-        output.write(try ASRIPCCodec.encode(response))
     }
 }
 
