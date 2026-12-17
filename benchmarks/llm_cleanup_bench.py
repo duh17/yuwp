@@ -6,8 +6,8 @@
 """Bench an LLM cleanup pass over existing Cohere dictation final text.
 
 Reads Cohere ``final_text`` saved by the dictation-replay harness (never
-re-transcribes audio), sends each non-empty transcript through oMLX's
-OpenAI-compatible chat endpoint one call at a time, and scores before vs after:
+re-transcribes audio), sends each non-empty transcript through a local model one
+call at a time, and scores before vs after:
 
 - WER/CER against the reference with ``lib/dictation_metrics`` /
   ``lib/transcript_metrics`` (CER for zh/ja, WER otherwise; both are reported),
@@ -32,8 +32,21 @@ Inputs
   ``reference``, ``final_text`` and ``group`` per row. Only an Anthropic session
   runs the dict-terms groups; public sets live outside ``personal/``.
 
-The API key is read inside the script from ``~/.omlx/settings.json`` and is
-never printed, logged, or written to outputs.
+Modes and backends
+------------------
+- ``off`` / ``low``: Qwen on oMLX's OpenAI-compatible chat endpoint (``--url``,
+  ``--model``), thinking disabled or ``reasoning_effort="low"``. The API key is
+  read inside the script from ``~/.omlx/settings.json`` and is never printed,
+  logged, or written to outputs.
+- ``fm-text`` / ``fm-text-permissive`` / ``fm-guided``: Apple's on-device
+  ``SystemLanguageModel.default`` through ``benchmarks/apple-fm/main.swift``,
+  compiled with ``swiftc`` into ``<data root>/llm-cleanup/apple-fm-build/``:
+  plain-text response with default or ``permissiveContentTransformations``
+  guardrails, or guided generation of a one-field ``@Generable`` struct. Same
+  system prompt as instructions, greedy sampling, streamed for TTFT.
+
+A failed call (HTTP error, guardrail, refusal, context overflow, ...) passes the
+before text through, is counted by kind, and is left out of latency.
 
 Outputs under ``--out``: ``clips-<mode>.jsonl`` (git-ignored path: per-clip
 texts and scores), ``aggregate.json`` and ``report.md`` merged over the modes
@@ -50,10 +63,12 @@ import hashlib
 import json
 import re
 import statistics
+import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
+from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -95,6 +110,24 @@ PUBLIC_SET_SOURCES: dict[str, dict[str, Any]] = {
 SET_ALIASES = {"pause-en+zh": "mixed-zh-en", "headset-en": "librispeech-50-hfp"}
 MAX_TOKENS = 4096
 DEFAULT_TIMEOUT_S = 180.0
+OMLX_MODES = ("off", "low")
+# Apple mode -> (apple-fm-cleanup --mode, --guardrails).
+APPLE_MODES: dict[str, tuple[str, str]] = {
+    "fm-text": ("text", "default"),
+    "fm-text-permissive": ("text", "permissive"),
+    "fm-guided": ("guided", "default"),
+}
+ALL_MODES = (*OMLX_MODES, *APPLE_MODES)
+APPLE_MODEL = "SystemLanguageModel.default"
+APPLE_SOURCE = BENCHMARK_ROOT / "apple-fm" / "main.swift"
+MODE_NOTES = {
+    "off": "thinking disabled (`chat_template_kwargs.enable_thinking=false`)",
+    "low": "`reasoning_effort=\"low\"`; reasoning blocks are stripped from the output",
+    "fm-text": "plain-text response, default guardrails",
+    "fm-text-permissive": "plain-text response, `.permissiveContentTransformations` guardrails",
+    "fm-guided": ("guided generation of a `@Generable` struct with one `text` field, default "
+                  "guardrails (the permissive setting covers String responses only)"),
+}
 FILLER_UNITS = frozenset({
     "um", "umm", "uh", "uhh", "uhm", "uh-huh", "uhhuh", "um-hum", "erm", "er",
     "ah", "ahh", "eh", "ehh", "hm", "hmm", "mm", "mhm", "mm-hmm", "mmm", "huh",
@@ -360,6 +393,51 @@ def call_cleanup(
         return "", latency_s, {}, None, f"{type(error).__name__}: {error}"
 
 
+class AppleCleanup:
+    """One apple-fm-cleanup process per mode; requests go one at a time over stdin/stdout."""
+
+    def __init__(self, mode: str, system_prompt: str, scratch: Path) -> None:
+        scratch.mkdir(parents=True, exist_ok=True)
+        source = APPLE_SOURCE.read_bytes()
+        binary = scratch / f"apple-fm-cleanup-{hashlib.sha256(source).hexdigest()[:12]}"
+        if not binary.exists():
+            subprocess.run(["swiftc", "-O", str(APPLE_SOURCE), "-o", str(binary)], check=True)
+        instructions = scratch / "instructions.txt"
+        instructions.write_text(system_prompt)
+        helper_mode, guardrails = APPLE_MODES[mode]
+        self.process = subprocess.Popen(
+            [str(binary), "--mode", helper_mode, "--guardrails", guardrails,
+             "--instructions-file", str(instructions)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8",
+        )
+        ready = json.loads(self.read_line() or "{}")
+        if not ready.get("ready"):
+            self.close()
+            raise SystemExit(
+                "Apple Foundation Model not usable: "
+                + str(ready.get("availability", "apple-fm-cleanup exited before ready"))
+            )
+        self.context_size = ready["context_size"]
+
+    def read_line(self) -> str:
+        assert self.process.stdout is not None
+        return self.process.stdout.readline()
+
+    def call(self, clip_id: str, text: str) -> dict[str, Any]:
+        assert self.process.stdin is not None
+        self.process.stdin.write(json.dumps({"id": clip_id, "text": text}) + "\n")
+        self.process.stdin.flush()
+        line = self.read_line()
+        if not line:
+            raise SystemExit(f"apple-fm-cleanup exited during {clip_id}")
+        return json.loads(line)
+
+    def close(self) -> None:
+        if self.process.stdin is not None:
+            self.process.stdin.close()
+        self.process.wait()
+
+
 # MARK: - scoring
 
 
@@ -494,6 +572,25 @@ def percentile(values: list[float], fraction: float) -> float | None:
     return ordered[low] * (1 - weight) + ordered[high] * weight
 
 
+def is_successful_call(record: dict[str, Any]) -> bool:
+    return (
+        not record["skipped_empty"] and not record["error"]
+        and record["after_scores"] is not None and record["after"] is not None
+    )
+
+
+def failure_kinds(records: list[dict[str, Any]]) -> dict[str, int]:
+    return dict(Counter(r.get("error_kind") or "request" for r in records if r["error"]))
+
+
+def ttft_summary(successful: list[dict[str, Any]]) -> dict[str, float | None]:
+    values = [r["ttft_s"] for r in successful if isinstance(r.get("ttft_s"), (int, float))]
+    return {
+        "ttft_p50_ms": round(percentile(values, 0.5) * 1000, 2) if values else None,
+        "ttft_p95_ms": round(percentile(values, 0.95) * 1000, 2) if values else None,
+    }
+
+
 def aggregate_group(records: list[dict[str, Any]]) -> dict[str, Any]:
     scored = [r for r in records if r["after_scores"] is not None]
 
@@ -533,10 +630,7 @@ def aggregate_group(records: list[dict[str, Any]]) -> dict[str, Any]:
         1 for r in scored
         if normalize_units(r["before"]) != normalize_units(r["after"] or "")
     )
-    successful = [
-        r for r in records
-        if not r["skipped_empty"] and r["after_scores"] is not None and r["after"] is not None
-    ]
+    successful = [r for r in records if is_successful_call(r)]
     latencies = [
         r["latency_s"] for r in successful
         if isinstance(r["latency_s"], (int, float)) and r["latency_s"] is not None
@@ -575,6 +669,7 @@ def aggregate_group(records: list[dict[str, Any]]) -> dict[str, Any]:
         "scored_after": len(scored),
         "skipped_empty": sum(1 for r in records if r["skipped_empty"]),
         "failed": sum(1 for r in records if r["error"]),
+        "failure_kinds": failure_kinds(records),
         "errors_before": int(before_errors),
         "units_before": int(before_units),
         "error_rate_before": round(before_errors / max(before_units, 1), 6),
@@ -598,6 +693,7 @@ def aggregate_group(records: list[dict[str, Any]]) -> dict[str, Any]:
             "completion_tokens": completion_tokens,
             "reasoning_tokens": reasoning_tokens,
             "prompt_tokens": prompt_tokens,
+            **ttft_summary(successful),
         },
     }
 
@@ -636,11 +732,7 @@ def aggregate_all(records_by_mode: dict[str, list[dict[str, Any]]]) -> dict[str,
                 for source in sources:
                     sub = [r for r in members if r.get("source") == source]
                     groups[f"negative/{source}"] = aggregate_group(sub)
-        successful = [
-            r for r in records
-            if not r["skipped_empty"] and r["after_scores"] is not None
-            and r["after"] is not None
-        ]
+        successful = [r for r in records if is_successful_call(r)]
         all_latencies = [
             r["latency_s"] for r in successful
             if isinstance(r["latency_s"], (int, float)) and r["latency_s"] is not None
@@ -661,6 +753,7 @@ def aggregate_all(records_by_mode: dict[str, list[dict[str, Any]]]) -> dict[str,
                 "calls": len(all_latencies),
                 "skipped_empty": sum(1 for r in records if r["skipped_empty"]),
                 "failed": sum(1 for r in records if r["error"]),
+                "failure_kinds": failure_kinds(records),
                 "p50_ms": round(percentile(all_latencies, 0.5) * 1000, 2)
                 if all_latencies else None,
                 "p95_ms": round(percentile(all_latencies, 0.95) * 1000, 2)
@@ -673,6 +766,7 @@ def aggregate_all(records_by_mode: dict[str, list[dict[str, Any]]]) -> dict[str,
                 "completion_tokens": completion_tokens,
                 "reasoning_tokens": reasoning_tokens,
                 "prompt_tokens": prompt_tokens,
+                **ttft_summary(successful),
             },
             "examples_meaning_errors": example_rows(records),
         }
@@ -692,14 +786,35 @@ def format_terms_side(side: dict[str, Any]) -> str:
     return "–"
 
 
+def mode_order(modes: Any) -> list[str]:
+    return sorted(modes, key=lambda m: (ALL_MODES.index(m) if m in ALL_MODES else len(ALL_MODES), m))
+
+
+def format_failures(failed: int, kinds: dict[str, int]) -> str:
+    if not failed:
+        return "0"
+    return f"{failed} (" + ", ".join(f"{kind} {count}" for kind, count in sorted(kinds.items())) + ")"
+
+
+def or_dash(value: Any) -> Any:
+    return "–" if value is None else value
+
+
 def render_report(aggregate: dict[str, Any]) -> str:
     lines = [
         "# LLM cleanup over Cohere dictation final text",
         "",
-        (f"Model `{aggregate['model']}` at `{aggregate['endpoint']}` (oMLX, OpenAI-compatible), "
-         "temperature 0, sequential calls."),
-        ("Modes: `off` sends `chat_template_kwargs.enable_thinking=false`; "
-         "`low` sends `reasoning_effort=\"low\"`; reasoning blocks are stripped from the output."),
+        "Temperature 0 / greedy, sequential calls, same system prompt for every mode.",
+        "",
+        "| mode | model | settings |",
+        "|---|---|---|",
+    ]
+    for mode in mode_order(aggregate["modes"]):
+        backend = aggregate["backends"][mode]
+        lines.append(
+            f"| `{mode}` | `{backend['model']}` ({backend['endpoint']}) | {MODE_NOTES.get(mode, '')} |"
+        )
+    lines += [
         "",
         ("Dictionary: `benchmarks/fixtures/dictation-replay/dict-terms/dictionary.txt` "
          f"({aggregate['dictionary']['phrases']} terms)."),
@@ -709,8 +824,11 @@ def render_report(aggregate: dict[str, Any]) -> str:
          "(exact written-form recall; false insertions loose/exact). A **meaning-error clip** is a "
          "clip where cleanup made a non-filler substitution/insertion/deletion vs the before text "
          "that did not reduce edit distance to the reference. Empty before texts are passed "
-         "through without an API call and excluded from latency. Latency is wall-clock around "
-         "each HTTP call; completion tokens and tok/s come from the API usage block and include "
+         "through without a model call and excluded from latency. A failed call (HTTP error, "
+         "guardrail, refusal, context overflow) passes the before text through, is counted under "
+         "failed, and is excluded from latency. Latency is wall-clock around each call (HTTP "
+         "request for oMLX; the helper's streamed request for Apple, whose TTFT is the first "
+         "non-empty snapshot); completion tokens and tok/s come from the usage block and include "
          "reasoning tokens in `low` (stripped before scoring)."),
         "",
         "## Sources",
@@ -725,8 +843,8 @@ def render_report(aggregate: dict[str, Any]) -> str:
         "",
         ("| group | mode | clips | error (harness) before → after | WER before → after | "
          "CER before → after | term exact before → after | false ins. loose/exact before → after | "
-         "meaning-error clips (ops) |"),
-        "|---|---|---:|---:|---:|---:|---:|---:|---:|",
+         "meaning-error clips (ops) | failed |"),
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     group_order = [
         "synthetic", "negative", "negative/noise", "negative/tts", "negative/librispeech",
@@ -737,7 +855,7 @@ def render_report(aggregate: dict[str, Any]) -> str:
         key=lambda g: (group_order.index(g) if g in group_order else len(group_order), g),
     )
     for group in seen_groups:
-        for mode in sorted(aggregate["modes"]):
+        for mode in mode_order(aggregate["modes"]):
             metrics = aggregate["modes"][mode]["groups"].get(group)
             if metrics is None:
                 continue
@@ -751,40 +869,42 @@ def render_report(aggregate: dict[str, Any]) -> str:
                 f"{format_terms_side(before_t)} → {format_terms_side(after_t)} | "
                 f"{before_t['insertions_loose']}/{before_t['insertions_exact']} → "
                 f"{after_t['insertions_loose']}/{after_t['insertions_exact']} | "
-                f"{metrics['meaning_error_clips']}/{metrics['clips']} ({metrics['meaning_error_ops']}) |"
+                f"{metrics['meaning_error_clips']}/{metrics['clips']} ({metrics['meaning_error_ops']}) | "
+                f"{format_failures(metrics['failed'], metrics.get('failure_kinds', {}))} |"
             )
     lines += [
         "",
         "## Latency",
         "",
-        ("| mode | calls | skipped empty | failed | p50 ms | p95 ms | median completion tok/s | "
-         "total completion tok/s | completion tokens | reasoning tokens | prompt tokens |"),
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        ("| mode | calls | skipped empty | failed | p50 ms | p95 ms | TTFT p50/p95 ms | "
+         "median completion tok/s | total completion tok/s | completion tokens | "
+         "reasoning tokens | prompt tokens |"),
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
-    for mode in sorted(aggregate["modes"]):
+    for mode in mode_order(aggregate["modes"]):
         lat = aggregate["modes"][mode]["latency"]
         lines.append(
-            f"| {mode} | {lat['calls']} | {lat['skipped_empty']} | {lat['failed']} | "
-            f"{lat['p50_ms'] if lat['p50_ms'] is not None else '–'} | "
-            f"{lat['p95_ms'] if lat['p95_ms'] is not None else '–'} | "
-            f"{lat['median_tokens_per_s'] if lat['median_tokens_per_s'] is not None else '–'} | "
-            f"{lat['total_tokens_per_s'] if lat['total_tokens_per_s'] is not None else '–'} | "
+            f"| {mode} | {lat['calls']} | {lat['skipped_empty']} | "
+            f"{format_failures(lat['failed'], lat.get('failure_kinds', {}))} | "
+            f"{or_dash(lat['p50_ms'])} | {or_dash(lat['p95_ms'])} | "
+            f"{or_dash(lat.get('ttft_p50_ms'))}/{or_dash(lat.get('ttft_p95_ms'))} | "
+            f"{or_dash(lat['median_tokens_per_s'])} | {or_dash(lat['total_tokens_per_s'])} | "
             f"{lat['completion_tokens']} | {lat.get('reasoning_tokens', 0)} | {lat['prompt_tokens']} |"
         )
     lines += ["", "### Latency by group", "",
-              "| group | mode | calls | p50 ms | p95 ms | median tok/s |",
-              "|---|---|---:|---:|---:|---:|"]
+              "| group | mode | calls | p50 ms | p95 ms | TTFT p50/p95 ms | median tok/s |",
+              "|---|---|---:|---:|---:|---:|---:|"]
     for group in seen_groups:
-        for mode in sorted(aggregate["modes"]):
+        for mode in mode_order(aggregate["modes"]):
             metrics = aggregate["modes"][mode]["groups"].get(group)
             if metrics is None:
                 continue
             lat = metrics["latency"]
             lines.append(
                 f"| {group} | {mode} | {lat['calls']} | "
-                f"{lat['p50_ms'] if lat['p50_ms'] is not None else '–'} | "
-                f"{lat['p95_ms'] if lat['p95_ms'] is not None else '–'} | "
-                f"{lat['median_tokens_per_s'] if lat['median_tokens_per_s'] is not None else '–'} |"
+                f"{or_dash(lat['p50_ms'])} | {or_dash(lat['p95_ms'])} | "
+                f"{or_dash(lat.get('ttft_p50_ms'))}/{or_dash(lat.get('ttft_p95_ms'))} | "
+                f"{or_dash(lat['median_tokens_per_s'])} |"
             )
     if any("personal" in mode["groups"] for mode in aggregate["modes"].values()):
         lines += [
@@ -795,7 +915,7 @@ def render_report(aggregate: dict[str, Any]) -> str:
         ]
     lines += ["", "## Public meaning-error examples", ""]
     examples = []
-    for mode in sorted(aggregate["modes"]):
+    for mode in mode_order(aggregate["modes"]):
         examples.extend(aggregate["modes"][mode].get("examples_meaning_errors", []))
     if not examples:
         lines.append("No public meaning-error clips in these modes.")
@@ -874,11 +994,18 @@ def build_aggregate(dirs: list[Path], source_map: dict[str, Any],
                "personal rows under personal/dict-terms/runs/)"
         for group in DICT_TERMS_GROUPS if group not in present_groups
     }
+    backends = {
+        mode: (
+            {"model": APPLE_MODEL, "endpoint": "on-device FoundationModels"}
+            if mode in APPLE_MODES
+            else {"model": model, "endpoint": url.rstrip("/") + "/v1/chat/completions"}
+        )
+        for mode in modes
+    }
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
-        "model": model,
-        "endpoint": url.rstrip("/") + "/v1/chat/completions",
+        "backends": backends,
         "temperature": 0,
         "prompt_sha256": hashlib.sha256(
             build_system_prompt(terms).encode("utf-8")
@@ -906,9 +1033,10 @@ def main(argv: list[str] | None = None) -> int:
              "repeat or comma-separate",
     )
     parser.add_argument(
-        "--mode", action="append", choices=("off", "low"), default=None,
-        help="cleanup mode: off (thinking disabled) or low (reasoning_effort=low); "
-             "repeat to run both into one output directory",
+        "--mode", action="append", choices=ALL_MODES, default=None,
+        help="cleanup mode: off (Qwen, thinking disabled), low (Qwen, reasoning_effort=low), "
+             "fm-text / fm-text-permissive / fm-guided (Apple on-device model); "
+             "repeat to run several into one output directory",
     )
     parser.add_argument("--out", type=Path, required=True, help="output directory")
     parser.add_argument("--dict-label", default=None,
@@ -983,37 +1111,62 @@ def main(argv: list[str] | None = None) -> int:
 
     system_prompt = build_system_prompt(terms)
     api_key: str | None = None
-    print(f"[llm-cleanup] {len(clips)} clips, modes={modes}, model={args.model}", file=sys.stderr)
+    print(f"[llm-cleanup] {len(clips)} clips, modes={modes}", file=sys.stderr)
     for mode in modes:
+        apple = (
+            AppleCleanup(mode, system_prompt, data_root / "llm-cleanup" / "apple-fm-build")
+            if mode in APPLE_MODES else None
+        )
         records: list[dict[str, Any]] = []
         for index, clip in enumerate(clips, start=1):
             before = clip["before"]
+            error_kind: str | None = None
+            ttft_s: float | None = None
             if not before.strip():
                 record = score_clip(clip, mode, terms, before, None, {}, None, None, True)
             else:
-                if api_key is None:
-                    api_key = load_api_key()
-                after, latency_s, usage, finish_reason, error = call_cleanup(
-                    url=args.url,
-                    api_key=api_key,
-                    model=args.model,
-                    mode=mode,
-                    system_prompt=system_prompt,
-                    text=before,
-                )
+                if apple is not None:
+                    result = apple.call(clip["clip"], before)
+                    after = (result.get("text") or "").strip()
+                    latency_s = result["latency_s"]
+                    usage = {
+                        "prompt_tokens": result.get("prompt_tokens"),
+                        "cached_prompt_tokens": result.get("cached_prompt_tokens"),
+                        "completion_tokens": result.get("completion_tokens"),
+                    }
+                    finish_reason = None
+                    error_kind = result.get("error_kind")
+                    error = f"{error_kind}: {result.get('error')}" if error_kind else None
+                    ttft_s = result.get("ttft_s")
+                else:
+                    if api_key is None:
+                        api_key = load_api_key()
+                    after, latency_s, usage, finish_reason, error = call_cleanup(
+                        url=args.url,
+                        api_key=api_key,
+                        model=args.model,
+                        mode=mode,
+                        system_prompt=system_prompt,
+                        text=before,
+                    )
                 if error:
                     print(
                         f"[llm-cleanup] {mode} {index}/{len(clips)} {clip['clip']}: {error}",
                         file=sys.stderr,
                     )
+                # A failed call passes the before text through.
                 record = score_clip(
-                    clip, mode, terms, after if not error else None,
+                    clip, mode, terms, before if error else after,
                     latency_s, usage, finish_reason, error, False,
                 )
             record["mode"] = mode
+            record["error_kind"] = error_kind
+            record["ttft_s"] = round(ttft_s, 4) if ttft_s is not None else None
             records.append(record)
             if index % 20 == 0 or index == len(clips):
                 print(f"[llm-cleanup] {mode}: {index}/{len(clips)}", file=sys.stderr)
+        if apple is not None:
+            apple.close()
         clip_path = out_dir / f"clips-{mode}.jsonl"
         merge_records(clip_path, records)
     write_aggregate(out_dir, dirs, source_map, args.model, args.url, terms)

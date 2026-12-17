@@ -22,6 +22,8 @@ benchmarks/*
 !benchmarks/llm_cleanup_bench.py
 !benchmarks/apple-speech/
 !benchmarks/apple-speech/**
+!benchmarks/apple-fm/
+!benchmarks/apple-fm/**
 !benchmarks/lib/
 !benchmarks/lib/**
 !benchmarks/fixtures/
