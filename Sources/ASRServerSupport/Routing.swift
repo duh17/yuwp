@@ -533,6 +533,7 @@ private func capabilityInfo(_ model: ASRModelDescriptor) -> [String: Any] {
         "streaming": capabilities.streaming.rawValue,
         "batch": capabilities.batch,
         "context_hints": capabilities.contextHints,
+        "prompt_context": capabilities.promptContext,
         "speaker_labels": capabilities.speakerLabels,
         "translation": capabilities.translation,
         "native_timestamps": capabilities.nativeTimestamps,

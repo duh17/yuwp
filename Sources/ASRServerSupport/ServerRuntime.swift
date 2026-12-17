@@ -518,25 +518,25 @@ final class StreamingSessionManager: @unchecked Sendable {
         if let stopModel {
             details += " stop_pass_model=\(stopModel.id)"
         }
-        // Hints reach the final text when the stop pass (or the live model, if no stop
-        // pass runs) applies them. Cohere biases its stop-time final pass only; live
-        // window decoding stays unbiased, so with the stop pass off it drops hints.
+        // Hints reach the final text through the stop pass when one runs, and
+        // otherwise only through a live model that takes them as prompt context. A
+        // realtime prompt reaches only models with prompt context. Name the model that
+        // drops either rather than report it applied.
+        let liveModel = transcriber.descriptor
         let stopPassModel = batchRole == nil ? nil : stopModel?.descriptor ?? batchModel.descriptor
-        let contextDroppedBy: ASRModelDescriptor?
-        if let stopPassModel {
-            contextDroppedBy = [transcriber.descriptor, stopPassModel]
-                .first { !$0.capabilities.contextHints }
-        } else if !transcriber.descriptor.capabilities.contextHints
-            || transcriber.descriptor.family == .cohereTranscribe2 {
-            contextDroppedBy = transcriber.descriptor
-        } else {
-            contextDroppedBy = nil
-        }
-        if let contextDroppedBy, !contextualStrings.isEmpty || systemContext != nil {
+        let hintsDroppedBy = stopPassModel.map { stopPassModel in
+            [liveModel, stopPassModel].first { !$0.capabilities.contextHints }
+        } ?? (liveModel.capabilities.promptContext ? nil : liveModel)
+        let promptDroppedBy = [liveModel, stopPassModel].compactMap { $0 }
+            .first { !$0.capabilities.promptContext }
+        let hintsApplied = !contextualStrings.isEmpty && hintsDroppedBy == nil
+        let contextDroppedBy = (contextualStrings.isEmpty ? nil : hintsDroppedBy)
+            ?? (systemContext == nil ? nil : promptDroppedBy)
+        if let contextDroppedBy {
             details += " context_dropped_by=\(InstalledASRModel(descriptor: contextDroppedBy).id)"
         }
         log("Session created: \(sid)\(details)")
-        return SessionCreateResult(sessionID: sid, contextApplied: !contextualStrings.isEmpty && contextDroppedBy == nil)
+        return SessionCreateResult(sessionID: sid, contextApplied: hintsApplied)
     }
 
     /// A refresher for the stop pass's Cohere engine when it is not the live model.
@@ -1286,64 +1286,76 @@ func startStdioServer(
                 continue
             }
 
-            let response: ASRIPCResponse
-            switch request.command {
-            case .info:
-                response = ASRIPCResponse(
-                    id: request.id,
-                    ok: true,
-                    status: "ready",
-                    model: activeModelID ?? streamingModelName,
-                    sampleRate: ASRAudio.sampleRate,
-                    chunkSec: mgr.chunkSec,
-                    finalAccuracyPassEnabled: batchRetranscribeEnabled
-                )
-            case .create:
-                response = ASRIPCResponse(
-                    id: request.id,
-                    ok: true,
-                    sessionID: mgr.create(
-                        language: request.language,
-                        contextualStrings: mgr.defaultHints?.merged(with: request.contextualStrings)
-                            ?? request.contextualStrings,
-                        model: request.model
-                    ).sessionID
-                )
-            case .feed:
-                guard let sid = request.sessionID else {
-                    response = ASRIPCResponse(id: request.id, ok: false, error: "missing session_id")
-                    break
-                }
-                guard let update = mgr.feed(sid, pcmData: frame.binary) else {
-                    response = ASRIPCResponse(id: request.id, ok: false, error: "session not found")
-                    break
-                }
-                response = makeIPCResponse(id: request.id, update: update)
-            case .stop:
-                guard let sid = request.sessionID else {
-                    response = ASRIPCResponse(id: request.id, ok: false, error: "missing session_id")
-                    break
-                }
-                guard let update = mgr.stop(sid) else {
-                    response = ASRIPCResponse(id: request.id, ok: false, error: "session not found")
-                    break
-                }
-                response = makeIPCResponse(id: request.id, update: update)
-            case .discard:
-                guard let sid = request.sessionID else {
-                    response = ASRIPCResponse(id: request.id, ok: false, error: "missing session_id")
-                    break
-                }
-                response = mgr.discard(sid)
-                    ? ASRIPCResponse(id: request.id, ok: true, sessionID: sid)
-                    : ASRIPCResponse(id: request.id, ok: false, error: "session not found")
-            }
-
+            let response = handleIPCRequest(
+                request,
+                binary: frame.binary,
+                mgr: mgr,
+                streamingModelName: streamingModelName,
+                activeModelID: activeModelID,
+                batchRetranscribeEnabled: batchRetranscribeEnabled
+            )
             if !writeIPCResponse(response) {
                 log("Failed to write stdio response")
                 return
             }
         }
+    }
+}
+
+/// One stdio request's response; `binary` is the frame's PCM payload (`feed`).
+func handleIPCRequest(
+    _ request: ASRIPCRequest,
+    binary: Data,
+    mgr: StreamingSessionManager,
+    streamingModelName: String,
+    activeModelID: String?,
+    batchRetranscribeEnabled: Bool
+) -> ASRIPCResponse {
+    switch request.command {
+    case .info:
+        return ASRIPCResponse(
+            id: request.id,
+            ok: true,
+            status: "ready",
+            model: activeModelID ?? streamingModelName,
+            sampleRate: ASRAudio.sampleRate,
+            chunkSec: mgr.chunkSec,
+            finalAccuracyPassEnabled: batchRetranscribeEnabled
+        )
+    case .create:
+        return ASRIPCResponse(
+            id: request.id,
+            ok: true,
+            sessionID: mgr.create(
+                language: request.language,
+                contextualStrings: mgr.defaultHints?.merged(with: request.contextualStrings)
+                    ?? request.contextualStrings,
+                model: request.model
+            ).sessionID
+        )
+    case .feed:
+        guard let sid = request.sessionID else {
+            return ASRIPCResponse(id: request.id, ok: false, error: "missing session_id")
+        }
+        guard let update = mgr.feed(sid, pcmData: binary) else {
+            return ASRIPCResponse(id: request.id, ok: false, error: "session not found")
+        }
+        return makeIPCResponse(id: request.id, update: update)
+    case .stop:
+        guard let sid = request.sessionID else {
+            return ASRIPCResponse(id: request.id, ok: false, error: "missing session_id")
+        }
+        guard let update = mgr.stop(sid) else {
+            return ASRIPCResponse(id: request.id, ok: false, error: "session not found")
+        }
+        return makeIPCResponse(id: request.id, update: update)
+    case .discard:
+        guard let sid = request.sessionID else {
+            return ASRIPCResponse(id: request.id, ok: false, error: "missing session_id")
+        }
+        return mgr.discard(sid)
+            ? ASRIPCResponse(id: request.id, ok: true, sessionID: sid)
+            : ASRIPCResponse(id: request.id, ok: false, error: "session not found")
     }
 }
 

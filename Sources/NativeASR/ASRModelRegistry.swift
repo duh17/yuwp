@@ -30,8 +30,13 @@ public struct ASRModelCapabilities: Sendable, Equatable {
     public let streaming: ASRStreamingMode
     /// File transcription, subtitles and the stop-time final pass.
     public let batch: Bool
-    /// Vocabulary / contextual-string hints (prompt context or decoder dictionary biasing).
+    /// Vocabulary / contextual-string hints shape this model's batch decodes, and so
+    /// the stop-time final pass: in its prompt, or by decoder dictionary biasing.
     public let contextHints: Bool
+    /// Hints and a free-form prompt (a realtime `prompt`) go in the decoder prompt,
+    /// so they shape live decodes too. Without it, live decoding ignores both and a
+    /// prompt reaches no decode at all.
+    public let promptContext: Bool
     public let speakerLabels: Bool
     public let translation: Bool
     /// Word timestamps from the model's own head; subtitles default to them
@@ -53,20 +58,20 @@ public extension ASRModelFamily {
         switch self {
         case .qwen3ASR:
             return ASRModelCapabilities(
-                streaming: .rollback, batch: true, contextHints: true, speakerLabels: false,
+                streaming: .rollback, batch: true, contextHints: true, promptContext: true, speakerLabels: false,
                 translation: false, nativeTimestamps: false, segmentsLongAudio: false,
                 approximateMemoryBytes: weightBytes
             )
         case .confucius4R2T2:
             return ASRModelCapabilities(
-                streaming: .stablePrefix, batch: true, contextHints: true, speakerLabels: false,
+                streaming: .stablePrefix, batch: true, contextHints: true, promptContext: true, speakerLabels: false,
                 translation: false, nativeTimestamps: false, segmentsLongAudio: false,
                 approximateMemoryBytes: weightBytes
             )
         case .nemotronTranscribe:
             // The CTC timestamp head is a sidecar: quantized exports drop it.
             return ASRModelCapabilities(
-                streaming: .none, batch: true, contextHints: true, speakerLabels: true,
+                streaming: .none, batch: true, contextHints: true, promptContext: true, speakerLabels: true,
                 translation: true, nativeTimestamps: timestampHead, segmentsLongAudio: false,
                 approximateMemoryBytes: weightBytes
             )
@@ -78,7 +83,7 @@ public extension ASRModelFamily {
             // It splits audio longer than 35 s at quiet points itself, as the
             // official feature extractor does.
             return ASRModelCapabilities(
-                streaming: .windowRedecode, batch: true, contextHints: true, speakerLabels: false,
+                streaming: .windowRedecode, batch: true, contextHints: true, promptContext: false, speakerLabels: false,
                 translation: false, nativeTimestamps: timestampHead, segmentsLongAudio: true,
                 approximateMemoryBytes: weightBytes
             )
